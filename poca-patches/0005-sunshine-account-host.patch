@@ -1,0 +1,137 @@
+diff --git a/src/nvhttp.cpp b/src/nvhttp.cpp
+index 0a79a66..bd11e9b 100644
+--- a/src/nvhttp.cpp
++++ b/src/nvhttp.cpp
+@@ -17,6 +17,7 @@
+ #include <utility>
+ 
+ // lib includes
++#include <boost/algorithm/string/predicate.hpp>
+ #include <boost/asio/ssl/context.hpp>
+ #include <boost/asio/ssl/context_base.hpp>
+ #include <boost/property_tree/json_parser.hpp>
+@@ -951,6 +952,9 @@ namespace nvhttp {
+     BOOST_LOG(debug) << "DESTINATION :: "sv << request->path;
+ 
+     for (auto &[name, val] : request->header) {
++      if (boost::iequals(name, "X-Poca-Token")) {
++        continue;
++      }
+       BOOST_LOG(debug) << name << " -- " << val;
+     }
+ 
+@@ -1098,6 +1102,12 @@ namespace nvhttp {
+       response->close_connection_after_response = true;
+     });
+ 
++    if (poca::account_mode()) {
++      tree.put("root.<xmlattr>.status_code", 403);
++      tree.put("root.<xmlattr>.status_message", "Use your PocaRemote account to connect");
++      return;
++    }
++
+     auto args = request->parse_query_string();
+     if (args.find("uniqueid"s) == std::end(args)) {
+       tree.put("root.<xmlattr>.status_code", 400);
+@@ -1379,7 +1389,14 @@ namespace nvhttp {
+    */
+   bool poca_stream_gate(pt::ptree &tree, req_https_t &request) {
+     poca::session_t session;
+-    if (!poca::current_session(session)) {
++    const bool managed = poca::account_mode();
++    const bool have_grant = managed ? poca::load_session_file(session, poca::default_session_path()) : poca::current_session(session);
++    if (!have_grant) {
++      if (managed) {
++        tree.put("root.<xmlattr>.status_code", 401);
++        tree.put("root.<xmlattr>.status_message", "No account session");
++        return false;
++      }
+       // Gate disabled: upstream behavior.
+       return true;
+     }
+@@ -1761,6 +1778,28 @@ namespace nvhttp {
+       });
+ 
+       std::lock_guard lock {client_auth_mutex()};
++      if (poca::account_mode()) {
++        // TLS already verified proof of possession. Authorize only the leaf
++        // named by a fresh grant received over the authenticated agent channel.
++        poca::session_t grant;
++        unsigned char digest[EVP_MAX_MD_SIZE];
++        unsigned int size = 0;
++        if (!poca::load_session_file(grant, poca::default_session_path()) || grant.token.empty() ||
++            std::time(nullptr) >= grant.expires_at || X509_digest(x509.get(), EVP_sha256(), digest, &size) != 1 || size != 32) {
++          return 0;
++        }
++        std::string fingerprint;
++        for (unsigned int i = 0; i < size; i++) {
++          fingerprint += std::format("{:02x}", digest[i]);
++        }
++        if (fingerprint != grant.client_cert_sha256) {
++          return 0;
++        }
++        last_verified_client_cert = crypto::pem(x509);
++        last_verified_client_name = grant.user;
++        verified = 1;
++        return verified;
++      }
+       auto err_str = verify_client_certificate(x509.get());
+       if (err_str) {
+         BOOST_LOG(warning) << "SSL Verification error :: "sv << err_str;
+diff --git a/src/poca/poca_session.cpp b/src/poca/poca_session.cpp
+index c0ab585..7b34775 100644
+--- a/src/poca/poca_session.cpp
++++ b/src/poca/poca_session.cpp
+@@ -84,6 +84,11 @@ namespace poca {
+ #endif
+   }
+ 
++  bool account_mode() {
++    const char *mode = std::getenv("POCAREMOTE_ACCOUNT_HOST");
++    return mode && std::string_view {mode} == "1"sv;
++  }
++
+   bool
+     load_session_file(session_t &out, const std::filesystem::path &path) {
+     std::string raw;
+@@ -99,6 +104,7 @@ namespace poca {
+       }
+ 
+       out = session_t {};
++      out.client_cert_sha256 = json.value("client_cert_sha256", std::string {});
+       out.token = json.at("token").get<std::string>();
+       out.expires_at = json.at("expires_at").get<std::int64_t>();
+       if (json.contains("session_id")) {
+@@ -198,8 +204,8 @@ namespace poca {
+     cap_allowed(std::string_view cap) {
+     session_t session;
+     if (!current_session(session)) {
+-      // Gate disabled: keep upstream behavior.
+-      return true;
++      // An explicitly account-managed host must not fail open.
++      return !account_mode();
+     }
+ 
+     return allowed(session, cap);
+diff --git a/src/poca/poca_session.h b/src/poca/poca_session.h
+index fe04ab6..6771d6a 100644
+--- a/src/poca/poca_session.h
++++ b/src/poca/poca_session.h
+@@ -33,6 +33,7 @@ namespace poca {
+    * `pocahost-agent` process over its device WebSocket.
+    */
+   struct session_t {
++    std::string client_cert_sha256;  ///< Lowercase SHA-256 of the authorized TLS client certificate.
+     std::string token;  ///< Session ticket issued by PocaServer.
+     std::string user;  ///< Name of the controlling user.
+     std::int64_t session_id {0};  ///< Numeric session id assigned by PocaServer.
+@@ -50,6 +51,9 @@ namespace poca {
+   std::filesystem::path
+     default_session_path();
+ 
++  /// True only when the launcher explicitly selected account-managed trust.
++  bool account_mode();
++
+   /**
+    * @brief Parse a session file into `out`.
+    *

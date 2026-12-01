@@ -1,0 +1,184 @@
+diff --git a/app/src/main/java/com/limelight/poca/LiveVideoParams.java b/app/src/main/java/com/limelight/poca/LiveVideoParams.java
+index 202a68a..2a57fdc 100644
+--- a/app/src/main/java/com/limelight/poca/LiveVideoParams.java
++++ b/app/src/main/java/com/limelight/poca/LiveVideoParams.java
+@@ -10,7 +10,9 @@ import java.util.Locale;
+  *
+  * <p>协议（Sunshine 扩展 0x0303/0x0304，）每条请求只回
+  * 一条终态回执：applied（原地生效）/ accepted（主机重建编码器后生效，画面可能短暂停顿但客户端不重连）/
+- * rejected（未生效，旧参数继续）。主机 2 秒内没有回执时本类自行判定“未响应”，保持原画质并允许重试。
++ * rejected（未生效，旧参数继续）。主机 2 秒兜底后才会回 {@code internal_error} 文案；客户端把回执
++ * 超时定为 3 秒（{@link #TIMEOUT_MS}），比主机兜底更晚，先收到主机的拒绝文案；主机 3 秒仍无任何
++ * 回执时本类才自行判定“未响应”，保持原画质并允许重试。
+  *
+  * <p>线程约定：{@link #request} 与 {@link #current} 只在主线程调用；原生回执经
+  * {@link #postResult} 从 moonlight 回调线程切回主线程。分辨率不在热切范围，面板应继续走“短暂重连”。
+@@ -35,8 +37,11 @@ public final class LiveVideoParams {
+     public static final int FLAG_NEEDS_ENCODER_RESTART = 0x02;
+     public static final int FLAG_RESOLUTION_UNSUPPORTED = 0x04;
+ 
+-    /** 主机回执超时；超过即判定“未响应”，与主机侧 2 秒兜底一致。 */
+-    public static final long TIMEOUT_MS = 2000;
++    /**
++     * 主机回执超时。主机侧兜底是 2 秒，超时后主机才会回 {@code internal_error} 文案；
++     * 客户端必须比主机更晚到点，才能收到那条回执（以及网络往返时间），因此取 3 秒。
++     */
++    public static final long TIMEOUT_MS = 3000;
+ 
+     /** 与 common/Limelight.h 一致的 LI_ERR_UNSUPPORTED。 */
+     private static final int LI_ERR_UNSUPPORTED = -5501;
+diff --git a/app/src/main/java/com/limelight/poca/SessionToolbar.java b/app/src/main/java/com/limelight/poca/SessionToolbar.java
+index ae87ab5..587db34 100644
+--- a/app/src/main/java/com/limelight/poca/SessionToolbar.java
++++ b/app/src/main/java/com/limelight/poca/SessionToolbar.java
+@@ -448,7 +448,7 @@ final class SessionToolbar {
+         button(box,"收起工具栏",this::close);
+         dialog.setContentView(scroll); dialog.setCanceledOnTouchOutside(true);
+         Window w=dialog.getWindow(); w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT)); w.setDimAmount(.20f);
+-        dialog.setOnDismissListener(d -> { if (panel == dialog) { cancelDisplays(); if (stats!=null) stats.removeCallbacks(refresh); stats=null; inputState=null; trackpadState=null; nativeTouchState=null; trackpadSensitivityChips.clear(); panel=null; } });
++        dialog.setOnDismissListener(d -> { if (panel == dialog) { cancelDisplays(); if (stats!=null) stats.removeCallbacks(refresh); stats=null; inputState=null; trackpadState=null; nativeTouchState=null; liveQualityState=null; trackpadSensitivityChips.clear(); panel=null; } });
+         dialog.show(); resizePanel(); refresh.run();
+     }
+ }
+diff --git a/app/src/main/java/com/limelight/poca/TrackpadPadPlacement.java b/app/src/main/java/com/limelight/poca/TrackpadPadPlacement.java
+index 370ed23..62ad583 100644
+--- a/app/src/main/java/com/limelight/poca/TrackpadPadPlacement.java
++++ b/app/src/main/java/com/limelight/poca/TrackpadPadPlacement.java
+@@ -56,7 +56,18 @@ final class TrackpadPadPlacement {
+     }
+ 
+     /** 浮层内容区尺寸（旋转/分屏/首帧布局都会调用）。首次调用时恢复保存的位置。 */
++    /**
++     * 浮层内容区尺寸（旋转/分屏/首帧布局都会调用）。
++     *
++     * <p>首次调用时恢复保存的位置；之后每次内容区尺寸变化（旋转、分屏、PiP、换分辨率）都
++     * 按当前位置在旧行程里的**比例**映射到新行程再钳制：横屏底部居中的条到竖屏仍在底部
++     * 附近，拖到右上的条旋转后仍在右上，而不是只钳制到边上。
++     */
+     void setContentBounds(int width, int height) {
++        final int previousWidth = contentWidth;
++        final int previousHeight = contentHeight;
++        final float previousFractionX = boundsReady ? fractionX() : 0f;
++        final float previousFractionY = boundsReady ? fractionY() : 0f;
+         contentWidth = Math.max(0, width);
+         contentHeight = Math.max(0, height);
+         if (contentWidth <= 0 || contentHeight <= 0) return;
+@@ -68,6 +79,9 @@ final class TrackpadPadPlacement {
+             } else {
+                 defaultPosition();
+             }
++        } else if (previousWidth > 0 && previousHeight > 0) {
++            x = previousFractionX * maxX();
++            y = previousFractionY * maxY();
+         }
+         clamp();
+     }
+diff --git a/app/src/test/java/com/limelight/poca/LiveVideoParamsTest.java b/app/src/test/java/com/limelight/poca/LiveVideoParamsTest.java
+index 31e9a0c..ca6d4e3 100644
+--- a/app/src/test/java/com/limelight/poca/LiveVideoParamsTest.java
++++ b/app/src/test/java/com/limelight/poca/LiveVideoParamsTest.java
+@@ -141,12 +141,23 @@ public class LiveVideoParamsTest {
+         assertTrue(snapshot.timedOut);
+         assertFalse(params.pending());
+         assertTrue(params.statusText().contains("未响应"));
++        assertTrue("超时文案要能说明客户端等了 3 秒（比主机 2 秒兜底更晚，才收得到主机回执）",
++                params.statusText().contains("3 秒"));
+ 
+         // 超时后允许重试，请求号继续递增
+         assertTrue(params.request(20000, 6000));
+         assertEquals(2, sender.sent.get(1)[0]);
+     }
+ 
++    /**
++     * 客户端超时必须晚于主机的 2 秒兜底：主机 2 秒到点后才回 {@code internal_error} 文案，
++     * 客户端若也在 2 秒到点会先判定「未响应」，永远显示不出主机的解释。
++     */
++    @Test public void clientTimeoutOutlastsTheHostTwoSecondFallback() {
++        assertTrue(LiveVideoParams.TIMEOUT_MS > 2000);
++        assertTrue(LiveVideoParams.TIMEOUT_MS >= 3000);
++    }
++
+     @Test public void secondRequestWhilePendingIsRejectedLocally() {
+         Recorder sender = new Recorder();
+         LiveVideoParams params = new LiveVideoParams(sender);
+diff --git a/app/src/test/java/com/limelight/poca/SessionToolbarTest.java b/app/src/test/java/com/limelight/poca/SessionToolbarTest.java
+index 2d44334..e94c049 100644
+--- a/app/src/test/java/com/limelight/poca/SessionToolbarTest.java
++++ b/app/src/test/java/com/limelight/poca/SessionToolbarTest.java
+@@ -261,6 +261,22 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+         assertEquals(1,applies); assertEquals(1280,applied.width(1)); assertEquals(10000,applied.bitrate(1));
+         assertFalse(ShadowDialog.getLatestDialog().isShowing());
+     }
++    /** 面板关闭后不能继续持有旧 Dialog 里的「码率/帧率热切」状态 View（刷新线程会持有已解散对话框）。 */
++    @Test public void closingThePanelDropsTheLiveQualityStatusView() throws Exception {
++        View card = open();
++        assertNotNull(find(card, liveStatus));
++        find(card, "收起工具栏").performClick();
++        shadowOf(Looper.getMainLooper()).idle();
++
++        java.lang.reflect.Field field = SessionToolbar.class.getDeclaredField("liveQualityState");
++        field.setAccessible(true);
++        assertNull("面板关闭后 liveQualityState 应置 null", field.get(toolbar));
++
++        // 重新打开仍能正常渲染新的状态 View。
++        View reopened = open();
++        assertNotNull(find(reopened, liveStatus));
++    }
++
+     @Test public void closeAndPipDiscardEditsAndKeyboardNeverTriggersAReconnect() {
+         View card=open(); picker(card,"目标码率（不重连）").setSelection(4); find(card,"收起工具栏").performClick();
+         shadowOf(Looper.getMainLooper()).idle(); assertNull(applied);
+diff --git a/app/src/test/java/com/limelight/poca/TrackpadPadPlacementTest.java b/app/src/test/java/com/limelight/poca/TrackpadPadPlacementTest.java
+index 97d3d79..0d7df0b 100644
+--- a/app/src/test/java/com/limelight/poca/TrackpadPadPlacementTest.java
++++ b/app/src/test/java/com/limelight/poca/TrackpadPadPlacementTest.java
+@@ -150,4 +150,49 @@ public class TrackpadPadPlacementTest {
+         assertEquals((800 - PAD_W) * 0.25f, placement.x(), 0.01f);
+         assertEquals((400 - PAD_H) * 0.75f, placement.y(), 0.01f);
+     }
++
++    /** 横屏 → 竖屏（不重建 Activity 的旋转）：按键条按比例留在底部附近，而不是被钳到边上。 */
++    @Test
++    public void rotationKeepsTheRelativePositionInsteadOfClampingToTheEdge() {
++        TrackpadPadPlacement placement = placement(800, 400);
++        float fractionX = placement.fractionX();
++        float fractionY = placement.fractionY();
++        assertEquals(0.5f, fractionX, 0.01f);
++
++        // 竖屏内容区：可用行程比横屏小得多，若只做 clamp 会被顶到右下角。
++        placement.setContentBounds(400, 800);
++        assertEquals(fractionX * (400 - PAD_W), placement.x(), 0.5f);
++        assertEquals(fractionY * (800 - PAD_H), placement.y(), 0.5f);
++        assertTrue(placement.x() < placement.maxX() - 0.5f);
++        assertTrue(placement.y() < placement.maxY() - 0.5f);
++    }
++
++    /** 拖到右上角再旋转/分屏：仍然在右上角（比例为 1/0），而不是回到默认或贴错边。 */
++    @Test
++    public void draggedTopRightStaysTopRightAfterTheContentAreaChanges() {
++        TrackpadPadPlacement placement = placement(800, 400);
++        placement.moveBy(5000, -5000);
++        assertEquals(1f, placement.fractionX(), 0.01f);
++        assertEquals(0f, placement.fractionY(), 0.01f);
++
++        placement.setContentBounds(1200, 500);
++        assertEquals(1200 - PAD_W, placement.x(), 0.01f);
++        assertEquals(0f, placement.y(), 0.01f);
++
++        placement.setContentBounds(300, 900);
++        assertEquals(300 - PAD_W, placement.x(), 0.01f);
++        assertEquals(0f, placement.y(), 0.01f);
++    }
++
++    /** 同尺寸重复布局（首帧多次 onLayout）不能把位置按比例缩走。 */
++    @Test
++    public void identicalBoundsKeepThePixelPosition() {
++        TrackpadPadPlacement placement = placement(800, 400);
++        placement.moveBy(-123, -45);
++        float x = placement.x();
++        float y = placement.y();
++        placement.setContentBounds(800, 400);
++        assertEquals(x, placement.x(), 0.01f);
++        assertEquals(y, placement.y(), 0.01f);
++    }
+ }

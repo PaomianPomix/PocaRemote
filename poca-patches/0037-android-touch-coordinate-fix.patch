@@ -1,0 +1,297 @@
+diff --git a/app/build.gradle b/app/build.gradle
+index 40f2812..8aded7e 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -11,8 +11,8 @@ android {
+         minSdk 21
+         targetSdk 36
+ 
+-        versionName "12.2-poca.p2p.12"
+-        versionCode = 338
++        versionName "12.2-poca.p2p.13"
++        versionCode = 339
+ 
+         // Generate native debug symbols to allow Google Play to symbolicate our native crashes
+         ndk.debugSymbolLevel = 'FULL'
+diff --git a/app/src/main/java/com/limelight/Game.java b/app/src/main/java/com/limelight/Game.java
+index 84f96bf..c0f40fc 100644
+--- a/app/src/main/java/com/limelight/Game.java
++++ b/app/src/main/java/com/limelight/Game.java
+@@ -573,24 +573,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+                         areaMajor, areaMinor, rotation);
+             }
+         });
+-        // 事件来自 StreamView 时画面就是整块 View；来自父容器（letterbox 区域）时要减掉画面偏移。
+-        nativeTouch.setVideoRect((eventView, out) -> {
+-            if (streamView == null) {
+-                out[2] = 0;
+-                out[3] = 0;
+-                return;
+-            }
+-            if (eventView == streamView) {
+-                out[0] = 0;
+-                out[1] = 0;
+-            }
+-            else {
+-                out[0] = -streamView.getX();
+-                out[1] = -streamView.getY();
+-            }
+-            out[2] = streamView.getWidth();
+-            out[3] = streamView.getHeight();
+-        });
++        // 触摸事件可能来自 StreamView 本身，也可能来自与它同级的 backgroundTouchView：画面因
++        // 黑边居中时要把 StreamView 相对事件 View 的左上角偏移**减掉**（339 修复了之前的符号错误）。
++        nativeTouch.setVideoRect((eventView, out) ->
++                NativeTouch.computeVideoRect(eventView, streamView, out));
+ 
+         if (prefConfig.onscreenController) {
+             // create virtual onscreen controller
+diff --git a/app/src/main/java/com/limelight/poca/NativeTouch.java b/app/src/main/java/com/limelight/poca/NativeTouch.java
+index 62e329e..93e7f6e 100644
+--- a/app/src/main/java/com/limelight/poca/NativeTouch.java
++++ b/app/src/main/java/com/limelight/poca/NativeTouch.java
+@@ -60,6 +60,62 @@ public final class NativeTouch {
+         void get(View eventView, float[] out);
+     }
+ 
++    /**
++     * 计算「画面区域在事件 View 坐标系里的矩形」：out = {left, top, width, height}。
++     *
++     * <p>{@link #sendPointer} 用 {@code (event.getX(index) - out[0]) / out[2]} 把手指换算成视频
++     * 区域 0..1，所以 out[0]/out[1] 必须是**画面左上角在事件坐标系里的偏移**（通常为正数）。
++     *
++     * <p>生产布局里触摸事件由 {@code backgroundTouchView}（与 StreamView 同为内容区的子 View）
++     * 接收；设备宽高比与串流分辨率不同时 StreamView 会居中并带黑边偏移。339 之前这里传的是
++     * {@code -streamView.getX()}（负偏移），等于把黑边偏移又加回去：2400×1080 设备放 1920×1080
++     * 串流时画面中心被算成 0.75，竖屏时 Y 直接 clamp 到 1（触摸整体偏到一边/贴底）。
++     *
++     * <p>偏移算法：(1) 事件 View 就是画面 → 0；(2) 两者同父（生产布局）→ 相对父容器的坐标差；
++     * (3) 事件 View 是画面祖先 → 沿层级累加 getX/getY；(4) 其余情况用窗口坐标差兜底。
++     */
++    public static void computeVideoRect(View eventView, View streamView, float[] out) {
++        if (out == null || out.length < 4) return;
++        out[0] = 0f;
++        out[1] = 0f;
++        out[2] = 0f;
++        out[3] = 0f;
++        if (streamView == null) return;
++        out[2] = streamView.getWidth();
++        out[3] = streamView.getHeight();
++        if (eventView == null || eventView == streamView) return;
++
++        if (streamView.getParent() != null && streamView.getParent() == eventView.getParent()) {
++            // 生产布局：backgroundTouchView 与 StreamView 是同一个内容区 FrameLayout 的子 View。
++            out[0] = streamView.getX() - eventView.getX();
++            out[1] = streamView.getY() - eventView.getY();
++            return;
++        }
++
++        // 事件 View 是画面的祖先：沿层级累加相对位移（不含事件 View 自身）。
++        float offsetX = 0f;
++        float offsetY = 0f;
++        View node = streamView;
++        while (node != null && node != eventView) {
++            offsetX += node.getX();
++            offsetY += node.getY();
++            node = node.getParent() instanceof View ? (View) node.getParent() : null;
++        }
++        if (node == eventView) {
++            out[0] = offsetX;
++            out[1] = offsetY;
++            return;
++        }
++
++        // 其余跨层级布局：窗口坐标差。
++        int[] eventLocation = new int[2];
++        int[] streamLocation = new int[2];
++        eventView.getLocationInWindow(eventLocation);
++        streamView.getLocationInWindow(streamLocation);
++        out[0] = streamLocation[0] - eventLocation[0];
++        out[1] = streamLocation[1] - eventLocation[1];
++    }
++
+     /** 能力/活动触点变化（界面状态行据此刷新）。 */
+     public interface Listener {
+         void onNativeTouchChanged();
+diff --git a/app/src/test/java/com/limelight/poca/NativeTouchLetterboxTest.java b/app/src/test/java/com/limelight/poca/NativeTouchLetterboxTest.java
+new file mode 100644
+index 0000000..3446000
+--- /dev/null
++++ b/app/src/test/java/com/limelight/poca/NativeTouchLetterboxTest.java
+@@ -0,0 +1,176 @@
++package com.limelight.poca;
++
++import android.app.Activity;
++import android.app.Application;
++import android.view.Gravity;
++import android.view.InputDevice;
++import android.view.MotionEvent;
++import android.view.View;
++import android.widget.FrameLayout;
++
++import org.junit.After;
++import org.junit.Before;
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.Robolectric;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.annotation.Config;
++import org.robolectric.android.controller.ActivityController;
++
++import java.util.ArrayList;
++import java.util.List;
++import java.util.Locale;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertTrue;
++
++/**
++ * 原生触摸的 letterbox 坐标回归（339）：设备宽高比与串流分辨率不同时，StreamView 会居中并带
++ * 黑边偏移，触摸事件却由与它同级的 {@code backgroundTouchView} 接收。这里用真实 View 层级 +
++ * Robolectric 布局复现该场景，验证「事件坐标 − StreamView 左上角偏移」能归一化到视频区域 0..1。
++ *
++ * <p>339 修复前 {@code Game} 的 VideoRect 回调传的是 {@code -streamView.getX()/getY()}（负偏移），
++ * 归一化结果变成 {@code (x + left) / width}：横向 pillarbox 时画面中心被算成 0.75、纵向 letterbox
++ * 时 Y 直接 clamp 到 1。本文件原先用它复现过该失败（expected 240 but was -240），修复后覆盖
++ * 各种偏移与钳制分支。
++ */
++@RunWith(RobolectricTestRunner.class)
++@Config(sdk = 28, application = Application.class)
++public class NativeTouchLetterboxTest {
++
++    private ActivityController<Activity> owner;
++    private FrameLayout root;
++    private View backgroundTouchView;
++    private View streamView;
++
++    @Before
++    public void setUp() {
++        owner = Robolectric.buildActivity(Activity.class).setup();
++        root = new FrameLayout(owner.get());
++        owner.get().setContentView(root);
++    }
++
++    @After
++    public void tearDown() {
++        owner.pause().stop().destroy();
++    }
++
++    /** 屏幕内容区 screenW×screenH，画面按 videoW×videoH 居中摆放（复现黑边）。 */
++    private void layout(int screenW, int screenH, int videoW, int videoH) {
++        root.removeAllViews();
++        streamView = new View(owner.get());
++        root.addView(streamView, new FrameLayout.LayoutParams(videoW, videoH, Gravity.CENTER));
++        backgroundTouchView = new View(owner.get());
++        root.addView(backgroundTouchView, new FrameLayout.LayoutParams(
++                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
++        root.measure(View.MeasureSpec.makeMeasureSpec(screenW, View.MeasureSpec.EXACTLY),
++                View.MeasureSpec.makeMeasureSpec(screenH, View.MeasureSpec.EXACTLY));
++        root.layout(0, 0, screenW, screenH);
++    }
++
++    private float[] videoRect() {
++        float[] rect = new float[4];
++        NativeTouch.computeVideoRect(backgroundTouchView, streamView, rect);
++        return rect;
++    }
++
++    private static float normalize(float coordinate, float offset, float size) {
++        float value = (coordinate - offset) / size;
++        return value < 0f ? 0f : (value > 1f ? 1f : value);
++    }
++
++    @Test
++    public void pillarboxedCentreMapsToHalf() {
++        layout(2400, 1080, 1920, 1080);
++        float[] rect = videoRect();
++        assertEquals("StreamView 左偏 240", 240f, rect[0], 0.01f);
++        assertEquals("StreamView 顶端无偏移", 0f, rect[1], 0.01f);
++        assertEquals(1920f, rect[2], 0.01f);
++        assertEquals(1080f, rect[3], 0.01f);
++        // 事件 View（父）坐标 1200 是画面中心：修复前是 (1200-(-240))/1920 = 0.75。
++        assertEquals(0.5f, normalize(1200f, rect[0], rect[2]), 0.001f);
++        assertEquals(0.5f, normalize(540f, rect[1], rect[3]), 0.001f);
++    }
++
++    @Test
++    public void letterboxedVerticalCentreMapsToHalf() {
++        // 竖屏 1080×2400、16:9 串流：画面宽 1080、高 608，上下各 896 黑边。
++        layout(1080, 2400, 1080, 608);
++        float[] rect = videoRect();
++        assertEquals(0f, rect[0], 0.01f);
++        assertEquals(896f, rect[1], 0.01f);
++        assertEquals(0.5f, normalize(1200f, rect[1], rect[3]), 0.001f);
++        // 修复前 (1200-(-896))/608 = 3.4 → clamp 1，触摸永远贴底。
++    }
++
++    @Test
++    public void fullScreenVideoHasNoOffset() {
++        layout(2400, 1080, 2400, 1080);
++        float[] rect = videoRect();
++        assertEquals(0f, rect[0], 0.01f);
++        assertEquals(0f, rect[1], 0.01f);
++        assertEquals(0.5f, normalize(1200f, rect[0], rect[2]), 0.001f);
++        assertEquals(0.5f, normalize(540f, rect[1], rect[3]), 0.001f);
++    }
++
++    @Test
++    public void touchingTheStreamViewItselfNeedsNoOffset() {
++        layout(2400, 1080, 1920, 1080);
++        float[] rect = new float[4];
++        NativeTouch.computeVideoRect(streamView, streamView, rect);
++        assertEquals(0f, rect[0], 0.01f);
++        assertEquals(0f, rect[1], 0.01f);
++        assertEquals(1920f, rect[2], 0.01f);
++        assertEquals(1080f, rect[3], 0.01f);
++    }
++
++    @Test
++    public void touchesInTheBlackBarsAreClampedToTheVideoEdge() {
++        layout(2400, 1080, 1920, 1080);
++        float[] rect = videoRect();
++        // 左侧黑边（x=10 < left=240）钳到 0，右侧黑边（x=2390）钳到 1。
++        assertEquals(0f, normalize(10f, rect[0], rect[2]), 0.001f);
++        assertEquals(1f, normalize(2390f, rect[0], rect[2]), 0.001f);
++
++        layout(1080, 2400, 1080, 608);
++        rect = videoRect();
++        // 上下黑边同样钳制（Y 方向）。
++        assertEquals(0f, normalize(100f, rect[1], rect[3]), 0.001f);
++        assertEquals(1f, normalize(2300f, rect[1], rect[3]), 0.001f);
++    }
++
++    /** 端到端：事件经 NativeTouch.handle 后发出去的归一化坐标必须是视频区域比例。 */
++    @Test
++    public void nativeTouchSendsVideoNormalizedCoordinatesForParentViewEvents() {
++        layout(2400, 1080, 1920, 1080);
++        final List<String> sent = new ArrayList<>();
++        NativeTouch touch = new NativeTouch((eventType, pointerId, x, y, pressure,
++                                            areaMajor, areaMinor, rotation) -> {
++            sent.add(String.format(Locale.US, "%.2f,%.2f", x, y));
++            return 0;
++        });
++        touch.setVideoRect((eventView, out) -> NativeTouch.computeVideoRect(eventView, streamView, out));
++        touch.setSupported(true);
++
++        // 画面中心（父坐标 1200,540）应为 0.50,0.50。
++        dispatch(touch, 1200, 540);
++        assertEquals("0.50,0.50", sent.get(0));
++
++        // 左下黑边里的触摸（父坐标 10,540）→ x 钳 0；右上黑边（2390,540）→ x 钳 1。
++        sent.clear();
++        dispatch(touch, 10, 540);
++        dispatch(touch, 2390, 540);
++        assertEquals("0.00,0.50", sent.get(0));
++        assertEquals("1.00,0.50", sent.get(1));
++    }
++
++    private void dispatch(NativeTouch touch, float x, float y) {
++        MotionEvent event = MotionEvent.obtain(0, 1000, MotionEvent.ACTION_DOWN, x, y, 0);
++        event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
++        try {
++            assertTrue(touch.handle(event, backgroundTouchView));
++        } finally {
++            event.recycle();
++        }
++    }
++}

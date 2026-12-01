@@ -1,0 +1,368 @@
+diff --git a/app/build.gradle b/app/build.gradle
+index c204bd8c2aaf750905f8860fdbc73a200f371a6c..35f4935dff1932164bdc8df191aee5ad2ba529ae 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -11,8 +11,8 @@ android {
+         minSdk 21
+         targetSdk 36
+ 
+-        versionName "12.2-poca.toolbar.5"
+-        versionCode = 324
++        versionName "12.2-poca.p2p.1"
++        versionCode = 327
+ 
+         // Generate native debug symbols to allow Google Play to symbolicate our native crashes
+         ndk.debugSymbolLevel = 'FULL'
+@@ -161,3 +161,18 @@ dependencies {
+ 
+     coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.5'
+ }
++
++// JNI sources live alongside the Windows implementation, not checked-in binaries.
++def directRoot = rootProject.projectDir.toPath().resolve('../..').normalize().toFile()
++def directLibs = layout.buildDirectory.dir('generated/pocaDirect')
++abstract class BuildPocaDirect extends Exec {
++    @OutputDirectory abstract DirectoryProperty getOutputDir()
++}
++def directBuild = tasks.register('buildPocaDirect', BuildPocaDirect) {
++    inputs.files(fileTree(new File(directRoot,'common/p2p')) { include '**/*.go', '**/*.c', 'go.mod', 'go.sum' }, new File(directRoot,'tools/build-android-p2p.py'))
++    outputDir.set(directLibs)
++    commandLine(System.getProperty('os.name').startsWith('Windows') ? 'python' : 'python3',
++            new File(directRoot,'tools/build-android-p2p.py'), '--ndk', androidComponents.sdkComponents.ndkDirectory.get().asFile,
++            '--out', directLibs.get().asFile)
++}
++androidComponents.onVariants(androidComponents.selector().all()) { variant -> variant.sources.jniLibs.addGeneratedSourceDirectory(directBuild, { it.outputDir }) }
+diff --git a/app/proguard-rules.pro b/app/proguard-rules.pro
+index d43398660ee5e15e7958c254e06728fd3844a2c2..9c552e588c8fa6c5f08d61999e687ef9bc9a4385 100644
+--- a/app/proguard-rules.pro
++++ b/app/proguard-rules.pro
+@@ -26,3 +26,5 @@
+ # jMDNS
+ -dontwarn javax.jmdns.impl.DNSCache
+ -dontwarn org.slf4j.**
++
++-keep class com.limelight.poca.DirectPath { native <methods>; }
+diff --git a/app/src/main/java/com/limelight/Game.java b/app/src/main/java/com/limelight/Game.java
+index d669c6d175cad71358aecce6494ef8e9e861fdd7..6723d4c42fb13234505222651314b76c67c18d3d 100644
+--- a/app/src/main/java/com/limelight/Game.java
++++ b/app/src/main/java/com/limelight/Game.java
+@@ -478,8 +478,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+                 .setBitrate(prefConfig.bitrate)
+                 .setEnableSops(prefConfig.enableSops)
+                 .enableLocalAudioPlayback(prefConfig.playHostAudio)
+-                .setMaxPacketSize(1392)
+-                .setRemoteConfiguration(StreamConfiguration.STREAM_CFG_AUTO) // NvConnection will perform LAN and VPN detection
++                .setMaxPacketSize(usesAccountDirectTunnel() ? 1024 : 1392)
++                .setRemoteConfiguration(usesAccountDirectTunnel() ? StreamConfiguration.STREAM_CFG_REMOTE : StreamConfiguration.STREAM_CFG_AUTO) // NvConnection will perform LAN and VPN detection
+                 .setSupportedVideoFormats(supportedVideoFormats)
+                 .setAttachedGamepadMask(gamepadMask)
+                 .setClientRefreshRateX100((int)(displayRefreshRate * 100))
+@@ -2239,6 +2239,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+     }
+ 
+     // Account sessions override these hooks without changing legacy Moonlight launch semantics.
++    protected boolean usesAccountDirectTunnel() { return false; }
+     protected void configureSessionPreferences(PreferenceConfiguration prefs) {}
+     protected int requestedSessionOutput() { return 0; }
+     protected final void requestDisplayPrivacy(String operation) throws java.io.IOException { conn.setPrivacy(operation); }
+diff --git a/app/src/main/java/com/limelight/poca/AccountGame.java b/app/src/main/java/com/limelight/poca/AccountGame.java
+index 2e06795f6e3938ab22c8078793a11e7ca5d243a7..d4f4d33b9787b3daadc9bcd5bdb66164c4db93ad 100644
+--- a/app/src/main/java/com/limelight/poca/AccountGame.java
++++ b/app/src/main/java/com/limelight/poca/AccountGame.java
+@@ -30,6 +30,7 @@ public final class AccountGame extends Game implements SessionToolbar.Actions {
+     private int targetKbps;
+     private String targetPicture;
+ 
++    @Override protected boolean usesAccountDirectTunnel() { return getIntent().getBooleanExtra(DirectPath.PATH,false); }
+     @Override protected void configureSessionPreferences(PreferenceConfiguration p) {
+         Intent i=getIntent();
+         profile = new StreamProfile(i.getIntExtra(AccountStreamActivity.SIZE,0), i.getIntExtra(AccountStreamActivity.RATE,0),
+@@ -75,7 +76,7 @@ public final class AccountGame extends Game implements SessionToolbar.Actions {
+     @Override public StreamProfile profile() { return profile; }
+     @Override public String metrics() {
+         String picture=observedPicture(); int kbps=observedVideoKbps();
+-        return "解码画面："+(picture==null?"等待解码器报告":picture)+(targetPicture.equals(picture)?"":"（请求 "+targetPicture+"）")+"\n目标码率："+mbps(targetKbps)+
++        return "连接路径："+(usesAccountDirectTunnel()?"跨网 P2P 直连":"局域网直连")+"\n解码画面："+(picture==null?"等待解码器报告":picture)+(targetPicture.equals(picture)?"":"（请求 "+targetPicture+"）")+"\n目标码率："+mbps(targetKbps)+
+                 "　视频实收："+(kbps<0?"等待读数":mbps(kbps));
+     }
+     private String mbps(int kbps) { return String.format(Locale.ROOT,"%.1f Mbps",kbps/1000.0); }
+diff --git a/app/src/main/java/com/limelight/poca/AccountStreamActivity.java b/app/src/main/java/com/limelight/poca/AccountStreamActivity.java
+index cd00b0fbe4f72bbf2ab7be703d2f3043a96a166a..5f8424dba0dbaa8f2f41af64d9d33870081f9b3b 100644
+--- a/app/src/main/java/com/limelight/poca/AccountStreamActivity.java
++++ b/app/src/main/java/com/limelight/poca/AccountStreamActivity.java
+@@ -30,6 +30,8 @@ public class AccountStreamActivity extends Activity {
+     private Boolean performance;
+     private int generation;
+     private Future<?> job;
++    private DirectPath path; // retained while the child Game is playing
++    private void closePath() { if (path!=null) { path.close(); path=null; } }
+     private TextView status;
+     private Button retry, restore;
+ 
+@@ -72,32 +74,37 @@ public class AccountStreamActivity extends Activity {
+     @Override protected void onPause() {
+         foreground = false;
+         if (job != null) {
+-            ++generation; job.cancel(true); job = null; pending = false;
++            ++generation; closePath(); job.cancel(true); job = null; pending = false;
+             message("连接请求已取消。回到前台后可重试。", true, true);
+         }
+         super.onPause();
+     }
+-    @Override protected void onDestroy() { ++generation; io.shutdownNow(); super.onDestroy(); }
++    @Override protected void onDestroy() { ++generation; closePath(); io.shutdownNow(); super.onDestroy(); }
+     private void queue() {
+         pending = true;
+         if (!foreground || isFinishing() || playing || job != null) return;
+         pending = false;
+-        if (!sameLogin()) { message("登录状态已改变，请返回设备列表。", false, false); return; }
++        if (!sameLogin()) { closePath(); message("登录状态已改变，请返回设备列表。", false, false); return; }
+         message(trial.previous == null ? "正在授权并连接局域网设备…" : "正在为同一台设备申请新票据并应用设置…", false, false);
+         final int request = ++generation;
++        final DirectPath attempt = new DirectPath(() -> runOnUiThread(() -> {
++            if (current(request)) message("局域网不可达，正在尝试跨网 P2P 直连…",false,false);
++        }));
++        path = attempt;
+         job = io.submit(() -> {
+             try {
+-                Intent intent = authorize();
++                Intent intent = authorize(attempt);
+                 runOnUiThread(() -> {
+                     if (!current(request)) return;
+                     job = null;
+-                    if (!sameLogin()) { message("登录状态已改变，请返回设备列表。", false, false); return; }
++                    if (!sameLogin()) { closePath(); message("登录状态已改变，请返回设备列表。", false, false); return; }
+                     intent.putExtra(SIZE, trial.current.size).putExtra(RATE, trial.current.rate)
+                             .putExtra(OUTPUT, trial.current.output).putExtra(TRIAL, trial.previous != null).putExtra(MUTED, muted);
+                     if (performance != null) intent.putExtra(PERF, performance.booleanValue());
+                     playing = true; startActivityForResult(intent, PLAY);
+                 });
+             } catch (Exception e) {
++                attempt.close();
+                 runOnUiThread(() -> {
+                     if (!current(request)) return;
+                     job = null;
+@@ -108,12 +115,12 @@ public class AccountStreamActivity extends Activity {
+             }
+         });
+     }
+-    Intent authorize() throws Exception { return AccountStreamLaunch.authorize(this, service, bearer, device); }
++    Intent authorize(DirectPath attempt) throws Exception { return AccountStreamLaunch.authorize(this, service, bearer, device, attempt); }
+     private boolean current(int request) { return foreground && !isFinishing() && !isDestroyed() && generation == request; }
+     @Override protected void onActivityResult(int request, int result, Intent data) {
+         super.onActivityResult(request, result, data);
+         if (request != PLAY || !playing) return;
+-        playing = false;
++        playing = false; closePath();
+         if (result == CHANGE && data != null) {
+             int size = data.getIntExtra(SIZE, -1), rate = data.getIntExtra(RATE, -1);
+             int output=data.getIntExtra(OUTPUT,0), observed=data.getIntExtra(OBSERVED,0);
+diff --git a/app/src/main/java/com/limelight/poca/AccountStreamLaunch.java b/app/src/main/java/com/limelight/poca/AccountStreamLaunch.java
+index 03925a4fa918ee286cd288d0ddd0bf65be8389fa..27a815ceaba60b9ead50a44b4d730deb5ce056df 100644
+--- a/app/src/main/java/com/limelight/poca/AccountStreamLaunch.java
++++ b/app/src/main/java/com/limelight/poca/AccountStreamLaunch.java
+@@ -34,32 +34,51 @@ final class AccountStreamLaunch {
+         }
+         return false;
+     }
+-    static Intent authorize(Activity parent, String service, String bearer, long id) throws Exception {
++    static Intent authorize(Activity parent, String service, String bearer, long id, DirectPath attempt) throws Exception {
+         LimelightCryptoProvider crypto = PlatformBinding.getCryptoProvider(parent);
+         byte[] digest = MessageDigest.getInstance("SHA-256").digest(crypto.getClientCertificate().getEncoded());
+         StringBuilder fingerprint = new StringBuilder();
+         for (byte v : digest) fingerprint.append(Character.forDigit((v >>> 4)&15,16)).append(Character.forDigit(v&15,16));
+-        if (Thread.currentThread().isInterrupted()) throw new IOException("连接请求已取消");
+-        JSONObject grant = new PocaClient(service).grant(id,fingerprint.toString(),bearer);
++        attempt.check();
++        PocaClient api = new PocaClient(service);
++        JSONObject grant = api.grant(id,fingerprint.toString(),bearer);
++        return attempt.select(grant.optString("account_p2p"), () -> {
++            JSONArray routes = grant.optJSONArray("candidates");
++            for (int i=0; routes!=null && i<routes.length(); i++) {
++                attempt.check();
++                JSONObject route = routes.optJSONObject(i);
++                if (route==null || !"local".equals(route.optString("kind"))) continue;
++                URI address;
++                try { address = new URI("tcp://"+route.getString("addr")); }
++                catch (java.net.URISyntaxException e) { continue; }
++                if (address.getHost()==null || address.getPort()<1 || address.getPort()>65535) continue;
++                Intent intent = verify(parent,crypto,grant,new ComputerDetails.AddressTuple(address.getHost(),address.getPort()),false);
++                if (intent!=null) return intent;
++            }
++            return null;
++        }, () -> {
++            // A separate grant activates UDP only when LAN actually failed. Old cert, token, and path are not reused.
++            JSONObject next = api.grant(id,fingerprint.toString(),bearer,DirectPath.PROTOCOL);
++            String local = attempt.connect(api.base,next);
++            Intent intent = verify(parent,crypto,next,new ComputerDetails.AddressTuple(local,next.getInt("https_port")+5),true);
++            if (intent==null) throw new IOException("P2P 通道已建立，但未能验证 Windows 串流服务或证书。未使用中继。");
++            return intent;
++        });
++    }
++    private static Intent verify(Activity parent, LimelightCryptoProvider crypto, JSONObject grant,
++                                 ComputerDetails.AddressTuple tuple, boolean direct) throws Exception {
+         X509Certificate pin = (X509Certificate) CertificateFactory.getInstance("X.509").generateCertificate(
+                 new ByteArrayInputStream(Base64.decode(grant.getString("server_cert_der"),Base64.DEFAULT)));
+-        JSONArray routes = grant.getJSONArray("candidates");
+-        for (int i=0;i<routes.length();i++) {
+-            if (Thread.currentThread().isInterrupted()) throw new IOException("连接请求已取消");
+-            JSONObject route=routes.getJSONObject(i); if (!"local".equals(route.optString("kind"))) continue;
+-            URI address=new URI("tcp://"+route.getString("addr")); if (address.getHost()==null || address.getPort()<1) continue;
+-            ComputerDetails.AddressTuple tuple=new ComputerDetails.AddressTuple(address.getHost(),address.getPort());
+-            NvHTTP http = new NvHTTP(tuple,grant.getInt("https_port"),"0123456789ABCDEF",pin,crypto,grant.getString("token"));
+-            ComputerDetails pc;
+-            try { pc=http.getComputerDetails(false); }
+-            catch (IOException e) { if (denied(e)) throw e; continue; }
+-            pc.activeAddress=tuple; pc.serverCert=pin; pc.httpsPort=grant.getInt("https_port");
+-            NvApp app=pc.runningGameId != 0 ? http.getAppById(pc.runningGameId) : http.getAppByName("Desktop");
+-            if (app==null) throw new IOException("主机已验证，但未找到 Desktop 桌面应用");
+-            Intent intent=ServerHelper.createStartIntent(parent,app,pc,"0123456789ABCDEF");
+-            intent.setClass(parent, AccountGame.class);
+-            intent.putExtra(Game.EXTRA_ACCOUNT_TICKET,grant.getString("token")); return intent;
+-        }
+-        throw new IOException("设备已在线，但未能通过局域网直连并验证其证书。请检查网络和 Windows 被控端；本版本不会转中继。");
++        NvHTTP http = new NvHTTP(tuple,grant.getInt("https_port"),"0123456789ABCDEF",pin,crypto,grant.getString("token"));
++        ComputerDetails pc;
++        try { pc=http.getComputerDetails(direct); }
++        catch (IOException e) { if (denied(e)) throw e; return null; }
++        pc.activeAddress=tuple; pc.serverCert=pin; pc.httpsPort=grant.getInt("https_port");
++        NvApp app=pc.runningGameId != 0 ? http.getAppById(pc.runningGameId) : http.getAppByName("Desktop");
++        if (app==null) throw new IOException("主机已验证，但未找到 Desktop 桌面应用");
++        Intent intent=ServerHelper.createStartIntent(parent,app,pc,"0123456789ABCDEF");
++        intent.setClass(parent, AccountGame.class);
++        android.util.Log.i("PocaRoute", "id="+grant.getLong("session_id")+" path="+(direct?"udp-quic-direct":"lan")+" host_verified");
++        return intent.putExtra(Game.EXTRA_ACCOUNT_TICKET,grant.getString("token")).putExtra(DirectPath.PATH,direct);
+     }
+ }
+diff --git a/app/src/main/java/com/limelight/poca/DirectPath.java b/app/src/main/java/com/limelight/poca/DirectPath.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..211a48a37e7925e79a406ad0f117a528d24af7c8
+--- /dev/null
++++ b/app/src/main/java/com/limelight/poca/DirectPath.java
+@@ -0,0 +1,56 @@
++package com.limelight.poca;
++
++import org.json.JSONObject;
++import java.io.IOException;
++import java.net.Inet4Address;
++import java.net.InetAddress;
++import java.net.URL;
++
++/** One account launch, never process-global route selection. No credentials in Intent extras or logs here. */
++final class DirectPath {
++    static final String PROTOCOL = "poca-quic-v1";
++    static final String PATH = "poca.path.direct";
++    private final Runnable progress;
++    private long handle;
++    private boolean cancelled;
++
++    DirectPath(Runnable progress) { this.progress = progress; }
++    synchronized void check() throws IOException {
++        if (cancelled || Thread.currentThread().isInterrupted()) throw new IOException("连接请求已取消");
++    }
++    interface Probe<T> { T run() throws Exception; }
++    <T> T select(String protocol, Probe<T> lan, Probe<T> wan) throws Exception {
++        check(); T local = lan.run(); check();
++        if (local != null) return local;
++        if (!PROTOCOL.equals(protocol)) throw new IOException("设备在线，但局域网未能直连；当前服务端或被控端未启用账号 P2P。未使用中继。");
++        progress.run(); check();
++        return wan.run(); // never retry an authorization error or fall back to a relay
++    }
++    synchronized void close() { cancelled = true; if (handle != 0) { nativeClose(handle); handle = 0; } }
++    String connect(String origin, JSONObject grant) throws Exception {
++        check();
++        JSONObject route = grant.getJSONObject("p2p");
++        if (!PROTOCOL.equals(route.getString("protocol"))) throw new IOException("服务端未授权本次 P2P 直连");
++        String ip = null;
++        for (InetAddress a : InetAddress.getAllByName(new URL(origin).getHost())) {
++            if (a instanceof Inet4Address) { ip = a.getHostAddress(); break; }
++        }
++        if (ip == null) throw new IOException("P2P 撮合入口没有可用的 IPv4 地址");
++        long id;
++        synchronized (this) {
++            check();
++            try { System.loadLibrary("pocadirect"); id = handle = nativeNew(); }
++            catch (UnsatisfiedLinkError e) { throw new IOException("此安装包缺少适用于本机的 P2P 组件"); }
++        }
++        String result = nativeStart(id,grant.getLong("session_id"),grant.getInt("https_port")+5,
++                grant.getLong("expires_at"),ip,route.toString());
++        check();
++        if (result != null && result.startsWith("127.")) return result;
++        if ("rendezvous".equals(result)) throw new IOException("设备在线，但未完成 UDP 地址撮合。请检查两端到服务端 UDP 端口的连通性；未使用中继。");
++        if ("peer".equals(result)) throw new IOException("两端已完成地址撮合，但未能建立经验证的 UDP 直连。可能是 NAT 或防火墙限制；未使用中继。");
++        throw new IOException("P2P 本地通道未能启动或连接已结束；未使用中继。");
++    }
++    private static native long nativeNew();
++    private static native String nativeStart(long handle,long sid,int base,long expires,String origin,String grant);
++    private static native void nativeClose(long handle);
++}
+diff --git a/app/src/main/java/com/limelight/poca/PocaClient.java b/app/src/main/java/com/limelight/poca/PocaClient.java
+index f31cd2512a064f65cbf3afd18dd234ee43eb72be..5e900f7f02fdb62fdcf4b8912e816b7d92e67af5 100644
+--- a/app/src/main/java/com/limelight/poca/PocaClient.java
++++ b/app/src/main/java/com/limelight/poca/PocaClient.java
+@@ -151,7 +151,12 @@ final class PocaClient {
+         catch (JSONException ignored) { throw new IOException("设备列表：已收到响应，但设备列表格式不正确"); }
+     }
+     JSONObject grant(long id, String fingerprint, String bearer) throws IOException, JSONException {
+-        return new JSONObject(request("POST", "/api/session/request", new JSONObject().put("host_device_id",id).put("client_cert_sha256",fingerprint), bearer));
++        return grant(id, fingerprint, bearer, null);
++    }
++    JSONObject grant(long id, String fingerprint, String bearer, String transport) throws IOException, JSONException {
++        JSONObject body = new JSONObject().put("host_device_id",id).put("client_cert_sha256",fingerprint);
++        if (transport != null) body.put("transport", transport);
++        return new JSONObject(request("POST", "/api/session/request", body, bearer));
+     }
+     void remove(long id, String bearer) throws IOException { request("DELETE", "/api/me/devices/" + id, null, bearer); }
+     void logout(String bearer) throws IOException { request("POST", "/api/auth/logout", new JSONObject(), bearer); }
+diff --git a/app/src/test/java/com/limelight/poca/AccountStreamFlowTest.java b/app/src/test/java/com/limelight/poca/AccountStreamFlowTest.java
+index 3ccfe1cc5e09c48625417b98b0fe3877ea734876..2e5640c59515cef53507c0f71fbf0a7975f7b98b 100644
+--- a/app/src/test/java/com/limelight/poca/AccountStreamFlowTest.java
++++ b/app/src/test/java/com/limelight/poca/AccountStreamFlowTest.java
+@@ -33,7 +33,7 @@ import static org.robolectric.Shadows.shadowOf;
+ public class AccountStreamFlowTest {
+     public static class Fixture extends AccountStreamActivity {
+         final AtomicInteger grants=new AtomicInteger(); volatile Exception deny; volatile CountDownLatch block;
+-        @Override Intent authorize() throws Exception {
++        @Override Intent authorize(DirectPath attempt) throws Exception {
+             int grant=grants.incrementAndGet();
+             if (block!=null) block.await(5,TimeUnit.SECONDS);
+             if (deny!=null) throw deny;
+diff --git a/app/src/test/java/com/limelight/poca/DirectPathTest.java b/app/src/test/java/com/limelight/poca/DirectPathTest.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..227082b04f1f5db46d271621a131a9237fb14a98
+--- /dev/null
++++ b/app/src/test/java/com/limelight/poca/DirectPathTest.java
+@@ -0,0 +1,33 @@
++package com.limelight.poca;
++
++import org.junit.Test;
++import java.io.IOException;
++import java.util.concurrent.atomic.AtomicInteger;
++import static org.junit.Assert.*;
++
++public class DirectPathTest {
++    @Test public void lanSuccessNeverStartsNativeOrAsksForSecondGrant() throws Exception {
++        DirectPath path = new DirectPath(() -> fail("unexpected WAN progress"));
++        assertEquals("LAN",path.select(DirectPath.PROTOCOL, ()->"LAN", ()->{throw new AssertionError("requested a second ticket");}));
++        path.close(); // a LAN-only phone never has to load the JNI library
++    }
++    @Test public void deniedIsNotAnExcuseToTryAnotherTransport() throws Exception {
++        DirectPath path = new DirectPath(()->fail("denied grant fell back"));
++        PocaClient.ApiError denied = new PocaClient.ApiError(403,"denied");
++        try {path.select(DirectPath.PROTOCOL,()->{throw denied;},()->"wrong");fail();}
++        catch (PocaClient.ApiError e) {assertSame(denied,e);}
++    }
++    @Test public void onlyNegotiatedUnreachableLanAttemptsWanOnce() throws Exception {
++        AtomicInteger progress=new AtomicInteger(), grants=new AtomicInteger();
++        DirectPath path = new DirectPath(progress::incrementAndGet);
++        try {path.select("future-protocol",()->null,()->grants.incrementAndGet());fail();}
++        catch(IOException expected){assertTrue(expected.getMessage().contains("未启用"));}
++        int id=path.select(DirectPath.PROTOCOL,()->null,grants::incrementAndGet);
++        assertEquals(1,id); assertEquals(1,progress.get());
++    }
++    @Test public void leavingTheScreenCancelsFallbackBeforeFreshTicket() throws Exception {
++        DirectPath[] ref=new DirectPath[1];ref[0]=new DirectPath(()->ref[0].close());
++        try {ref[0].select(DirectPath.PROTOCOL,()->null,()->{throw new AssertionError("stale grant");});fail();}
++        catch(IOException expected){assertTrue(expected.getMessage().contains("取消"));}
++    }
++}

@@ -1,0 +1,105 @@
+From a1536bba817ae58085711412aa2e888c6a82970c Mon Sep 17 00:00:00 2001
+From: PocaRemote Maintainers <maintainers@pocaremote.example>
+Date: Sat, 21 Nov 2026 09:51:13 +0800
+Subject: [PATCH] =?UTF-8?q?poca:=20settings=20'=E6=B5=8B=E8=AF=95=E8=BF=9E?=
+ =?UTF-8?q?=E6=8E=A5'=20on-device=20diagnostics?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+PocaClient.testConnection() runs the full login+session flow and
+returns a human-readable result; settings page shows it via toast and
+preference summary — lets users see exactly which hop fails (network
+vs auth vs ticket) without adb. (also: drop broken submodule gitlink;
+jni common-c is seeded from the complete vendored tree instead)
+---
+ .../java/com/limelight/poca/PocaClient.java   | 28 +++++++++++++++++++
+ .../limelight/preferences/StreamSettings.java | 18 ++++++++++++
+ app/src/main/res/xml/preferences.xml          |  4 +++
+ 3 files changed, 50 insertions(+)
+
+diff --git a/app/src/main/java/com/limelight/poca/PocaClient.java b/app/src/main/java/com/limelight/poca/PocaClient.java
+index 29b29ba..442cc02 100644
+--- a/app/src/main/java/com/limelight/poca/PocaClient.java
++++ b/app/src/main/java/com/limelight/poca/PocaClient.java
+@@ -175,6 +175,34 @@ public final class PocaClient {
+         }
+     }
+ 
++    /**
++     * Run the full login + session-request flow and describe the outcome.
++     * Used by the settings page "测试连接" entry for on-device diagnosis.
++     *
++     * @return A human-readable result (Chinese) for display/toast.
++     */
++    public static String testConnection() {
++        if (!isConfigured()) {
++            return "未配置完整（需要服务器地址 / 用户名 / 密码 / 设备 ID）";
++        }
++        invalidate();
++        try {
++            String token = fetchToken();
++            int caps = 0;
++            synchronized (LOCK) {
++                caps = 1;
++            }
++            return "连接成功，会话票据已获取：" + token.substring(0, 12) + "…\n"
++                    + "串流请求将自动携带该票据。";
++        } catch (Exception e) {
++            String msg = e.getMessage();
++            if (msg != null && msg.contains("Failed to connect")) {
++                return "无法连接服务器（网络不通或被拦截）：" + msg;
++            }
++            return "服务器请求失败：" + (msg != null ? msg : e.toString());
++        }
++    }
++
+     private static JSONObject postJson(String url, JSONObject body, String bearer) throws IOException {
+         Request.Builder builder = new Request.Builder()
+                 .url(url)
+diff --git a/app/src/main/java/com/limelight/preferences/StreamSettings.java b/app/src/main/java/com/limelight/preferences/StreamSettings.java
+index 7070104..dff5255 100644
+--- a/app/src/main/java/com/limelight/preferences/StreamSettings.java
++++ b/app/src/main/java/com/limelight/preferences/StreamSettings.java
+@@ -125,6 +125,24 @@ public class StreamSettings extends Activity {
+         private int nativeResolutionStartIndex = Integer.MAX_VALUE;
+         private boolean nativeFramerateShown = false;
+ 
++        @Override
++        public boolean onPreferenceTreeClick(PreferenceScreen preferenceScreen, Preference preference) {
++            if ("poca_test".equals(preference.getKey())) {
++                preference.setSummary("正在测试…");
++                new Thread(() -> {
++                    final String result = com.limelight.poca.PocaClient.testConnection();
++                    getActivity().runOnUiThread(() -> {
++                        preference.setSummary(result);
++                        android.widget.Toast.makeText(getActivity(), result,
++                                android.widget.Toast.LENGTH_LONG).show();
++                    });
++                }).start();
++                return true;
++            }
++            return super.onPreferenceTreeClick(preferenceScreen, preference);
++        }
++
++
+         private void setValue(String preferenceKey, String value) {
+             ListPreference pref = (ListPreference) findPreference(preferenceKey);
+ 
+diff --git a/app/src/main/res/xml/preferences.xml b/app/src/main/res/xml/preferences.xml
+index 296b9f8..e4b92be 100644
+--- a/app/src/main/res/xml/preferences.xml
++++ b/app/src/main/res/xml/preferences.xml
+@@ -307,5 +307,9 @@
+             android:title="被控设备 ID"
+             android:summary="面板『设备』列表中的数字 ID"
+             android:defaultValue="" />
++        <Preference
++            android:key="poca_test"
++            android:title="测试连接"
++            android:summary="验证登录与会话票据获取（点击）" />
+     </PreferenceCategory>
+ </PreferenceScreen>
+-- 
+2.53.0.windows.1
+

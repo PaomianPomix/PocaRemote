@@ -1,0 +1,13 @@
+[Unit]
+Description=Renew and verify PocaRemote public IPv4 certificate
+After=network-online.target nginx.service
+Wants=network-online.target
+OnFailure=pocaremote-ip-cert-alert.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/pocaremote-ip-cert maintain
+TimeoutStartSec=8min
+UMask=0077
+PrivateTmp=true
+NoNewPrivileges=true

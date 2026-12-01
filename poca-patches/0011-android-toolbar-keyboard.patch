@@ -1,0 +1,564 @@
+diff --git a/app/build.gradle b/app/build.gradle
+index 3ab4b90349e9e4ac19b9528fcec304f98c7d752f..904bc3fda815ad071e3a9a6f54ac00fa837cef09 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -11,8 +11,8 @@ android {
+         minSdk 21
+         targetSdk 36
+ 
+-        versionName "12.2-poca.toolbar.1"
+-        versionCode = 319
++        versionName "12.2-poca.toolbar.2"
++        versionCode = 320
+ 
+         // Generate native debug symbols to allow Google Play to symbolicate our native crashes
+         ndk.debugSymbolLevel = 'FULL'
+diff --git a/app/src/main/java/com/limelight/Game.java b/app/src/main/java/com/limelight/Game.java
+index d5fc8180c70290396816c6694f30e7edca5c0188..f0f3e0f475e261db4e16e05ef899e9ce3b5e9efe 100644
+--- a/app/src/main/java/com/limelight/Game.java
++++ b/app/src/main/java/com/limelight/Game.java
+@@ -1336,7 +1336,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+     }
+ 
+     @Override
+-    public boolean handleKeyDown(KeyEvent event) {
++    public boolean handleKeyDown(KeyEvent event) { return handleKeyDown(event, false); }
++
++    private boolean handleKeyDown(KeyEvent event, boolean fromIme) {
+         // Pass-through virtual navigation keys
+         if ((event.getFlags() & KeyEvent.FLAG_VIRTUAL_HARD_KEY) != 0) {
+             return false;
+@@ -1364,9 +1366,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+ 
+         boolean handled = false;
+ 
+-        if (ControllerHandler.isGameControllerDevice(event.getDevice())) {
+-            // Always try the controller handler first, unless it's an alphanumeric keyboard device.
+-            // Otherwise, controller handler will eat keyboard d-pad events.
++        if (!fromIme && ControllerHandler.isGameControllerDevice(event.getDevice())) {
++            // IMEs may have no InputDevice. Do not mistake their keys for gamepad buttons.
+             handled = controllerHandler.handleButtonDown(event);
+         }
+ 
+@@ -1418,7 +1419,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+     }
+ 
+     @Override
+-    public boolean handleKeyUp(KeyEvent event) {
++    public boolean handleKeyUp(KeyEvent event) { return handleKeyUp(event, false); }
++
++    private boolean handleKeyUp(KeyEvent event, boolean fromIme) {
+         // Pass-through virtual navigation keys
+         if ((event.getFlags() & KeyEvent.FLAG_VIRTUAL_HARD_KEY) != 0) {
+             return false;
+@@ -1444,9 +1447,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+         }
+ 
+         boolean handled = false;
+-        if (ControllerHandler.isGameControllerDevice(event.getDevice())) {
+-            // Always try the controller handler first, unless it's an alphanumeric keyboard device.
+-            // Otherwise, controller handler will eat keyboard d-pad events.
++        if (!fromIme && ControllerHandler.isGameControllerDevice(event.getDevice())) {
+             handled = controllerHandler.handleButtonUp(event);
+         }
+ 
+@@ -2251,6 +2252,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+     }
+     private void stopConnection() { stopConnection(null); }
+     protected final void stopConnection(Runnable afterStopped) {
++        if (streamView != null) streamView.closeSessionKeyboard();
+         if (connecting || connected) {
+             // A late termination callback must not finish the Activity before the change result is delivered.
+             if (afterStopped != null) displayedFailureDialog = true;
+@@ -2725,11 +2727,19 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+ 
+     @Override
+     public boolean onKey(View view, int keyCode, KeyEvent keyEvent) {
++        return dispatchStreamKey(keyEvent, false);
++    }
++
++    @Override public boolean handleImeEvent(KeyEvent event) {
++        return connected && grabbedInput && !isFinishing() && !isDestroyed() && dispatchStreamKey(event, true);
++    }
++
++    private boolean dispatchStreamKey(KeyEvent keyEvent, boolean fromIme) {
+         switch (keyEvent.getAction()) {
+             case KeyEvent.ACTION_DOWN:
+-                return handleKeyDown(keyEvent);
++                return handleKeyDown(keyEvent, fromIme);
+             case KeyEvent.ACTION_UP:
+-                return handleKeyUp(keyEvent);
++                return handleKeyUp(keyEvent, fromIme);
+             case KeyEvent.ACTION_MULTIPLE:
+                 return handleKeyMultiple(keyEvent);
+             default:
+diff --git a/app/src/main/java/com/limelight/nvstream/jni/MoonBridge.java b/app/src/main/java/com/limelight/nvstream/jni/MoonBridge.java
+index 0dcafff5596698660951943da529fc32e3f12bf1..20efb223a7b4b02647ea5089cc535d6ecbc50cd7 100644
+--- a/app/src/main/java/com/limelight/nvstream/jni/MoonBridge.java
++++ b/app/src/main/java/com/limelight/nvstream/jni/MoonBridge.java
+@@ -1,5 +1,7 @@
+ package com.limelight.nvstream.jni;
+ 
++import java.nio.charset.StandardCharsets;
++
+ import com.limelight.nvstream.NvConnectionListener;
+ import com.limelight.nvstream.av.audio.AudioRenderer;
+ import com.limelight.nvstream.av.video.VideoDecoderRenderer;
+@@ -389,7 +391,12 @@ public class MoonBridge {
+ 
+     public static native void sendMouseHighResHScroll(short scrollAmount);
+ 
+-    public static native void sendUtf8Text(String text);
++    public static void sendUtf8Text(String text) {
++        // The wire protocol needs standard UTF-8, not JNI's modified UTF-8 for surrogate pairs.
++        if (!text.isEmpty()) sendUtf8TextBytes(text.getBytes(StandardCharsets.UTF_8));
++    }
++
++    private static native void sendUtf8TextBytes(byte[] text);
+ 
+     public static native String getStageName(int stage);
+ 
+diff --git a/app/src/main/java/com/limelight/poca/AccountGame.java b/app/src/main/java/com/limelight/poca/AccountGame.java
+index 6c7143426c61f75278c623dd28ae13f430b17100..8ebe07f58290a658c73c5df35954d19812b4b8b1 100644
+--- a/app/src/main/java/com/limelight/poca/AccountGame.java
++++ b/app/src/main/java/com/limelight/poca/AccountGame.java
+@@ -9,6 +9,7 @@ import android.widget.Toast;
+ import com.limelight.Game;
+ import com.limelight.R;
+ import com.limelight.preferences.PreferenceConfiguration;
++import com.limelight.ui.StreamView;
+ 
+ import java.util.Locale;
+ 
+@@ -16,6 +17,7 @@ import java.util.Locale;
+ public final class AccountGame extends Game implements SessionToolbar.Actions {
+     private StreamProfile profile;
+     private SessionToolbar toolbar;
++    private StreamView stream;
+     private boolean muted, perf, switching;
+     private int targetKbps;
+     private String targetPicture;
+@@ -31,20 +33,29 @@ public final class AccountGame extends Game implements SessionToolbar.Actions {
+     @Override protected boolean initiallyMuted() { return muted; }
+     @Override protected void streamReady() {
+         if (isFinishing() || isDestroyed()) return;
+-        if (toolbar == null) toolbar = new SessionToolbar((FrameLayout)findViewById(R.id.surfaceView).getParent(),this);
++        stream = findViewById(R.id.surfaceView);
++        if (toolbar == null) toolbar = new SessionToolbar((FrameLayout)stream.getParent(),this);
+         toolbar.visible(!pip());
+     }
+     @Override protected void streamError(boolean accessDenied) {
+         if (!switching && accessDenied) setResult(AccountStreamActivity.DENIED);
+         else if (!switching && getIntent().getBooleanExtra(AccountStreamActivity.TRIAL,false)) setResult(AccountStreamActivity.FAILED);
+-        if (toolbar!=null) toolbar.visible(false);
++        setToolsVisible(false);
++    }
++    private void setToolsVisible(boolean visible) {
++        if (!visible && stream != null) stream.closeSessionKeyboard();
++        if (toolbar != null) toolbar.visible(visible);
+     }
+     private boolean pip() { return Build.VERSION.SDK_INT >= 26 && isInPictureInPictureMode(); }
+     @Override public void onConfigurationChanged(Configuration c) {
+         super.onConfigurationChanged(c);
+-        if (toolbar!=null) toolbar.visible(!pip() && !switching && streamIsConnected());
++        setToolsVisible(!pip() && !switching && streamIsConnected());
++    }
++    @Override protected void onPause() {
++        if (stream != null) stream.closeSessionKeyboard();
++        super.onPause();
+     }
+-    @Override protected void onStop() { if (toolbar!=null) toolbar.visible(false); super.onStop(); }
++    @Override protected void onStop() { setToolsVisible(false); super.onStop(); }
+     @Override protected void onDestroy() { if (toolbar!=null) { toolbar.detach(); toolbar=null; } super.onDestroy(); }
+     @Override public StreamProfile profile() { return profile; }
+     @Override public String metrics() {
+@@ -60,10 +71,14 @@ public final class AccountGame extends Game implements SessionToolbar.Actions {
+     }
+     @Override public boolean perf() { return perf; }
+     @Override public void togglePerf() { perf=!perf; showSessionPerformance(perf); }
+-    @Override public void keyboard() { if (streamIsConnected() && !isFinishing()) toggleKeyboard(); }
++    @Override public void keyboard() {
++        if (stream != null && streamIsConnected() && !switching && !pip() && !isFinishing() && !isDestroyed()) {
++            stream.showSessionKeyboard();
++        }
++    }
+     @Override public void apply(StreamProfile next) {
+         if (switching || !streamIsConnected() || profile.matches(next)) return;
+-        switching=true; toolbar.visible(false);
++        switching=true; setToolsVisible(false);
+         Toast.makeText(this,"正在结束旧串流，将用新画质连接同一台电脑…",Toast.LENGTH_SHORT).show();
+         // Do not return CHANGE until native cleanup has finished; the next grant replaces the old one.
+         stopConnection(() -> {
+diff --git a/app/src/main/java/com/limelight/poca/SessionToolbar.java b/app/src/main/java/com/limelight/poca/SessionToolbar.java
+index 67c606bc055101f7362970869113d45da698ac16..507917c53f5057974d6166d0d3f6acba113b436f 100644
+--- a/app/src/main/java/com/limelight/poca/SessionToolbar.java
++++ b/app/src/main/java/com/limelight/poca/SessionToolbar.java
+@@ -152,7 +152,7 @@ final class SessionToolbar {
+         LinearLayout row=new LinearLayout(themed); box.addView(row);
+         Button mute=button(row,"",actions::toggleMute); mute.setText(actions.muted()?"恢复声音":"串流静音");
+         mute.setOnClickListener(v -> { actions.toggleMute(); mute.setText(actions.muted()?"恢复声音":"串流静音"); });
+-        button(row,"键盘",() -> { close(); handle.post(actions::keyboard); });
++        button(row,"键盘",() -> { close(); actions.keyboard(); });
+         Button perf=button(row,"",actions::togglePerf); perf.setText(actions.perf()?"隐藏性能":"显示性能");
+         perf.setOnClickListener(v -> { actions.togglePerf(); perf.setText(actions.perf()?"隐藏性能":"显示性能"); });
+         size=actions.profile().size; rate=actions.profile().rate;
+diff --git a/app/src/main/java/com/limelight/ui/StreamView.java b/app/src/main/java/com/limelight/ui/StreamView.java
+index a11b416684d30f1b3db3a8a1e09029ce5ee3737a..1dd1ae8077bd546afd851615ec6dc7fd33024c79 100644
+--- a/app/src/main/java/com/limelight/ui/StreamView.java
++++ b/app/src/main/java/com/limelight/ui/StreamView.java
+@@ -2,13 +2,126 @@ package com.limelight.ui;
+ 
+ import android.annotation.TargetApi;
+ import android.content.Context;
++import android.os.Build;
++import android.text.InputType;
+ import android.util.AttributeSet;
+ import android.view.KeyEvent;
+ import android.view.SurfaceView;
++import android.view.WindowInsets;
++import android.view.WindowInsetsController;
++import android.view.inputmethod.BaseInputConnection;
++import android.view.inputmethod.EditorInfo;
++import android.view.inputmethod.InputConnection;
++import android.view.inputmethod.InputMethodManager;
+ 
+ public class StreamView extends SurfaceView {
+     private double desiredAspectRatio;
+     private InputCallbacks inputCallbacks;
++    // Opt in only when the account toolbar explicitly opens the stream keyboard.
++    private boolean imeRequested, imeEditor;
++    private StreamInputConnection imeConnection;
++    private final Runnable showIme = () -> {
++        if (!imeRequested || !isAttachedToWindow() || !isShown() || !hasWindowFocus() || !isFocused()) return;
++        imeRequested = false;
++        imeEditor = true;
++        InputMethodManager imm = (InputMethodManager) getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
++        // The same surface was previously served as a non-editor. Ask for its new InputConnection.
++        imm.restartInput(this);
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
++            WindowInsetsController controller = getWindowInsetsController();
++            if (controller != null) {
++                controller.show(WindowInsets.Type.ime());
++                return;
++            }
++        }
++        imm.showSoftInput(this, 0);
++    };
++
++    public void showSessionKeyboard() {
++        if (!isAttachedToWindow() || !isShown()) return;
++        imeRequested = true;
++        showWhenFocused();
++    }
++
++    private void showWhenFocused() {
++        // Dismissing the toolbar Dialog does not synchronously return window focus to this view.
++        if (imeRequested && hasWindowFocus() && requestFocus()) {
++            removeCallbacks(showIme);
++            post(showIme);
++        }
++    }
++
++    public void closeSessionKeyboard() {
++        imeRequested = false;
++        removeCallbacks(showIme);
++        imeConnection = null; // Drop unfinished composition; stale IME events must not reach the host.
++        if (!imeEditor) return;
++        imeEditor = false;
++        if (isAttachedToWindow() && hasWindowFocus()) {
++            InputMethodManager imm = (InputMethodManager) getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
++            imm.hideSoftInputFromWindow(getWindowToken(), 0);
++            imm.restartInput(this);
++        }
++    }
++
++    @Override public void onWindowFocusChanged(boolean hasFocus) {
++        super.onWindowFocusChanged(hasFocus);
++        if (hasFocus) showWhenFocused();
++        else if (imeEditor) closeSessionKeyboard();
++    }
++
++    @Override protected void onDetachedFromWindow() {
++        closeSessionKeyboard();
++        super.onDetachedFromWindow();
++    }
++
++    @Override public boolean onCheckIsTextEditor() { return imeEditor; }
++
++    @Override public InputConnection onCreateInputConnection(EditorInfo info) {
++        if (!imeEditor) return super.onCreateInputConnection(info);
++        info.inputType = InputType.TYPE_CLASS_TEXT;
++        info.imeOptions = EditorInfo.IME_ACTION_NONE | EditorInfo.IME_FLAG_NO_EXTRACT_UI |
++                EditorInfo.IME_FLAG_NO_FULLSCREEN | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING;
++        info.initialSelStart = info.initialSelEnd = 0;
++        imeConnection = new StreamInputConnection();
++        return imeConnection;
++    }
++
++    // Android's fallback editor keeps IME composition local and converts only committed text to
++    // key events (KEYCODE_UNKNOWN + characters for strings). Game already forwards both forms.
++    private final class StreamInputConnection extends BaseInputConnection {
++        StreamInputConnection() { super(StreamView.this, false); }
++
++        @Override public boolean sendKeyEvent(KeyEvent event) {
++            return imeConnection == this && hasWindowFocus() && isFocused() && inputCallbacks != null &&
++                    inputCallbacks.handleImeEvent(event);
++        }
++
++        private boolean deleteRemote(int before, int after) {
++            if (getEditable().length() != 0) return false; // let the IME edit its local preedit
++            int key;
++            if (before == 1 && after == 0) key = KeyEvent.KEYCODE_DEL;
++            else if (before == 0 && after == 1) key = KeyEvent.KEYCODE_FORWARD_DEL;
++            else return false; // no mirror of host text: don't turn arbitrary ranges into remote deletions
++            return sendKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, key)) && sendKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, key));
++        }
++
++        @Override public boolean deleteSurroundingText(int before, int after) {
++            return deleteRemote(before, after) || super.deleteSurroundingText(before, after);
++        }
++
++        @TargetApi(24)
++        @Override public boolean deleteSurroundingTextInCodePoints(int before, int after) {
++            return deleteRemote(before, after) || super.deleteSurroundingTextInCodePoints(before, after);
++        }
++
++        @TargetApi(24)
++        @Override public void closeConnection() {
++            // BaseInputConnection.closeConnection() finishes composition. Never send text on teardown.
++            if (imeConnection == this) imeConnection = null;
++            super.closeConnection();
++        }
++    }
+ 
+     public void setDesiredAspectRatio(double aspectRatio) {
+         this.desiredAspectRatio = aspectRatio;
+@@ -60,6 +173,8 @@ public class StreamView extends SurfaceView {
+ 
+     @Override
+     public boolean onKeyPreIme(int keyCode, KeyEvent event) {
++        // The IME, not the host/gamepad, owns Back while editing.
++        if (imeEditor && keyCode == KeyEvent.KEYCODE_BACK) return super.onKeyPreIme(keyCode, event);
+         // This callbacks allows us to override dumb IME behavior like when
+         // Samsung's default keyboard consumes Shift+Space.
+         if (inputCallbacks != null) {
+@@ -79,6 +194,7 @@ public class StreamView extends SurfaceView {
+     }
+ 
+     public interface InputCallbacks {
++        boolean handleImeEvent(KeyEvent event);
+         boolean handleKeyUp(KeyEvent event);
+         boolean handleKeyDown(KeyEvent event);
+     }
+diff --git a/app/src/main/jni/moonlight-core/simplejni.c b/app/src/main/jni/moonlight-core/simplejni.c
+index eef1c5e72fae56eef58c283390449b6015849bde..692caba688577fc7e5a0677fcf670edd75a98a04 100644
+--- a/app/src/main/jni/moonlight-core/simplejni.c
++++ b/app/src/main/jni/moonlight-core/simplejni.c
+@@ -113,10 +113,13 @@ Java_com_limelight_nvstream_jni_MoonBridge_sendMouseHighResHScroll(JNIEnv *env,
+ }
+ 
+ JNIEXPORT void JNICALL
+-Java_com_limelight_nvstream_jni_MoonBridge_sendUtf8Text(JNIEnv *env, jclass clazz, jstring text) {
+-    const char* utf8Text = (*env)->GetStringUTFChars(env, text, NULL);
+-    LiSendUtf8TextEvent(utf8Text, strlen(utf8Text));
+-    (*env)->ReleaseStringUTFChars(env, text, utf8Text);
++Java_com_limelight_nvstream_jni_MoonBridge_sendUtf8TextBytes(JNIEnv *env, jclass clazz, jbyteArray text) {
++    jsize length = (*env)->GetArrayLength(env, text);
++    jbyte *bytes = (*env)->GetByteArrayElements(env, text, NULL);
++    if (bytes != NULL) {
++        LiSendUtf8TextEvent((const char *)bytes, (unsigned int)length);
++        (*env)->ReleaseByteArrayElements(env, text, bytes, JNI_ABORT);
++    }
+ }
+ 
+ JNIEXPORT void JNICALL
+diff --git a/app/src/test/java/com/limelight/poca/SessionToolbarTest.java b/app/src/test/java/com/limelight/poca/SessionToolbarTest.java
+index 9502fef59f3b23882f920ae0e8aac1b3bb1063f6..748ad943e193d239f39586137e56dc63de0c77c4 100644
+--- a/app/src/test/java/com/limelight/poca/SessionToolbarTest.java
++++ b/app/src/test/java/com/limelight/poca/SessionToolbarTest.java
+@@ -4,6 +4,11 @@ import android.app.Activity;
+ import android.app.Application;
+ import android.app.Dialog;
+ import android.os.Looper;
++import android.content.Context;
++import android.view.inputmethod.EditorInfo;
++import android.view.inputmethod.InputMethodManager;
++import com.limelight.ui.StreamView;
++import org.robolectric.util.ReflectionHelpers;
+ import android.view.MotionEvent;
+ import android.view.View;
+ import android.view.ViewGroup;
+@@ -33,6 +38,7 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+     private SessionToolbar toolbar;
+     private StreamProfile applied;
+     private int keyboards, applies;
++    private Runnable keyboardAction = () -> {};
+     private boolean mute, perf;
+     @Override public StreamProfile profile() { return StreamProfile.INITIAL; }
+     @Override public String metrics() { return "解码画面：1280 × 720"; }
+@@ -40,7 +46,7 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+     @Override public void toggleMute() { mute=!mute; }
+     @Override public boolean perf() { return perf; }
+     @Override public void togglePerf() { perf=!perf; }
+-    @Override public void keyboard() { keyboards++; }
++    @Override public void keyboard() { keyboards++; keyboardAction.run(); }
+     @Override public void apply(StreamProfile p) { applied=p; applies++; }
+ 
+     @Before public void setup() {
+@@ -89,6 +95,28 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+         open(); toolbar.visible(false); shadowOf(Looper.getMainLooper()).idle(); assertFalse(ShadowDialog.getLatestDialog().isShowing());
+         assertEquals(View.GONE,frame.getChildAt(0).getVisibility()); assertNull(applied);
+     }
++    @Test public void toolbarWaitsForStreamWindowThenShowsKeyboardOnItsFocusedEditor() {
++        StreamView stream = new StreamView(owner.get());
++        stream.setFocusableInTouchMode(true);
++        frame.addView(stream); layoutFrame(800, 420);
++        // Exercise AccountGame's real action without starting a network/decoder session.
++        AccountGame game = Robolectric.buildActivity(AccountGame.class).get();
++        ReflectionHelpers.setField(game, "stream", stream);
++        ReflectionHelpers.setField(game, "connected", true);
++        keyboardAction = game::keyboard;
++        InputMethodManager imm = (InputMethodManager) owner.get().getSystemService(Context.INPUT_METHOD_SERVICE);
++        View panel = open();
++        owner.windowFocusChanged(false); // The toolbar still owned the window when the click happened.
++        find(panel, "键盘").performClick(); shadowOf(Looper.getMainLooper()).idle();
++        assertFalse(stream.onCheckIsTextEditor()); assertFalse(shadowOf(imm).isSoftInputVisible());
++        owner.windowFocusChanged(true); shadowOf(Looper.getMainLooper()).idle();
++        assertTrue(stream.isFocused()); assertTrue(stream.onCheckIsTextEditor());
++        assertNotNull(stream.onCreateInputConnection(new EditorInfo())); assertTrue(shadowOf(imm).isSoftInputVisible());
++        assertEquals(0, applies);
++        stream.closeSessionKeyboard(); assertFalse(shadowOf(imm).isSoftInputVisible());
++        ReflectionHelpers.setField(game, "connected", false);
++        game.keyboard(); shadowOf(Looper.getMainLooper()).idle(); assertFalse(stream.onCheckIsTextEditor());
++    }
+     private void motion(View handle,int action,float x,float y) {
+         MotionEvent e=MotionEvent.obtain(10,20,action,x,y,0); try { handle.dispatchTouchEvent(e); } finally { e.recycle(); }
+     }
+diff --git a/app/src/test/java/com/limelight/poca/StreamKeyboardTest.java b/app/src/test/java/com/limelight/poca/StreamKeyboardTest.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..f94789ed6bfc95e07d84200797ff21dadb5dc598
+--- /dev/null
++++ b/app/src/test/java/com/limelight/poca/StreamKeyboardTest.java
+@@ -0,0 +1,122 @@
++package com.limelight.poca;
++
++import android.app.Activity;
++import android.app.Application;
++import android.content.Context;
++import android.os.Looper;
++import android.text.InputType;
++import android.view.inputmethod.EditorInfo;
++import android.view.inputmethod.InputConnection;
++
++import com.limelight.binding.input.KeyboardTranslator;
++import com.limelight.nvstream.NvConnection;
++import com.limelight.nvstream.input.KeyboardPacket;
++import com.limelight.nvstream.jni.MoonBridge;
++import com.limelight.ui.StreamView;
++
++import org.junit.After;
++import org.junit.Before;
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.Robolectric;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.android.controller.ActivityController;
++import org.robolectric.annotation.Config;
++import org.robolectric.annotation.Implementation;
++import org.robolectric.annotation.Implements;
++import org.robolectric.util.ReflectionHelpers;
++
++import java.util.ArrayList;
++import java.util.Arrays;
++import java.util.List;
++
++import static org.junit.Assert.*;
++import static org.robolectric.Shadows.shadowOf;
++
++@RunWith(RobolectricTestRunner.class)
++@Config(sdk={28,36}, application=Application.class, shadows=StreamKeyboardTest.Bridge.class)
++public class StreamKeyboardTest {
++    // Record only at the outgoing JNI boundary. Never open a connection or collect real user input.
++    @Implements(value=MoonBridge.class, isInAndroidSdk=false)
++    public static class Bridge {
++        static final List<byte[]> packets = new ArrayList<>();
++        static final List<String> keys = new ArrayList<>();
++        @Implementation protected static void __staticInitializer__() {}
++        @Implementation protected static void sendKeyboardInput(short code, byte direction, byte mods, byte flags) {
++            keys.add((code & 0xff) + (direction == KeyboardPacket.KEY_DOWN ? " down" : " up"));
++        }
++        @Implementation protected static void sendUtf8TextBytes(byte[] bytes) { packets.add(bytes.clone()); }
++    }
++
++    private ActivityController<Activity> owner;
++    private StreamView stream;
++    private AccountGame game;
++    private void idle() { shadowOf(Looper.getMainLooper()).idle(); }
++    @Before public void setup() {
++        Bridge.keys.clear(); Bridge.packets.clear();
++        owner = Robolectric.buildActivity(Activity.class).setup();
++        Context ctx = owner.get();
++        stream = new StreamView(ctx); stream.setFocusableInTouchMode(true);
++        owner.get().setContentView(stream); owner.windowFocusChanged(true); idle();
++        game = Robolectric.buildActivity(AccountGame.class).get();
++        ReflectionHelpers.setField(game, "connected", true);
++        ReflectionHelpers.setField(game, "keyboardTranslator", new KeyboardTranslator());
++        ReflectionHelpers.setField(game, "conn", new NvConnection(ctx, null, 0, "fixture", null, null, null, null));
++        stream.setInputCallbacks(game);
++    }
++    @After public void cleanup() {
++        stream.closeSessionKeyboard(); owner.pause().stop().destroy(); Bridge.packets.clear();
++    }
++    private InputConnection open() {
++        stream.showSessionKeyboard(); idle(); assertTrue(stream.isFocused());
++        EditorInfo info = new EditorInfo(); InputConnection ic = stream.onCreateInputConnection(info);
++        assertNotNull(ic); assertEquals(InputType.TYPE_CLASS_TEXT, info.inputType);
++        assertNotEquals(0, info.imeOptions & EditorInfo.IME_FLAG_NO_FULLSCREEN);
++        return ic;
++    }
++    @Test public void imeCommitsOnlyFinalCandidateThroughGameAsStandardUtf8() {
++        InputConnection ic = open();
++        ic.setComposingText("n", 1); ic.setComposingText("ni", 1);
++        assertTrue(Bridge.packets.isEmpty()); assertTrue(Bridge.keys.isEmpty());
++        ic.commitText("A你🚀", 1); ic.finishComposingText();
++        assertEquals(1, Bridge.packets.size()); assertTrue(Bridge.keys.isEmpty());
++        assertArrayEquals(new byte[]{0x41,(byte)0xe4,(byte)0xbd,(byte)0xa0,(byte)0xf0,(byte)0x9f,(byte)0x9a,(byte)0x80}, Bridge.packets.get(0));
++    }
++    @Test public void backspaceForwardDeleteAndEnterReachTheRemoteKeyboardPath() {
++        InputConnection ic = open();
++        assertTrue(ic.deleteSurroundingText(1, 0)); assertTrue(ic.deleteSurroundingTextInCodePoints(0, 1));
++        assertTrue(ic.performEditorAction(EditorInfo.IME_ACTION_NONE));
++        assertEquals(Arrays.asList("8 down", "8 up", "46 down", "46 up", "13 down", "13 up"), Bridge.keys);
++        ic.setComposingText("ni", 1); ic.deleteSurroundingText(1, 0);
++        assertEquals(6, Bridge.keys.size()); assertTrue(Bridge.packets.isEmpty());
++    }
++    @Test public void aSingleLetterAndFinishingCompositionEachSubmitExactlyOnce() {
++        InputConnection ic = open(); ic.commitText("a", 1);
++        // The framework may represent a single mappable letter as key events rather than text.
++        if (Bridge.packets.isEmpty()) assertEquals(Arrays.asList("65 down", "65 up"), Bridge.keys);
++        else {
++            assertTrue(Bridge.keys.isEmpty()); assertEquals(1, Bridge.packets.size());
++            assertArrayEquals(new byte[]{'a'}, Bridge.packets.get(0));
++        }
++        Bridge.packets.clear(); Bridge.keys.clear();
++        ic.setComposingText("最终", 1); ic.finishComposingText(); ic.finishComposingText();
++        assertEquals(1, Bridge.packets.size()); assertTrue(Bridge.keys.isEmpty());
++        assertArrayEquals("最终".getBytes(java.nio.charset.StandardCharsets.UTF_8), Bridge.packets.get(0));
++    }
++    @Test public void disconnectedSessionRejectsLateTextAndKeysEvenBeforeWindowIsTornDown() {
++        InputConnection ic = open(); ReflectionHelpers.setField(game, "connected", false);
++        ic.commitText("late text", 1); ic.performEditorAction(EditorInfo.IME_ACTION_NONE);
++        assertTrue(Bridge.packets.isEmpty()); assertTrue(Bridge.keys.isEmpty());
++    }
++    @Test public void closeOrLostFocusDiscardsCompositionAndOldEditorCannotTypeIntoReopenedSession() {
++        InputConnection old = open(); old.setComposingText("draft", 1);
++        stream.closeSessionKeyboard(); old.closeConnection(); old.commitText("late", 1);
++        assertFalse(stream.onCheckIsTextEditor()); assertTrue(Bridge.packets.isEmpty());
++        InputConnection second = open(); old.commitText("stale", 1); second.commitText("ok", 1);
++        second.setComposingText("not sent", 1); owner.windowFocusChanged(false); second.finishComposingText();
++        assertEquals(1, Bridge.packets.size()); assertArrayEquals(new byte[]{'o','k'}, Bridge.packets.get(0));
++        stream.showSessionKeyboard(); idle(); stream.closeSessionKeyboard(); // e.g. background/PiP before focus returns
++        owner.windowFocusChanged(true); idle(); assertFalse(stream.onCheckIsTextEditor());
++        assertTrue(Bridge.keys.isEmpty());
++    }
++}

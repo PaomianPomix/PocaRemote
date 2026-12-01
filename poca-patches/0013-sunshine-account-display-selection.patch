@@ -1,0 +1,799 @@
+diff --git a/src/nvhttp.cpp b/src/nvhttp.cpp
+index bd11e9b78ceac4a48ff5161630e7d475e3fae7f7..ab966e66f50d5c41502e0227f93110829b5a70d4 100644
+--- a/src/nvhttp.cpp
++++ b/src/nvhttp.cpp
+@@ -12,6 +12,7 @@
+ #include <chrono>
+ #include <filesystem>
+ #include <format>
++#include <map>
+ #include <mutex>
+ #include <string>
+ #include <utility>
+@@ -35,6 +36,7 @@
+ #include "network.h"
+ #include "nvhttp.h"
+ #include "platform/common.h"
++#include "poca/display_report.h"
+ #include "poca/poca_session.h"
+ #include "process.h"
+ #include "rtsp.h"
+@@ -85,7 +87,7 @@ namespace nvhttp {
+       context.use_private_key_file(private_key_file, boost::asio::ssl::context::pem);
+     }
+ 
+-    std::function<int(SSL *)> verify;  ///< Callback that validates a client's TLS certificate after handshake.
++    std::function<int(SSL *, const std::shared_ptr<Request> &)> verify;  ///< Callback that validates a client's TLS certificate after handshake.
+     std::function<void(std::shared_ptr<Response>, std::shared_ptr<Request>)> on_verify_failed;  ///< Handler used to return the pairing challenge when client verification fails.
+ 
+   protected:
+@@ -114,7 +116,7 @@ namespace nvhttp {
+      */
+     void handle_handshake(const std::shared_ptr<Session> &session, const SimpleWeb::error_code &ec) {
+       if (!ec) {
+-        if (verify && !verify(session->connection->socket->native_handle())) {
++        if (verify && !verify(session->connection->socket->native_handle(), session->request)) {
+           this->write(session, on_verify_failed);
+         } else {
+           this->read(session);
+@@ -228,6 +230,10 @@ namespace nvhttp {
+    * @brief Shared HTTPS request object received by GameStream handlers.
+    */
+   using req_https_t = std::shared_ptr<typename SimpleWeb::ServerBase<SunshineHTTPS>::Request>;
++  // Only accessed on the single GameStream HTTPS event loop. Each account response closes its socket.
++  std::map<std::weak_ptr<req_https_t::element_type>, std::int64_t, std::owner_less<>> request_grants;  ///< Grant checked against this request's actual TLS leaf.
++  std::weak_ptr<poca::display_report_t> display_report;  ///< Latest accepted launch; the stream owns its lifetime.
++
+   /**
+    * @brief Shared HTTP response object passed to redirect and discovery handlers.
+    */
+@@ -1274,6 +1280,13 @@ namespace nvhttp {
+     pt::ptree tree;
+ 
+     tree.put("root.<xmlattr>.status_code", 200);
++#ifdef _WIN32
++    if constexpr (std::is_same_v<SunshineHTTPS, T>) {
++      if (poca::account_mode()) {
++        tree.put("root.PocaDisplaysVersion", 1);
++      }
++    }
++#endif
+     tree.put("root.hostname", config::nvhttp.sunshine_name);
+ 
+     tree.put("root.appversion", VERSION);
+@@ -1383,11 +1396,12 @@ namespace nvhttp {
+    *
+    * @param tree XML response tree to populate when the request is rejected.
+    * @param request HTTP request data from the client.
++   * @param authorized Optional output for an account-managed grant.
+    * @return `true` when the request may proceed (gate disabled, or ticket
+    *         valid and capture permitted). When `false`, the error response
+    *         has been written into `tree`.
+    */
+-  bool poca_stream_gate(pt::ptree &tree, req_https_t &request) {
++  bool poca_stream_gate(pt::ptree &tree, req_https_t &request, poca::session_t *authorized = nullptr) {
+     poca::session_t session;
+     const bool managed = poca::account_mode();
+     const bool have_grant = managed ? poca::load_session_file(session, poca::default_session_path()) : poca::current_session(session);
+@@ -1415,7 +1429,8 @@ namespace nvhttp {
+       }
+     }
+ 
+-    if (!poca::token_valid(session, token)) {
++    const auto peer = request_grants.find(request);
++    if ((managed && (peer == request_grants.end() || peer->second != session.session_id)) || !poca::token_valid(session, token)) {
+       BOOST_LOG(warning) << "poca: rejected stream request with missing/invalid/expired ticket"sv;
+       tree.put("root.resume", 0);
+       tree.put("root.<xmlattr>.status_code", 401);
+@@ -1434,12 +1449,100 @@ namespace nvhttp {
+       return false;
+     }
+ 
++    if (managed && authorized) {
++      *authorized = session;
++    }
+     BOOST_LOG(info) << "poca: stream request authorized for user "sv << session.user
+                     << " (session "sv << session.session_id << ')';
+ 
+     return true;
+   }
+ 
++  /** @brief Validate an explicit display before launching any application or changing display settings. */
++  bool prepare_display(pt::ptree &tree, const args_t &args, const poca::session_t &grant, rtsp_stream::launch_session_t &launch) {
++    const auto it = args.find("pocaOutput");
++    const bool desktop = grant.session_id > 0 && poca::allowed(grant, poca::CAP_CAPTURE_DESKTOP);
++    if (it == args.end() && !desktop) {
++      return true;
++    }
++    if (!desktop) {
++      tree.put("root.<xmlattr>.status_code", 403);
++      return false;
++    }
++#ifdef _WIN32
++    int wanted = 0;
++    if (it != args.end()) {
++      if (args.count("pocaOutput") != 1 || !(wanted = poca::display_number(it->second))) {
++        tree.put("root.<xmlattr>.status_code", 400);
++        return false;
++      }
++      if (rtsp_stream::session_count() != 0) {
++        tree.put("root.<xmlattr>.status_code", 409);
++        return false;
++      }
++    }
++    auto report = std::make_shared<poca::display_report_t>(grant.session_id, wanted);
++    int unused = -1;
++    if (wanted && !report->enumerate(platf::display_names(platf::mem_type_e::dxgi), unused)) {
++      tree.put("root.<xmlattr>.status_code", 409);
++      tree.put("root.<xmlattr>.status_message", "Requested capture output is unavailable");
++      return false;
++    }
++    launch.poca_display = std::move(report);
++#else
++    if (it != args.end()) {
++      tree.put("root.<xmlattr>.status_code", 400);
++      return false;
++    }
++#endif
++    return true;
++  }
++
++  /** @brief Read an observed capture map over the same pinned mTLS endpoint; no desktop frames or OS changes. */
++  void poca_displays(resp_https_t response, req_https_t request) {
++    pt::ptree tree;
++    auto write = util::fail_guard([&]() {
++      std::ostringstream data;
++      pt::write_xml(data, tree);
++      response->write(data.str());
++      response->close_connection_after_response = true;
++    });
++    if (!poca::account_mode()) {
++      tree.put("root.<xmlattr>.status_code", 404);
++      return;
++    }
++    poca::session_t grant;
++    if (!poca_stream_gate(tree, request, &grant)) {
++      return;
++    }
++    if (!poca::allowed(grant, poca::CAP_CAPTURE_DESKTOP)) {
++      tree.put("root.<xmlattr>.status_code", 403);
++      return;
++    }
++    auto report = display_report.lock();
++    if (!report || report->grant != grant.session_id) {
++      tree.put("root.<xmlattr>.status_code", 409);
++      return;
++    }
++    auto view = report->snapshot();
++    if (!view.active) {
++      tree.put("root.<xmlattr>.status_code", 503);
++      return;
++    }
++    std::string outputs;
++    for (int n : view.outputs) {
++      if (!outputs.empty()) {
++        outputs += ',';
++      }
++      outputs += std::to_string(n);
++    }
++    tree.put("root.<xmlattr>.status_code", 200);
++    tree.put("root.PocaCurrent", view.active);
++    tree.put("root.PocaWidth", view.width);
++    tree.put("root.PocaHeight", view.height);
++    tree.put("root.PocaOutputs", outputs);
++  }
++
+   /**
+    * @brief Launch the requested application for a GameStream session.
+    *
+@@ -1468,7 +1571,8 @@ namespace nvhttp {
+       }
+     });
+ 
+-    if (!poca_stream_gate(tree, request)) {
++    poca::session_t grant;
++    if (!poca_stream_gate(tree, request, &grant)) {
+       return;
+     }
+ 
+@@ -1499,15 +1603,20 @@ namespace nvhttp {
+ 
+     host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
+     auto launch_session = make_launch_session(host_audio, args);
++    if (!prepare_display(tree, args, grant, *launch_session)) {
++      return;
++    }
+ 
+     if (rtsp_stream::session_count() == 0) {
+       // The display should be restored in case something fails as there are no other sessions.
+-      revert_display_configuration = true;
++      revert_display_configuration = !launch_session->poca_display || !launch_session->poca_display->wanted;
+ 
+       // We want to prepare display only if there are no active sessions at
+       // the moment. This should be done before probing encoders as it could
+       // change the active displays.
+-      display_device::configure_display(config::video, *launch_session);
++      if (revert_display_configuration) {
++        display_device::configure_display(config::video, *launch_session);
++      }
+ 
+       // Probe encoders again before streaming to ensure our chosen
+       // encoder matches the active GPU (which could have changed
+@@ -1556,6 +1665,7 @@ namespace nvhttp {
+     );
+     tree.put("root.gamesession", 1);
+ 
++    display_report = launch_session->poca_display;
+     rtsp_stream::launch_session_raise(launch_session);
+ 
+     // Stream was started successfully, we will revert the config when the app or session terminates
+@@ -1585,7 +1695,8 @@ namespace nvhttp {
+       response->close_connection_after_response = true;
+     });
+ 
+-    if (!poca_stream_gate(tree, request)) {
++    poca::session_t grant;
++    if (!poca_stream_gate(tree, request, &grant)) {
+       return;
+     }
+ 
+@@ -1618,12 +1729,17 @@ namespace nvhttp {
+       host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
+     }
+     const auto launch_session = make_launch_session(host_audio, args);
++    if (!prepare_display(tree, args, grant, *launch_session)) {
++      return;
++    }
+ 
+     if (no_active_sessions) {
+       // We want to prepare display only if there are no active sessions at
+       // the moment. This should be done before probing encoders as it could
+       // change the active displays.
+-      display_device::configure_display(config::video, *launch_session);
++      if (!launch_session->poca_display || !launch_session->poca_display->wanted) {
++        display_device::configure_display(config::video, *launch_session);
++      }
+ 
+       // Probe encoders again before streaming to ensure our chosen
+       // encoder matches the active GPU (which could have changed
+@@ -1661,6 +1777,7 @@ namespace nvhttp {
+     );
+     tree.put("root.resume", 1);
+ 
++    display_report = launch_session->poca_display;
+     rtsp_stream::launch_session_raise(launch_session);
+   }
+ 
+@@ -1754,7 +1871,7 @@ namespace nvhttp {
+     http_server_t http_server;
+ 
+     // Verify certificates after establishing connection
+-    https_server.verify = [](SSL *ssl) {
++    https_server.verify = [](SSL *ssl, const req_https_t &request) {
+       crypto::x509_t x509 {
+ #if OPENSSL_VERSION_MAJOR >= 3
+         SSL_get1_peer_certificate(ssl)
+@@ -1784,8 +1901,7 @@ namespace nvhttp {
+         poca::session_t grant;
+         unsigned char digest[EVP_MAX_MD_SIZE];
+         unsigned int size = 0;
+-        if (!poca::load_session_file(grant, poca::default_session_path()) || grant.token.empty() ||
+-            std::time(nullptr) >= grant.expires_at || X509_digest(x509.get(), EVP_sha256(), digest, &size) != 1 || size != 32) {
++        if (!poca::load_session_file(grant, poca::default_session_path()) || grant.token.empty() || std::time(nullptr) >= grant.expires_at || X509_digest(x509.get(), EVP_sha256(), digest, &size) != 1 || size != 32) {
+           return 0;
+         }
+         std::string fingerprint;
+@@ -1795,6 +1911,10 @@ namespace nvhttp {
+         if (fingerprint != grant.client_cert_sha256) {
+           return 0;
+         }
++        std::erase_if(request_grants, [](const auto &entry) {
++          return entry.first.expired();
++        });
++        request_grants[request] = grant.session_id;
+         last_verified_client_cert = crypto::pem(x509);
+         last_verified_client_name = grant.user;
+         verified = 1;
+@@ -1842,6 +1962,9 @@ namespace nvhttp {
+     https_server.resource["^/pair$"]["GET"] = [](auto resp, auto req) {
+       pair<SunshineHTTPS>(resp, req);
+     };
++#ifdef _WIN32
++    https_server.resource["^/pocadisplays$"]["GET"] = poca_displays;
++#endif
+     https_server.resource["^/applist$"]["GET"] = applist;
+     https_server.resource["^/appasset$"]["GET"] = appasset;
+     https_server.resource["^/launch$"]["GET"] = [&host_audio](auto resp, auto req) {
+diff --git a/src/platform/windows/display_base.cpp b/src/platform/windows/display_base.cpp
+index f97b6933d7a82c98c2e9009cd3ebdf41ded70c8f..5d4d2abd5a963b3357d84d84cf509e0ec0a75f98 100644
+--- a/src/platform/windows/display_base.cpp
++++ b/src/platform/windows/display_base.cpp
+@@ -541,10 +541,13 @@ namespace platf::dxgi {
+               height_before_rotation = height;
+             }
+ 
+-            // left and bottom may be negative, yet absolute mouse coordinates start at 0x0
+-            // Ensure offset starts at 0x0
+-            offset_x -= GetSystemMetrics(SM_XVIRTUALSCREEN);
+-            offset_y -= GetSystemMetrics(SM_YVIRTUALSCREEN);
++            // libvirtualhid takes signed desktop coordinates for both the screen and desktop.
++            // It subtracts the desktop origin itself when normalizing absolute mouse input.
++            this->output_name = utf_utils::to_utf8(desc.DeviceName);
++            env_offset_x = GetSystemMetrics(SM_XVIRTUALSCREEN);
++            env_offset_y = GetSystemMetrics(SM_YVIRTUALSCREEN);
++            logical_width = width;
++            logical_height = height;
+ 
+             break;
+           }
+diff --git a/src/poca/display_report.h b/src/poca/display_report.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..c2ea6862e32220aacf002cef3e53746032796a22
+--- /dev/null
++++ b/src/poca/display_report.h
+@@ -0,0 +1,104 @@
++/**
++ * @file src/poca/display_report.h
++ * @brief Per-launch Windows capture selection and observations for the account toolbar.
++ */
++#pragma once
++
++#include <algorithm>
++#include <charconv>
++#include <cstdint>
++#include <mutex>
++#include <string>
++#include <string_view>
++#include <vector>
++
++namespace poca {
++  /** @brief Decode one canonical Windows DISPLAY number, never an index or filesystem path. */
++  inline int display_number(std::string_view text) {
++    int n = 0;
++    if (text.empty() || text.size() > 4 || text.front() == '0') {
++      return 0;
++    }
++    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), n);
++    return error == std::errc() && end == text.data() + text.size() && n > 0 ? n : 0;
++  }
++
++  /** @brief Extract a DISPLAY number from an actual enumerated DXGI output name. */
++  inline int native_display_number(std::string_view name) {
++    constexpr std::string_view prefix {R"(\\.\DISPLAY)"};
++    return name.starts_with(prefix) ? display_number(name.substr(prefix.size())) : 0;
++  }
++
++  /** @brief Immutable copy of the last capture/input geometry and the most recent capture enumeration. */
++  struct display_snapshot_t {
++    std::vector<int> outputs;  ///< DXGI capture candidates, not array positions.
++    int active {}, width {}, height {};  ///< Observed output and physical dimensions; zero means not ready.
++  };
++
++  /** @brief Scoped to one authorized launch, never to the machine's permanent display configuration. */
++  class display_report_t {
++  public:
++    const std::int64_t grant;  ///< Account grant which may read this report.
++    const int wanted;  ///< Explicit DISPLAY number, or zero for Sunshine's configured default.
++
++    /** @brief Bind the report to the desktop grant and optional explicit target. */
++    display_report_t(std::int64_t grant, int wanted):
++        grant {grant},
++        wanted {wanted} {}
++
++    /** @brief Record a fresh backend enumeration. Old indexes must never target a different output. */
++    bool enumerate(const std::vector<std::string> &names, int &index) {
++      std::lock_guard lock {mutex};
++      state = {};
++      bool found = false;
++      for (std::size_t i = 0; i < names.size(); ++i) {
++        const int n = native_display_number(names[i]);
++        if (n && std::find(state.outputs.begin(), state.outputs.end(), n) == state.outputs.end()) {
++          state.outputs.push_back(n);
++          if (n == wanted) {
++            index = static_cast<int>(i);
++            found = true;
++          }
++        }
++      }
++      std::sort(state.outputs.begin(), state.outputs.end());
++      return wanted == 0 || found;
++    }
++
++    /** @brief An explicit target must also match the initialized capture object, including shared encoders. */
++    bool accepts(std::string_view native_name) const {
++      return !wanted || native_display_number(native_name) == wanted;
++    }
++
++    /** @brief Publish only after the encoder accepted this display and its input map was delivered. */
++    void observed(std::string_view native_name, int width, int height) {
++      std::lock_guard lock {mutex};
++      const int n = native_display_number(native_name);
++      state.active = accepts(native_name) && width > 0 && height > 0 && std::binary_search(state.outputs.begin(), state.outputs.end(), n) ? n : 0;
++      state.width = state.active ? width : 0;
++      state.height = state.active ? height : 0;
++    }
++
++    /** @brief Stop reporting active geometry while the encoder is being recreated. */
++    void pending() {
++      std::lock_guard lock {mutex};
++      state.active = state.width = state.height = 0;
++    }
++
++    /** @brief Discard the mapping when the launch ends. */
++    void invalidate() {
++      std::lock_guard lock {mutex};
++      state = {};
++    }
++
++    /** @brief Read a coherent snapshot without calling DXGI from the HTTPS thread. */
++    display_snapshot_t snapshot() const {
++      std::lock_guard lock {mutex};
++      return state;
++    }
++
++  private:
++    mutable std::mutex mutex;  ///< Serializes the capture and HTTPS threads.
++    display_snapshot_t state;  ///< Last observed mapping for this launch only.
++  };
++}  // namespace poca
+diff --git a/src/rtsp.cpp b/src/rtsp.cpp
+index cd2dd9e86de859deb9e4150c54a338f74b4e2ef3..7990189901cb91e944605d9815c8d04fb3a36a2c 100644
+--- a/src/rtsp.cpp
++++ b/src/rtsp.cpp
+@@ -1091,6 +1091,7 @@ namespace rtsp_stream {
+     args.try_emplace("x-nv-video[0].clientRefreshRateX100"sv, "0"sv);
+ 
+     stream::config_t config;
++    config.monitor.poca_display = session.poca_display;
+ 
+     std::int64_t configuredBitrateKbps;
+     config.audio.flags[audio::config_t::HOST_AUDIO] = session.host_audio;
+diff --git a/src/rtsp.h b/src/rtsp.h
+index 108c881e200906cca6a1b24f884d18096006e2a9..1054085dbaa2edbd111d3433e328d9f0bc49a2fa 100644
+--- a/src/rtsp.h
++++ b/src/rtsp.h
+@@ -14,6 +14,10 @@
+ #include "crypto.h"
+ #include "thread_safe.h"
+ 
++namespace poca {
++  class display_report_t;
++}
++
+ namespace rtsp_stream {
+   constexpr auto RTSP_SETUP_PORT = 21;  ///< GameStream base-port offset used for the RTSP setup listener.
+ 
+@@ -74,6 +78,7 @@ namespace rtsp_stream {
+    */
+   struct launch_session_t {
+     uint32_t id;  ///< RTSP launch-session identifier assigned before stream startup.
++    std::shared_ptr<poca::display_report_t> poca_display {};  ///< Optional capture target and geometry for this account launch.
+ 
+     crypto::aes_t gcm_key;  ///< AES-GCM key negotiated for encrypted RTSP messages.
+     crypto::aes_t iv;  ///< Initial RTSP AES-GCM IV supplied by the client.
+diff --git a/src/video.cpp b/src/video.cpp
+index 995e8a73a1e7e53ec312f02789c66b5e900f7338..03e79d77e1c87a437b9f683c87a64db6ecbd5341 100644
+--- a/src/video.cpp
++++ b/src/video.cpp
+@@ -34,6 +34,7 @@ extern "C" {
+ #include "logging.h"
+ #include "nvenc/nvenc_encoder.h"
+ #include "platform/common.h"
++#include "poca/display_report.h"
+ #include "sync.h"
+ #include "video.h"
+ 
+@@ -1544,8 +1545,10 @@ namespace video {
+    * @param dev_type The encoder device type used for display lookup.
+    * @param display_names The list of display names to repopulate.
+    * @param current_display_index The current display index or -1 if not yet known.
++   * @param report Optional account launch context.
++   * @return False if an explicitly requested output is not in the fresh enumeration.
+    */
+-  void refresh_displays(platf::mem_type_e dev_type, std::vector<std::string> &display_names, int &current_display_index) {
++  bool refresh_displays(platf::mem_type_e dev_type, std::vector<std::string> &display_names, int &current_display_index, const std::shared_ptr<poca::display_report_t> &report) {
+     // It is possible that the output name may be empty even if it wasn't before (device disconnected) or vice-versa
+     const auto output_name {display_device::map_output_name(config::video.output_name)};
+     std::string current_display_name;
+@@ -1559,11 +1562,20 @@ namespace video {
+     auto old_display_names = std::move(display_names);
+     display_names = platf::display_names(dev_type);
+ 
++    if (report) {
++      if (!report->enumerate(display_names, current_display_index)) {
++        return false;
++      }
++      if (report->wanted) {
++        return true;  // never fall back to another screen on hot unplug
++      }
++    }
++
+     // If we now have no displays, let's put the old display array back and fail
+     if (display_names.empty() && !old_display_names.empty()) {
+       BOOST_LOG(error) << "No displays were found after reenumeration!"sv;
+       display_names = std::move(old_display_names);
+-      return;
++      return true;
+     } else if (display_names.empty()) {
+       display_names.emplace_back(output_name);
+     }
+@@ -1576,7 +1588,7 @@ namespace video {
+       for (int x = 0; x < display_names.size(); ++x) {
+         if (display_names[x] == current_display_name) {
+           current_display_index = x;
+-          return;
++          return true;
+         }
+       }
+ 
+@@ -1586,10 +1598,11 @@ namespace video {
+       for (int x = 0; x < display_names.size(); ++x) {
+         if (display_names[x] == output_name) {
+           current_display_index = x;
+-          return;
++          return true;
+         }
+       }
+     }
++    return true;
+   }
+ 
+   /**
+@@ -1634,7 +1647,9 @@ namespace video {
+     // get the most up-to-date list available monitors
+     std::vector<std::string> display_names;
+     int display_p = -1;
+-    refresh_displays(encoder.platform_formats->dev_type, display_names, display_p);
++    if (!refresh_displays(encoder.platform_formats->dev_type, display_names, display_p, capture_ctxs.front().config.poca_display)) {
++      return;
++    }
+     auto disp = platf::display(encoder.platform_formats->dev_type, display_names[display_p], capture_ctxs.front().config);
+     if (!disp) {
+       return;
+@@ -1823,15 +1838,27 @@ namespace video {
+               disp.reset();
+ 
+               // Refresh display names since a display removal might have caused the reinitialization
+-              refresh_displays(encoder.platform_formats->dev_type, display_names, display_p);
++              if (capture_ctxs.empty()) {
++                return;
++              }
++              const auto &report = capture_ctxs.front().config.poca_display;
++              if (!refresh_displays(encoder.platform_formats->dev_type, display_names, display_p, report)) {
++                return;
++              }
+ 
+               // Process any pending display switch with the new list of displays
+               if (switch_display_event->peek()) {
+-                display_p = std::clamp(*switch_display_event->pop(), 0, static_cast<int>(display_names.size()) - 1);
++                const auto shortcut = *switch_display_event->pop();
++                if (!report || !report->wanted) {
++                  display_p = std::clamp(shortcut, 0, static_cast<int>(display_names.size()) - 1);
++                }
+               }
+ 
+               // reset_display() will sleep between retries
+               reset_display(disp, encoder.platform_formats->dev_type, display_names[display_p], capture_ctxs.front().config);
++              if (!disp && report && report->wanted) {
++                return;
++              }
+               if (disp) {
+                 break;
+               }
+@@ -2569,6 +2596,14 @@ namespace video {
+       }
+     }
+ 
++    auto unobserve = util::fail_guard([&config] {
++      if (config.poca_display) {
++        config.poca_display->pending();
++      }
++    });
++    if (config.poca_display) {
++      config.poca_display->observed(disp->output_name, disp->width, disp->height);
++    }
+     while (true) {
+       bool requested_idr_frame = false;
+ 
+@@ -2754,6 +2789,9 @@ namespace video {
+     }
+ 
+     // absolute mouse coordinates require that the dimensions of the screen are known
++    if (ctx.config.poca_display && !ctx.config.poca_display->accepts(disp->output_name)) {
++      return std::nullopt;
++    }
+     ctx.touch_port_events->raise(make_port(disp, ctx.config));
+ 
+     // Update client with our current HDR display state
+@@ -2778,6 +2816,9 @@ namespace video {
+       return std::nullopt;
+     }
+ 
++    if (ctx.config.poca_display) {
++      ctx.config.poca_display->observed(disp->output_name, disp->width, disp->height);
++    }
+     encode_session.session = std::move(session);
+ 
+     return encode_session;
+@@ -2815,15 +2856,24 @@ namespace video {
+ 
+     while (encode_session_ctx_queue.running()) {
+       // Refresh display names since a display removal might have caused the reinitialization
+-      refresh_displays(encoder.platform_formats->dev_type, display_names, display_p);
++      const auto &report = synced_session_ctxs.front()->config.poca_display;
++      if (!refresh_displays(encoder.platform_formats->dev_type, display_names, display_p, report)) {
++        return encode_e::capture_error;
++      }
+ 
+       // Process any pending display switch with the new list of displays
+       if (switch_display_event->peek()) {
+-        display_p = std::clamp(*switch_display_event->pop(), 0, static_cast<int>(display_names.size()) - 1);
++        const auto shortcut = *switch_display_event->pop();
++        if (!report || !report->wanted) {
++          display_p = std::clamp(shortcut, 0, static_cast<int>(display_names.size()) - 1);
++        }
+       }
+ 
+       // reset_display() will sleep between retries
+       reset_display(disp, encoder.platform_formats->dev_type, display_names[display_p], synced_session_ctxs.front()->config);
++      if (!disp && report && report->wanted) {
++        return encode_e::capture_error;
++      }
+       if (disp) {
+         break;
+       }
+@@ -3039,6 +3089,9 @@ namespace video {
+       }
+ 
+       // absolute mouse coordinates require that the dimensions of the screen are known
++      if (config.poca_display && !config.poca_display->accepts(display->output_name)) {
++        return;
++      }
+       touch_port_event->raise(make_port(display.get(), config));
+ 
+       // Update client with our current HDR display state
+@@ -3078,6 +3131,11 @@ namespace video {
+     config_t config,
+     stream::session_t *channel_data
+   ) {
++    auto clear_report = util::fail_guard([report = config.poca_display]() {
++      if (report) {
++        report->invalidate();
++      }
++    });
+     config = resolve_dynamic_range(*chosen_encoder, config);
+ 
+     auto idr_events = mail->event<bool>(mail::idr);
+diff --git a/src/video.h b/src/video.h
+index 8b2158b613783d3f427af785914e470797eb3aa6..ce25b25d60d24a491497884fed880ae6f37f67b2 100644
+--- a/src/video.h
++++ b/src/video.h
+@@ -29,6 +29,10 @@ namespace display_device {
+   struct EnumeratedDevice;
+ }
+ 
++namespace poca {
++  class display_report_t;
++}
++
+ namespace stream {
+   struct session_t;
+ }
+@@ -51,6 +55,7 @@ namespace video {
+     int dynamicRange;  ///< Encoding color depth: 0 = 8-bit, 1 = 10-bit.
+     int chromaSamplingType;  ///< Chroma sampling type: 0 = 4:2:0, 1 = 4:4:4.
+     int enableIntraRefresh;  ///< Intra refresh setting: 0 = disabled, 1 = enabled.
++    std::shared_ptr<poca::display_report_t> poca_display {};  ///< Optional capture target and geometry for this account launch.
+   };
+ 
+   /**
+diff --git a/tests/unit/test_poca_displays.cpp b/tests/unit/test_poca_displays.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..439cf4e8f13c01cba30aac622d0f3a49122bc3ea
+--- /dev/null
++++ b/tests/unit/test_poca_displays.cpp
+@@ -0,0 +1,104 @@
++/**
++ * @file tests/unit/test_poca_displays.cpp
++ * @brief Per-grant target selection and real capture-to-input geometry without capturing a desktop.
++ */
++// test includes
++#include "../tests_common.h"
++
++// local includes
++#include "src/poca/display_report.h"
++#include "src/video.h"
++
++namespace {
++  /** @brief Capture stand-in that cannot return a desktop image or inject input. */
++  class geometry_only_t: public platf::display_t {
++  public:
++    platf::capture_e capture(const push_captured_image_cb_t &, const pull_free_image_cb_t &, bool *) override {
++      return platf::capture_e::ok;
++    }
++
++    std::shared_ptr<platf::img_t> alloc_img() override {
++      return nullptr;
++    }
++
++    int dummy_img(platf::img_t *) override {
++      return 0;
++    }
++  };
++}  // namespace
++
++TEST(PocaDisplays, SelectionUsesNativeIdentityNotOrderAndNeverClampsMissingOutputs) {
++  const std::string one = R"(\\.\DISPLAY1)", four = R"(\\.\DISPLAY4)";
++  poca::display_report_t target {42, 4};
++  int index = 0;
++  EXPECT_TRUE(target.enumerate({one, four, four, ""}, index));
++  EXPECT_EQ(index, 1);
++  EXPECT_EQ(target.snapshot().outputs, (std::vector<int> {1, 4}));
++  EXPECT_EQ(target.snapshot().active, 0);
++  EXPECT_TRUE(target.enumerate({four, one}, index));
++  EXPECT_EQ(index, 0);
++  EXPECT_EQ(target.snapshot().outputs, (std::vector<int> {1, 4}));
++  EXPECT_FALSE(target.accepts(one));
++  target.observed(one, 1920, 1080);
++  EXPECT_EQ(target.snapshot().active, 0);
++  target.observed(four, 1440, 2560);
++  EXPECT_EQ(target.snapshot().active, 4);
++  EXPECT_EQ(target.snapshot().height, 2560);
++  EXPECT_FALSE(target.enumerate({one}, index));
++  EXPECT_EQ(target.snapshot().active, 0);
++  EXPECT_FALSE(target.enumerate({}, index));
++  EXPECT_TRUE(target.snapshot().outputs.empty());
++  poca::display_report_t next {43, 0};
++  EXPECT_TRUE(next.enumerate({one}, index));
++  EXPECT_TRUE(next.accepts(one));
++  next.observed(one, 1920, 0);
++  EXPECT_EQ(next.snapshot().active, 0);
++  next.observed(four, 1920, 1080);
++  EXPECT_EQ(next.snapshot().active, 0);
++  next.observed(one, 1920, 1080);
++  next.pending();
++  EXPECT_EQ(next.snapshot().active, 0);
++  EXPECT_EQ(next.snapshot().outputs, (std::vector<int> {1}));
++  next.invalidate();
++  EXPECT_EQ(next.snapshot().active, 0);
++  EXPECT_TRUE(next.snapshot().outputs.empty());
++}
++
++TEST(PocaDisplays, OnlyCanonicalWindowsDisplayNumbersAreAccepted) {
++  for (auto invalid : {"", "0", "01", "-1", "+1", "3a", "1/2", "10000", "DISPLAY1"}) {
++    EXPECT_EQ(poca::display_number(invalid), 0);
++  }
++  EXPECT_EQ(poca::display_number("9999"), 9999);
++  EXPECT_EQ(poca::native_display_number("DISPLAY4"), 0);
++}
++
++TEST(PocaDisplays, CapturePortTracksSignedDesktopOriginPortraitSizeAndLetterbox) {
++  geometry_only_t display;
++  display.env_offset_x = -1080;
++  display.env_offset_y = -300;
++  display.env_width = 3000;
++  display.env_height = 1920;
++  video::config_t config {};
++  config.width = 1280;
++  config.height = 720;
++  display.output_name = R"(\\.\DISPLAY1)";
++  display.width = display.logical_width = 1920;
++  display.height = display.logical_height = 1080;
++  auto primary = video::make_port(&display, config);
++  EXPECT_EQ(primary.offset_x, 0);
++  EXPECT_EQ(primary.env_offset_x, -1080);
++  EXPECT_FLOAT_EQ(primary.client_offsetX, 0);
++  display.output_name = R"(\\.\DISPLAY4)";
++  display.offset_x = -1080;
++  display.offset_y = -300;
++  display.width = display.logical_width = 1080;
++  display.height = display.logical_height = 1920;
++  auto left = video::make_port(&display, config);
++  EXPECT_EQ(left.output_name, display.output_name);
++  EXPECT_EQ(left.logical_width, 1080);
++  EXPECT_EQ(left.env_width, 3000);
++  EXPECT_FLOAT_EQ(left.client_offsetX, 437.5f);
++  EXPECT_FLOAT_EQ(left.client_offsetY, 0);
++  EXPECT_NEAR(left.offset_x + (640 - left.client_offsetX) * left.scalar_inv, -540, 0.01);
++  EXPECT_NEAR(left.offset_y + 360 * left.scalar_inv, 660, 0.01);
++}

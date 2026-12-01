@@ -1,0 +1,1118 @@
+diff --git a/app/build.gradle b/app/build.gradle
+index 904bc3fda815ad071e3a9a6f54ac00fa837cef09..78c39e38f631bc4649574372d8c07e6cf9ff61ef 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -11,8 +11,8 @@ android {
+         minSdk 21
+         targetSdk 36
+ 
+-        versionName "12.2-poca.toolbar.2"
+-        versionCode = 320
++        versionName "12.2-poca.toolbar.3"
++        versionCode = 321
+ 
+         // Generate native debug symbols to allow Google Play to symbolicate our native crashes
+         ndk.debugSymbolLevel = 'FULL'
+diff --git a/app/src/main/java/com/limelight/Game.java b/app/src/main/java/com/limelight/Game.java
+index f0f3e0f475e261db4e16e05ef899e9ce3b5e9efe..5d7ab325aa670c019a4e180c9443a843949d97e7 100644
+--- a/app/src/main/java/com/limelight/Game.java
++++ b/app/src/main/java/com/limelight/Game.java
+@@ -1338,7 +1338,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+     @Override
+     public boolean handleKeyDown(KeyEvent event) { return handleKeyDown(event, false); }
+ 
+-    private boolean handleKeyDown(KeyEvent event, boolean fromIme) {
++    private boolean handleKeyDown(KeyEvent event, boolean panelKey) {
+         // Pass-through virtual navigation keys
+         if ((event.getFlags() & KeyEvent.FLAG_VIRTUAL_HARD_KEY) != 0) {
+             return false;
+@@ -1366,8 +1366,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+ 
+         boolean handled = false;
+ 
+-        if (!fromIme && ControllerHandler.isGameControllerDevice(event.getDevice())) {
+-            // IMEs may have no InputDevice. Do not mistake their keys for gamepad buttons.
++        if (!panelKey && ControllerHandler.isGameControllerDevice(event.getDevice())) {
++            // A panel tap has no physical InputDevice and is never a gamepad button.
+             handled = controllerHandler.handleButtonDown(event);
+         }
+ 
+@@ -1421,7 +1421,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+     @Override
+     public boolean handleKeyUp(KeyEvent event) { return handleKeyUp(event, false); }
+ 
+-    private boolean handleKeyUp(KeyEvent event, boolean fromIme) {
++    private boolean handleKeyUp(KeyEvent event, boolean panelKey) {
+         // Pass-through virtual navigation keys
+         if ((event.getFlags() & KeyEvent.FLAG_VIRTUAL_HARD_KEY) != 0) {
+             return false;
+@@ -1447,7 +1447,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+         }
+ 
+         boolean handled = false;
+-        if (!fromIme && ControllerHandler.isGameControllerDevice(event.getDevice())) {
++        if (!panelKey && ControllerHandler.isGameControllerDevice(event.getDevice())) {
+             handled = controllerHandler.handleButtonUp(event);
+         }
+ 
+@@ -2240,9 +2240,27 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+     // Account sessions override these hooks without changing legacy Moonlight launch semantics.
+     protected void configureSessionPreferences(PreferenceConfiguration prefs) {}
+     protected void streamReady() {}
++    protected void streamClosing() {}
+     protected void streamError(boolean accessDenied) {}
+     protected boolean initiallyMuted() { return false; }
+     protected final boolean streamIsConnected() { return connected; }
++    private boolean acceptsPanelInput() {
++        return connected && grabbedInput && !isFinishing() && !isDestroyed() &&
++                (Build.VERSION.SDK_INT < 26 || !isInPictureInPictureMode());
++    }
++
++    /** Submit a draft only through this already-connected stream; never queue it for reconnect. */
++    public final boolean sendKeyboardText(String text) {
++        if (!acceptsPanelInput() || text.isEmpty()) return false;
++        conn.sendUtf8Text(text);
++        return true;
++    }
++
++    public final boolean tapKeyboardKey(int keyCode) {
++        if (!acceptsPanelInput() || (keyCode != KeyEvent.KEYCODE_DEL && keyCode != KeyEvent.KEYCODE_ENTER)) return false;
++        return handleKeyDown(new KeyEvent(KeyEvent.ACTION_DOWN, keyCode), true) &&
++                handleKeyUp(new KeyEvent(KeyEvent.ACTION_UP, keyCode), true);
++    }
+     protected final boolean setLocalMute(boolean mute) { return sessionAudio != null && sessionAudio.setMuted(mute); }
+     protected final String observedPicture() { return decoderRenderer.getObservedPicture(); }
+     protected final int observedVideoKbps() { return decoderRenderer.getObservedVideoKbps(); }
+@@ -2252,7 +2270,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+     }
+     private void stopConnection() { stopConnection(null); }
+     protected final void stopConnection(Runnable afterStopped) {
+-        if (streamView != null) streamView.closeSessionKeyboard();
++        streamClosing();
+         if (connecting || connected) {
+             // A late termination callback must not finish the Activity before the change result is delivered.
+             if (afterStopped != null) displayedFailureDialog = true;
+@@ -2727,19 +2745,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+ 
+     @Override
+     public boolean onKey(View view, int keyCode, KeyEvent keyEvent) {
+-        return dispatchStreamKey(keyEvent, false);
+-    }
+-
+-    @Override public boolean handleImeEvent(KeyEvent event) {
+-        return connected && grabbedInput && !isFinishing() && !isDestroyed() && dispatchStreamKey(event, true);
+-    }
+-
+-    private boolean dispatchStreamKey(KeyEvent keyEvent, boolean fromIme) {
+         switch (keyEvent.getAction()) {
+             case KeyEvent.ACTION_DOWN:
+-                return handleKeyDown(keyEvent, fromIme);
++                return handleKeyDown(keyEvent);
+             case KeyEvent.ACTION_UP:
+-                return handleKeyUp(keyEvent, fromIme);
++                return handleKeyUp(keyEvent);
+             case KeyEvent.ACTION_MULTIPLE:
+                 return handleKeyMultiple(keyEvent);
+             default:
+diff --git a/app/src/main/java/com/limelight/poca/AccountGame.java b/app/src/main/java/com/limelight/poca/AccountGame.java
+index 8ebe07f58290a658c73c5df35954d19812b4b8b1..7d6cb691667c95c5787459b3ff392602ec319927 100644
+--- a/app/src/main/java/com/limelight/poca/AccountGame.java
++++ b/app/src/main/java/com/limelight/poca/AccountGame.java
+@@ -9,7 +9,6 @@ import android.widget.Toast;
+ import com.limelight.Game;
+ import com.limelight.R;
+ import com.limelight.preferences.PreferenceConfiguration;
+-import com.limelight.ui.StreamView;
+ 
+ import java.util.Locale;
+ 
+@@ -17,7 +16,6 @@ import java.util.Locale;
+ public final class AccountGame extends Game implements SessionToolbar.Actions {
+     private StreamProfile profile;
+     private SessionToolbar toolbar;
+-    private StreamView stream;
+     private boolean muted, perf, switching;
+     private int targetKbps;
+     private String targetPicture;
+@@ -33,8 +31,7 @@ public final class AccountGame extends Game implements SessionToolbar.Actions {
+     @Override protected boolean initiallyMuted() { return muted; }
+     @Override protected void streamReady() {
+         if (isFinishing() || isDestroyed()) return;
+-        stream = findViewById(R.id.surfaceView);
+-        if (toolbar == null) toolbar = new SessionToolbar((FrameLayout)stream.getParent(),this);
++        if (toolbar == null) toolbar = new SessionToolbar((FrameLayout)findViewById(R.id.surfaceView).getParent(),this);
+         toolbar.visible(!pip());
+     }
+     @Override protected void streamError(boolean accessDenied) {
+@@ -43,7 +40,6 @@ public final class AccountGame extends Game implements SessionToolbar.Actions {
+         setToolsVisible(false);
+     }
+     private void setToolsVisible(boolean visible) {
+-        if (!visible && stream != null) stream.closeSessionKeyboard();
+         if (toolbar != null) toolbar.visible(visible);
+     }
+     private boolean pip() { return Build.VERSION.SDK_INT >= 26 && isInPictureInPictureMode(); }
+@@ -52,9 +48,10 @@ public final class AccountGame extends Game implements SessionToolbar.Actions {
+         setToolsVisible(!pip() && !switching && streamIsConnected());
+     }
+     @Override protected void onPause() {
+-        if (stream != null) stream.closeSessionKeyboard();
++        if (toolbar != null) toolbar.closeKeyboard();
+         super.onPause();
+     }
++    @Override protected void streamClosing() { setToolsVisible(false); }
+     @Override protected void onStop() { setToolsVisible(false); super.onStop(); }
+     @Override protected void onDestroy() { if (toolbar!=null) { toolbar.detach(); toolbar=null; } super.onDestroy(); }
+     @Override public StreamProfile profile() { return profile; }
+@@ -71,9 +68,9 @@ public final class AccountGame extends Game implements SessionToolbar.Actions {
+     }
+     @Override public boolean perf() { return perf; }
+     @Override public void togglePerf() { perf=!perf; showSessionPerformance(perf); }
+-    @Override public void keyboard() {
+-        if (stream != null && streamIsConnected() && !switching && !pip() && !isFinishing() && !isDestroyed()) {
+-            stream.showSessionKeyboard();
++    @Override public void toggleKeyboard() {
++        if (toolbar != null && streamIsConnected() && !switching && !pip() && !isFinishing() && !isDestroyed()) {
++            toolbar.openKeyboard(); // same visible editor for the three-finger shortcut
+         }
+     }
+     @Override public void apply(StreamProfile next) {
+diff --git a/app/src/main/java/com/limelight/poca/SessionKeyboard.java b/app/src/main/java/com/limelight/poca/SessionKeyboard.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..7640ae9f47941faa160fc90f0160ba385efead49
+--- /dev/null
++++ b/app/src/main/java/com/limelight/poca/SessionKeyboard.java
+@@ -0,0 +1,207 @@
++package com.limelight.poca;
++
++import android.app.Dialog;
++import android.content.Context;
++import android.graphics.Color;
++import android.graphics.drawable.ColorDrawable;
++import android.os.Build;
++import android.os.Bundle;
++import android.text.Editable;
++import android.text.InputType;
++import android.view.Gravity;
++import android.view.KeyEvent;
++import android.view.View;
++import android.view.Window;
++import android.view.WindowInsets;
++import android.view.WindowInsetsController;
++import android.view.WindowManager.LayoutParams;
++import android.view.inputmethod.EditorInfo;
++import android.view.inputmethod.InputMethodManager;
++import android.widget.Button;
++import android.widget.EditText;
++import android.widget.LinearLayout;
++import android.widget.ScrollView;
++import android.widget.TextView;
++import android.widget.Toast;
++
++/** The dialog owns both the real IME editor and an offline keypad. Neither edits the stream surface. */
++final class SessionKeyboard extends Dialog {
++    interface Sink {
++        boolean sendKeyboardText(String text);
++        boolean tapKeyboardKey(int androidKeyCode);
++    }
++
++    private final Sink sink;
++    private EditText editor;
++    private LinearLayout keypad;
++    private Button mode, shift;
++    private boolean active, builtIn, upper, pendingIme;
++    private final Runnable showIme = this::showImeIfReady;
++
++    SessionKeyboard(Context context, Sink sink) {
++        super(context, android.R.style.Theme_Material_Dialog_NoActionBar);
++        this.sink = sink;
++    }
++
++    @Override protected void onCreate(Bundle state) {
++        super.onCreate(state);
++        Window window = getWindow();
++        window.setTitle("会话键盘");
++        window.setBackgroundDrawable(new ColorDrawable(0xff1d2836));
++        window.setDimAmount(.22f);
++        window.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
++        window.clearFlags(LayoutParams.FLAG_NOT_FOCUSABLE | LayoutParams.FLAG_ALT_FOCUSABLE_IM);
++        window.setSoftInputMode(LayoutParams.SOFT_INPUT_ADJUST_RESIZE | LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
++        setCanceledOnTouchOutside(true);
++
++        ScrollView scroll = new ScrollView(getContext());
++        LinearLayout panel = new LinearLayout(getContext());
++        panel.setOrientation(LinearLayout.VERTICAL);
++        panel.setPadding(dp(8), 0, dp(8), dp(4));
++        scroll.addView(panel);
++        LinearLayout header = row(panel);
++        TextView title = new TextView(getContext());
++        title.setText("会话键盘"); title.setTextSize(17); title.setTextColor(Color.WHITE);
++        header.addView(title, weighted());
++        mode = button(header, "内置键盘", () -> setBuiltIn(!builtIn), false);
++        button(header, "关闭", this::dismiss, false);
++
++        LinearLayout compose = row(panel);
++        editor = new EditText(getContext()); // use the platform's editable InputConnection, including composition/selection
++        editor.setSingleLine(true);
++        editor.setInputType(InputType.TYPE_CLASS_TEXT);
++        editor.setImeOptions(EditorInfo.IME_ACTION_SEND | EditorInfo.IME_FLAG_NO_EXTRACT_UI |
++                EditorInfo.IME_FLAG_NO_FULLSCREEN | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
++        editor.setTextSize(16); editor.setHint("在手机组词，点发送");
++        editor.setSaveEnabled(false);
++        if (Build.VERSION.SDK_INT >= 26) editor.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
++        if (Build.VERSION.SDK_INT >= 29) editor.setImportantForContentCapture(View.IMPORTANT_FOR_CONTENT_CAPTURE_NO);
++        editor.setFocusableInTouchMode(true);
++        editor.setOnEditorActionListener((v, action, event) -> {
++            if (action != EditorInfo.IME_ACTION_SEND && !(action == EditorInfo.IME_NULL && event != null &&
++                    event.getKeyCode() == KeyEvent.KEYCODE_ENTER)) return false;
++            if (event == null || (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled())) submit();
++            return true;
++        });
++        compose.addView(editor, weighted());
++        button(compose, "发送", this::submit, false);
++
++        LinearLayout remote = row(panel);
++        button(remote, "远端退格", () -> tapRemote(KeyEvent.KEYCODE_DEL), true);
++        button(remote, "远端回车", () -> tapRemote(KeyEvent.KEYCODE_ENTER), true);
++        keypad = new LinearLayout(getContext()); keypad.setOrientation(LinearLayout.VERTICAL);
++        panel.addView(keypad); keypad.setVisibility(View.GONE);
++        setContentView(scroll);
++    }
++
++    @Override protected void onStart() {
++        super.onStart();
++        getWindow().setLayout(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
++        active = true;
++        requestIme();
++    }
++    @Override public void onWindowFocusChanged(boolean focused) {
++        super.onWindowFocusChanged(focused);
++        if (focused && pendingIme) editor.post(showIme);
++    }
++    @Override protected void onStop() {
++        active = pendingIme = false;
++        editor.removeCallbacks(showIme);
++        editor.setText(""); // never replay an unfinished draft, even if a late editor action arrives
++        super.onStop();
++    }
++
++    private void requestIme() {
++        pendingIme = true;
++        editor.requestFocus();
++        if (editor.hasWindowFocus()) editor.post(showIme);
++    }
++    private void showImeIfReady() {
++        if (!active || builtIn || !pendingIme || !editor.hasWindowFocus() || !editor.isFocused()) return;
++        pendingIme = false; // one show per explicit request; Back must be able to hide the IME
++        if (Build.VERSION.SDK_INT >= 30) {
++            WindowInsetsController controller = editor.getWindowInsetsController();
++            if (controller != null) { controller.show(WindowInsets.Type.ime()); return; }
++        }
++        imm().showSoftInput(editor, InputMethodManager.SHOW_IMPLICIT);
++    }
++    private InputMethodManager imm() {
++        return (InputMethodManager)getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
++    }
++    private void setBuiltIn(boolean enabled) {
++        builtIn = enabled;
++        editor.setShowSoftInputOnFocus(!enabled);
++        getWindow().setSoftInputMode(LayoutParams.SOFT_INPUT_ADJUST_RESIZE | (enabled ?
++                LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN : LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE));
++        mode.setText(enabled ? "手机输入法" : "内置键盘");
++        keypad.setVisibility(enabled ? View.VISIBLE : View.GONE);
++        if (enabled) {
++            pendingIme = false; editor.removeCallbacks(showIme);
++            imm().hideSoftInputFromWindow(editor.getWindowToken(), 0);
++            if (keypad.getChildCount() == 0) buildKeypad();
++        } else requestIme();
++    }
++    private void submit() {
++        if (!active || editor.length() == 0) return;
++        if (sink.sendKeyboardText(editor.getText().toString())) {
++            editor.setText("");
++        } else unavailable(); // retain draft if input was not accepted; never retry automatically
++    }
++    private void tapRemote(int keyCode) {
++        if (active && !sink.tapKeyboardKey(keyCode)) unavailable();
++    }
++    private void unavailable() {
++        Toast.makeText(getContext(), "当前会话不能接收键盘输入，未发送。", Toast.LENGTH_SHORT).show();
++    }
++
++    private void buildKeypad() {
++        for (String keys : new String[]{"1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm"}) {
++            LinearLayout line = row(keypad);
++            for (int i = 0; i < keys.length(); i++) {
++                char lower = keys.charAt(i);
++                button(line, String.valueOf(lower), () -> editDraft(String.valueOf(upper ? Character.toUpperCase(lower) : lower)), true);
++            }
++        }
++        LinearLayout bar = row(keypad);
++        shift = button(bar, "大写", this::changeCase, true);
++        button(bar, "空格", () -> editDraft(" "), true);
++        button(bar, "删草稿", () -> editDraft(""), true);
++    }
++    private void changeCase() {
++        upper = !upper;
++        for (int r = 1; r <= 3; r++) { // the three letter rows (row 0 is numeric)
++            LinearLayout line = (LinearLayout) keypad.getChildAt(r);
++            for (int c = 0; c < line.getChildCount(); c++) {
++                Button key = (Button)line.getChildAt(c); char ch = key.getText().charAt(0);
++                key.setText(String.valueOf(upper ? Character.toUpperCase(ch) : Character.toLowerCase(ch)));
++            }
++        }
++        shift.setText(upper ? "小写" : "大写");
++    }
++    private void editDraft(String value) {
++        Editable text = editor.getText();
++        int a = editor.getSelectionStart(), b = editor.getSelectionEnd();
++        int start = a < 0 || b < 0 ? text.length() : Math.min(a, b);
++        int end = a < 0 || b < 0 ? text.length() : Math.max(a, b);
++        if (value.isEmpty() && start == end && start > 0) start = Character.offsetByCodePoints(text, start, -1);
++        int suffixLength = text.length() - end;
++        text.replace(start, end, value);
++        editor.setSelection(text.length() - suffixLength); // a platform length filter may reject the insert
++    }
++    private int dp(int n) { return Math.round(n * getContext().getResources().getDisplayMetrics().density); }
++    private LinearLayout row(LinearLayout parent) {
++        LinearLayout row = new LinearLayout(getContext()); row.setGravity(Gravity.CENTER_VERTICAL); parent.addView(row);
++        return row;
++    }
++    private LinearLayout.LayoutParams weighted() { return new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f); }
++    private Button button(LinearLayout parent, String text, Runnable action, boolean expand) {
++        Button button = new Button(getContext(), null, android.R.attr.borderlessButtonStyle);
++        button.setText(text); button.setTextSize(15); button.setAllCaps(false); button.setSingleLine();
++        int minWidth = expand ? 0 : dp(56);
++        button.setMinWidth(minWidth); button.setMinimumWidth(minWidth); button.setPadding(dp(4), 0, dp(4), 0);
++        button.setMinHeight(dp(44)); button.setMinimumHeight(dp(44));
++        button.setOnClickListener(v -> action.run());
++        parent.addView(button, expand ? weighted() : new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
++        return button;
++    }
++}
+diff --git a/app/src/main/java/com/limelight/poca/SessionToolbar.java b/app/src/main/java/com/limelight/poca/SessionToolbar.java
+index 507917c53f5057974d6166d0d3f6acba113b436f..8761b72ee2a6fd89c7442329ef5fcd1e66bf4ea0 100644
+--- a/app/src/main/java/com/limelight/poca/SessionToolbar.java
++++ b/app/src/main/java/com/limelight/poca/SessionToolbar.java
+@@ -25,20 +25,20 @@ import android.widget.TextView;
+ 
+ /** In-window controls. Only the handle intercepts stream touches while collapsed. */
+ final class SessionToolbar {
+-    interface Actions {
++    interface Actions extends SessionKeyboard.Sink {
+         StreamProfile profile();
+         String metrics();
+         boolean muted();
+         void toggleMute();
+         boolean perf();
+         void togglePerf();
+-        void keyboard();
+         void apply(StreamProfile profile);
+     }
+     private final FrameLayout frame;
+     private final Actions actions;
+     private final Button handle;
+     private Dialog panel;
++    private SessionKeyboard keyboard;
+     private TextView stats;
+     private int size, rate;
+     private float xFraction = 1f, yFraction = 0.35f;
+@@ -109,7 +109,16 @@ final class SessionToolbar {
+     }
+     private void position() { handle.setX(left()+xFraction*travelX()); handle.setY(top()+yFraction*travelY()); }
+     void visible(boolean visible) { if (!visible) close(); handle.setVisibility(visible?View.VISIBLE:View.GONE); if (visible) handle.bringToFront(); }
+-    void close() { if (panel!=null) panel.dismiss(); }
++    void openKeyboard() {
++        if (!handle.isShown() || (keyboard != null && keyboard.isShowing())) return;
++        if (panel != null) panel.dismiss(); // no dependency on focus returning to the stream surface
++        SessionKeyboard next = new SessionKeyboard(frame.getContext(), actions);
++        keyboard = next;
++        next.setOnDismissListener(d -> { if (keyboard == next) keyboard = null; });
++        next.show();
++    }
++    void closeKeyboard() { if (keyboard != null) { keyboard.dismiss(); keyboard = null; } }
++    void close() { closeKeyboard(); if (panel!=null) panel.dismiss(); }
+     void detach() { close(); frame.removeOnLayoutChangeListener(relayout); frame.removeView(handle); }
+ 
+     private TextView label(LinearLayout box, String text, int sp, int color) {
+@@ -152,7 +161,7 @@ final class SessionToolbar {
+         LinearLayout row=new LinearLayout(themed); box.addView(row);
+         Button mute=button(row,"",actions::toggleMute); mute.setText(actions.muted()?"恢复声音":"串流静音");
+         mute.setOnClickListener(v -> { actions.toggleMute(); mute.setText(actions.muted()?"恢复声音":"串流静音"); });
+-        button(row,"键盘",() -> { close(); actions.keyboard(); });
++        button(row,"键盘",this::openKeyboard);
+         Button perf=button(row,"",actions::togglePerf); perf.setText(actions.perf()?"隐藏性能":"显示性能");
+         perf.setOnClickListener(v -> { actions.togglePerf(); perf.setText(actions.perf()?"隐藏性能":"显示性能"); });
+         size=actions.profile().size; rate=actions.profile().rate;
+@@ -167,7 +176,7 @@ final class SessionToolbar {
+         button(box,"收起工具栏",this::close);
+         dialog.setContentView(scroll); dialog.setCanceledOnTouchOutside(true);
+         Window w=dialog.getWindow(); w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT)); w.setDimAmount(.20f);
+-        dialog.setOnDismissListener(d -> { if (stats!=null) stats.removeCallbacks(refresh); stats=null; panel=null; });
++        dialog.setOnDismissListener(d -> { if (panel == dialog) { if (stats!=null) stats.removeCallbacks(refresh); stats=null; panel=null; } });
+         dialog.show(); resizePanel(); refresh.run();
+     }
+ }
+diff --git a/app/src/main/java/com/limelight/ui/StreamView.java b/app/src/main/java/com/limelight/ui/StreamView.java
+index 1dd1ae8077bd546afd851615ec6dc7fd33024c79..a11b416684d30f1b3db3a8a1e09029ce5ee3737a 100644
+--- a/app/src/main/java/com/limelight/ui/StreamView.java
++++ b/app/src/main/java/com/limelight/ui/StreamView.java
+@@ -2,126 +2,13 @@ package com.limelight.ui;
+ 
+ import android.annotation.TargetApi;
+ import android.content.Context;
+-import android.os.Build;
+-import android.text.InputType;
+ import android.util.AttributeSet;
+ import android.view.KeyEvent;
+ import android.view.SurfaceView;
+-import android.view.WindowInsets;
+-import android.view.WindowInsetsController;
+-import android.view.inputmethod.BaseInputConnection;
+-import android.view.inputmethod.EditorInfo;
+-import android.view.inputmethod.InputConnection;
+-import android.view.inputmethod.InputMethodManager;
+ 
+ public class StreamView extends SurfaceView {
+     private double desiredAspectRatio;
+     private InputCallbacks inputCallbacks;
+-    // Opt in only when the account toolbar explicitly opens the stream keyboard.
+-    private boolean imeRequested, imeEditor;
+-    private StreamInputConnection imeConnection;
+-    private final Runnable showIme = () -> {
+-        if (!imeRequested || !isAttachedToWindow() || !isShown() || !hasWindowFocus() || !isFocused()) return;
+-        imeRequested = false;
+-        imeEditor = true;
+-        InputMethodManager imm = (InputMethodManager) getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+-        // The same surface was previously served as a non-editor. Ask for its new InputConnection.
+-        imm.restartInput(this);
+-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+-            WindowInsetsController controller = getWindowInsetsController();
+-            if (controller != null) {
+-                controller.show(WindowInsets.Type.ime());
+-                return;
+-            }
+-        }
+-        imm.showSoftInput(this, 0);
+-    };
+-
+-    public void showSessionKeyboard() {
+-        if (!isAttachedToWindow() || !isShown()) return;
+-        imeRequested = true;
+-        showWhenFocused();
+-    }
+-
+-    private void showWhenFocused() {
+-        // Dismissing the toolbar Dialog does not synchronously return window focus to this view.
+-        if (imeRequested && hasWindowFocus() && requestFocus()) {
+-            removeCallbacks(showIme);
+-            post(showIme);
+-        }
+-    }
+-
+-    public void closeSessionKeyboard() {
+-        imeRequested = false;
+-        removeCallbacks(showIme);
+-        imeConnection = null; // Drop unfinished composition; stale IME events must not reach the host.
+-        if (!imeEditor) return;
+-        imeEditor = false;
+-        if (isAttachedToWindow() && hasWindowFocus()) {
+-            InputMethodManager imm = (InputMethodManager) getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+-            imm.hideSoftInputFromWindow(getWindowToken(), 0);
+-            imm.restartInput(this);
+-        }
+-    }
+-
+-    @Override public void onWindowFocusChanged(boolean hasFocus) {
+-        super.onWindowFocusChanged(hasFocus);
+-        if (hasFocus) showWhenFocused();
+-        else if (imeEditor) closeSessionKeyboard();
+-    }
+-
+-    @Override protected void onDetachedFromWindow() {
+-        closeSessionKeyboard();
+-        super.onDetachedFromWindow();
+-    }
+-
+-    @Override public boolean onCheckIsTextEditor() { return imeEditor; }
+-
+-    @Override public InputConnection onCreateInputConnection(EditorInfo info) {
+-        if (!imeEditor) return super.onCreateInputConnection(info);
+-        info.inputType = InputType.TYPE_CLASS_TEXT;
+-        info.imeOptions = EditorInfo.IME_ACTION_NONE | EditorInfo.IME_FLAG_NO_EXTRACT_UI |
+-                EditorInfo.IME_FLAG_NO_FULLSCREEN | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING;
+-        info.initialSelStart = info.initialSelEnd = 0;
+-        imeConnection = new StreamInputConnection();
+-        return imeConnection;
+-    }
+-
+-    // Android's fallback editor keeps IME composition local and converts only committed text to
+-    // key events (KEYCODE_UNKNOWN + characters for strings). Game already forwards both forms.
+-    private final class StreamInputConnection extends BaseInputConnection {
+-        StreamInputConnection() { super(StreamView.this, false); }
+-
+-        @Override public boolean sendKeyEvent(KeyEvent event) {
+-            return imeConnection == this && hasWindowFocus() && isFocused() && inputCallbacks != null &&
+-                    inputCallbacks.handleImeEvent(event);
+-        }
+-
+-        private boolean deleteRemote(int before, int after) {
+-            if (getEditable().length() != 0) return false; // let the IME edit its local preedit
+-            int key;
+-            if (before == 1 && after == 0) key = KeyEvent.KEYCODE_DEL;
+-            else if (before == 0 && after == 1) key = KeyEvent.KEYCODE_FORWARD_DEL;
+-            else return false; // no mirror of host text: don't turn arbitrary ranges into remote deletions
+-            return sendKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, key)) && sendKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, key));
+-        }
+-
+-        @Override public boolean deleteSurroundingText(int before, int after) {
+-            return deleteRemote(before, after) || super.deleteSurroundingText(before, after);
+-        }
+-
+-        @TargetApi(24)
+-        @Override public boolean deleteSurroundingTextInCodePoints(int before, int after) {
+-            return deleteRemote(before, after) || super.deleteSurroundingTextInCodePoints(before, after);
+-        }
+-
+-        @TargetApi(24)
+-        @Override public void closeConnection() {
+-            // BaseInputConnection.closeConnection() finishes composition. Never send text on teardown.
+-            if (imeConnection == this) imeConnection = null;
+-            super.closeConnection();
+-        }
+-    }
+ 
+     public void setDesiredAspectRatio(double aspectRatio) {
+         this.desiredAspectRatio = aspectRatio;
+@@ -173,8 +60,6 @@ public class StreamView extends SurfaceView {
+ 
+     @Override
+     public boolean onKeyPreIme(int keyCode, KeyEvent event) {
+-        // The IME, not the host/gamepad, owns Back while editing.
+-        if (imeEditor && keyCode == KeyEvent.KEYCODE_BACK) return super.onKeyPreIme(keyCode, event);
+         // This callbacks allows us to override dumb IME behavior like when
+         // Samsung's default keyboard consumes Shift+Space.
+         if (inputCallbacks != null) {
+@@ -194,7 +79,6 @@ public class StreamView extends SurfaceView {
+     }
+ 
+     public interface InputCallbacks {
+-        boolean handleImeEvent(KeyEvent event);
+         boolean handleKeyUp(KeyEvent event);
+         boolean handleKeyDown(KeyEvent event);
+     }
+diff --git a/app/src/test/java/com/limelight/poca/SessionToolbarTest.java b/app/src/test/java/com/limelight/poca/SessionToolbarTest.java
+index 748ad943e193d239f39586137e56dc63de0c77c4..6287a1afcba0704fa5daa8ac993862fb6c4cd68b 100644
+--- a/app/src/test/java/com/limelight/poca/SessionToolbarTest.java
++++ b/app/src/test/java/com/limelight/poca/SessionToolbarTest.java
+@@ -4,11 +4,6 @@ import android.app.Activity;
+ import android.app.Application;
+ import android.app.Dialog;
+ import android.os.Looper;
+-import android.content.Context;
+-import android.view.inputmethod.EditorInfo;
+-import android.view.inputmethod.InputMethodManager;
+-import com.limelight.ui.StreamView;
+-import org.robolectric.util.ReflectionHelpers;
+ import android.view.MotionEvent;
+ import android.view.View;
+ import android.view.ViewGroup;
+@@ -37,8 +32,7 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+     private FrameLayout frame;
+     private SessionToolbar toolbar;
+     private StreamProfile applied;
+-    private int keyboards, applies;
+-    private Runnable keyboardAction = () -> {};
++    private int applies;
+     private boolean mute, perf;
+     @Override public StreamProfile profile() { return StreamProfile.INITIAL; }
+     @Override public String metrics() { return "解码画面：1280 × 720"; }
+@@ -46,7 +40,8 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+     @Override public void toggleMute() { mute=!mute; }
+     @Override public boolean perf() { return perf; }
+     @Override public void togglePerf() { perf=!perf; }
+-    @Override public void keyboard() { keyboards++; keyboardAction.run(); }
++    @Override public boolean sendKeyboardText(String text) { return true; }
++    @Override public boolean tapKeyboardKey(int code) { return true; }
+     @Override public void apply(StreamProfile p) { applied=p; applies++; }
+ 
+     @Before public void setup() {
+@@ -91,31 +86,12 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+         View card=open(); picker(card,"目标码率").setSelection(4); find(card,"收起工具栏").performClick();
+         shadowOf(Looper.getMainLooper()).idle(); assertNull(applied);
+         card=open(); assertEquals(0,picker(card,"目标码率").getSelectedItemPosition());
+-        find(card,"键盘").performClick(); shadowOf(Looper.getMainLooper()).idle(); assertEquals(1,keyboards);
+-        open(); toolbar.visible(false); shadowOf(Looper.getMainLooper()).idle(); assertFalse(ShadowDialog.getLatestDialog().isShowing());
+-        assertEquals(View.GONE,frame.getChildAt(0).getVisibility()); assertNull(applied);
+-    }
+-    @Test public void toolbarWaitsForStreamWindowThenShowsKeyboardOnItsFocusedEditor() {
+-        StreamView stream = new StreamView(owner.get());
+-        stream.setFocusableInTouchMode(true);
+-        frame.addView(stream); layoutFrame(800, 420);
+-        // Exercise AccountGame's real action without starting a network/decoder session.
+-        AccountGame game = Robolectric.buildActivity(AccountGame.class).get();
+-        ReflectionHelpers.setField(game, "stream", stream);
+-        ReflectionHelpers.setField(game, "connected", true);
+-        keyboardAction = game::keyboard;
+-        InputMethodManager imm = (InputMethodManager) owner.get().getSystemService(Context.INPUT_METHOD_SERVICE);
+-        View panel = open();
+-        owner.windowFocusChanged(false); // The toolbar still owned the window when the click happened.
+-        find(panel, "键盘").performClick(); shadowOf(Looper.getMainLooper()).idle();
+-        assertFalse(stream.onCheckIsTextEditor()); assertFalse(shadowOf(imm).isSoftInputVisible());
+-        owner.windowFocusChanged(true); shadowOf(Looper.getMainLooper()).idle();
+-        assertTrue(stream.isFocused()); assertTrue(stream.onCheckIsTextEditor());
+-        assertNotNull(stream.onCreateInputConnection(new EditorInfo())); assertTrue(shadowOf(imm).isSoftInputVisible());
+-        assertEquals(0, applies);
+-        stream.closeSessionKeyboard(); assertFalse(shadowOf(imm).isSoftInputVisible());
+-        ReflectionHelpers.setField(game, "connected", false);
+-        game.keyboard(); shadowOf(Looper.getMainLooper()).idle(); assertFalse(stream.onCheckIsTextEditor());
++        find(card,"键盘").performClick(); shadowOf(Looper.getMainLooper()).idle();
++        Dialog keyboard = ShadowDialog.getLatestDialog();
++        assertTrue(keyboard.isShowing()); assertNotNull(find(keyboard.getWindow().getDecorView(),"会话键盘"));
++        toolbar.visible(false); shadowOf(Looper.getMainLooper()).idle(); assertFalse(keyboard.isShowing());
++        assertEquals(View.GONE,frame.getChildAt(0).getVisibility()); assertNull(applied); assertEquals(0,applies);
++        toolbar.openKeyboard(); assertFalse(keyboard.isShowing());
+     }
+     private void motion(View handle,int action,float x,float y) {
+         MotionEvent e=MotionEvent.obtain(10,20,action,x,y,0); try { handle.dispatchTouchEvent(e); } finally { e.recycle(); }
+diff --git a/app/src/test/java/com/limelight/poca/StreamKeyboardTest.java b/app/src/test/java/com/limelight/poca/StreamKeyboardTest.java
+index f94789ed6bfc95e07d84200797ff21dadb5dc598..73645979120dbdb607ef78def586aacc71b62d8c 100644
+--- a/app/src/test/java/com/limelight/poca/StreamKeyboardTest.java
++++ b/app/src/test/java/com/limelight/poca/StreamKeyboardTest.java
+@@ -2,11 +2,17 @@ package com.limelight.poca;
+ 
+ import android.app.Activity;
+ import android.app.Application;
+-import android.content.Context;
++import android.app.Dialog;
+ import android.os.Looper;
+-import android.text.InputType;
++import android.text.InputFilter;
++import android.view.KeyEvent;
++import android.view.View;
++import android.view.ViewGroup;
++import android.view.WindowManager;
+ import android.view.inputmethod.EditorInfo;
+ import android.view.inputmethod.InputConnection;
++import android.widget.EditText;
++import android.widget.FrameLayout;
+ 
+ import com.limelight.binding.input.KeyboardTranslator;
+ import com.limelight.nvstream.NvConnection;
+@@ -24,8 +30,10 @@ import org.robolectric.android.controller.ActivityController;
+ import org.robolectric.annotation.Config;
+ import org.robolectric.annotation.Implementation;
+ import org.robolectric.annotation.Implements;
++import org.robolectric.shadows.ShadowDialog;
+ import org.robolectric.util.ReflectionHelpers;
+ 
++import java.nio.charset.StandardCharsets;
+ import java.util.ArrayList;
+ import java.util.Arrays;
+ import java.util.List;
+@@ -36,7 +44,7 @@ import static org.robolectric.Shadows.shadowOf;
+ @RunWith(RobolectricTestRunner.class)
+ @Config(sdk={28,36}, application=Application.class, shadows=StreamKeyboardTest.Bridge.class)
+ public class StreamKeyboardTest {
+-    // Record only at the outgoing JNI boundary. Never open a connection or collect real user input.
++    // Capture only synthetic test input at the outgoing JNI boundary. No session or host is contacted.
+     @Implements(value=MoonBridge.class, isInAndroidSdk=false)
+     public static class Bridge {
+         static final List<byte[]> packets = new ArrayList<>();
+@@ -49,74 +57,109 @@ public class StreamKeyboardTest {
+     }
+ 
+     private ActivityController<Activity> owner;
+-    private StreamView stream;
++    private FrameLayout frame;
++    private StreamView surface;
+     private AccountGame game;
++    private SessionToolbar toolbar;
++    private Dialog panel;
++    private EditText editor;
+     private void idle() { shadowOf(Looper.getMainLooper()).idle(); }
+     @Before public void setup() {
+         Bridge.keys.clear(); Bridge.packets.clear();
+         owner = Robolectric.buildActivity(Activity.class).setup();
+-        Context ctx = owner.get();
+-        stream = new StreamView(ctx); stream.setFocusableInTouchMode(true);
+-        owner.get().setContentView(stream); owner.windowFocusChanged(true); idle();
++        frame = new FrameLayout(owner.get()); surface = new StreamView(owner.get());
++        frame.addView(surface); owner.get().setContentView(frame); owner.windowFocusChanged(true);
+         game = Robolectric.buildActivity(AccountGame.class).get();
+         ReflectionHelpers.setField(game, "connected", true);
+         ReflectionHelpers.setField(game, "keyboardTranslator", new KeyboardTranslator());
+-        ReflectionHelpers.setField(game, "conn", new NvConnection(ctx, null, 0, "fixture", null, null, null, null));
+-        stream.setInputCallbacks(game);
++        ReflectionHelpers.setField(game, "conn", new NvConnection(owner.get(), null, 0, "fixture", null, null, null, null));
++        toolbar = new SessionToolbar(frame, new SessionToolbar.Actions() {
++            public StreamProfile profile() { return StreamProfile.INITIAL; }
++            public String metrics() { return "fixture"; }
++            public boolean muted() { return false; }
++            public void toggleMute() { fail(); }
++            public boolean perf() { return false; }
++            public void togglePerf() { fail(); }
++            public void apply(StreamProfile p) { fail(); }
++            public boolean sendKeyboardText(String text) { return game.sendKeyboardText(text); }
++            public boolean tapKeyboardKey(int code) { return game.tapKeyboardKey(code); }
++        });
++        ReflectionHelpers.setField(game, "toolbar", toolbar);
++        idle();
+     }
+-    @After public void cleanup() {
+-        stream.closeSessionKeyboard(); owner.pause().stop().destroy(); Bridge.packets.clear();
++    @After public void cleanup() { toolbar.detach(); owner.pause().stop().destroy(); }
++    private static EditText editor(View view) {
++        if (view instanceof EditText) return (EditText)view;
++        if (view instanceof ViewGroup) for (int i=0;i<((ViewGroup)view).getChildCount();i++) {
++            EditText found = editor(((ViewGroup)view).getChildAt(i)); if (found != null) return found;
++        }
++        return null;
++    }
++    private void click(String name) {
++        View key = SessionToolbarTest.find(panel.getWindow().getDecorView(), name);
++        assertNotNull(name, key); assertTrue(name, key.isShown()); assertTrue(key.performClick()); idle();
+     }
+     private InputConnection open() {
+-        stream.showSessionKeyboard(); idle(); assertTrue(stream.isFocused());
+-        EditorInfo info = new EditorInfo(); InputConnection ic = stream.onCreateInputConnection(info);
+-        assertNotNull(ic); assertEquals(InputType.TYPE_CLASS_TEXT, info.inputType);
+-        assertNotEquals(0, info.imeOptions & EditorInfo.IME_FLAG_NO_FULLSCREEN);
+-        return ic;
++        SessionToolbarTest.find(frame, "工具").performClick(); idle();
++        panel = ShadowDialog.getLatestDialog(); click("键盘"); assertFalse(panel.isShowing());
++        panel = ShadowDialog.getLatestDialog(); assertTrue(panel.isShowing());
++        editor = editor(panel.getWindow().getDecorView()); assertNotNull(editor);
++        assertTrue(editor.isShown()); assertTrue(editor.isFocused());
++        assertFalse(surface.onCheckIsTextEditor()); assertTrue(editor.onCheckIsTextEditor());
++        assertNotSame(surface.getRootView(), editor.getRootView());
++        assertEquals(0, panel.getWindow().getAttributes().flags & (WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE |
++                WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM));
++        EditorInfo info = new EditorInfo(); InputConnection ic = editor.onCreateInputConnection(info);
++        assertNotNull(ic); assertNotEquals(0, info.imeOptions & EditorInfo.IME_FLAG_NO_FULLSCREEN);
++        assertEquals(EditorInfo.IME_ACTION_SEND, info.imeOptions & EditorInfo.IME_MASK_ACTION); return ic;
+     }
+-    @Test public void imeCommitsOnlyFinalCandidateThroughGameAsStandardUtf8() {
+-        InputConnection ic = open();
+-        ic.setComposingText("n", 1); ic.setComposingText("ni", 1);
+-        assertTrue(Bridge.packets.isEmpty()); assertTrue(Bridge.keys.isEmpty());
+-        ic.commitText("A你🚀", 1); ic.finishComposingText();
+-        assertEquals(1, Bridge.packets.size()); assertTrue(Bridge.keys.isEmpty());
+-        assertArrayEquals(new byte[]{0x41,(byte)0xe4,(byte)0xbd,(byte)0xa0,(byte)0xf0,(byte)0x9f,(byte)0x9a,(byte)0x80}, Bridge.packets.get(0));
++    private void onlyPacket(String expected) {
++        assertEquals(1, Bridge.packets.size()); assertArrayEquals(expected.getBytes(StandardCharsets.UTF_8), Bridge.packets.get(0));
+     }
+-    @Test public void backspaceForwardDeleteAndEnterReachTheRemoteKeyboardPath() {
+-        InputConnection ic = open();
+-        assertTrue(ic.deleteSurroundingText(1, 0)); assertTrue(ic.deleteSurroundingTextInCodePoints(0, 1));
+-        assertTrue(ic.performEditorAction(EditorInfo.IME_ACTION_NONE));
+-        assertEquals(Arrays.asList("8 down", "8 up", "46 down", "46 up", "13 down", "13 up"), Bridge.keys);
+-        ic.setComposingText("ni", 1); ic.deleteSurroundingText(1, 0);
+-        assertEquals(6, Bridge.keys.size()); assertTrue(Bridge.packets.isEmpty());
++    @Test public void nativeEditorComposesLocallyAndSendSubmitsStandardUtf8ExactlyOnce() {
++        InputConnection ic = open(); ic.setComposingText("n",1); ic.setComposingText("ni",1);
++        ic.commitText("A你🚀",1); ic.finishComposingText();
++        assertEquals("A你🚀",editor.getText().toString()); assertTrue(Bridge.packets.isEmpty());
++        click("发送"); click("发送"); onlyPacket("A你🚀"); assertTrue(Bridge.keys.isEmpty()); assertEquals(0,editor.length());
+     }
+-    @Test public void aSingleLetterAndFinishingCompositionEachSubmitExactlyOnce() {
+-        InputConnection ic = open(); ic.commitText("a", 1);
+-        // The framework may represent a single mappable letter as key events rather than text.
+-        if (Bridge.packets.isEmpty()) assertEquals(Arrays.asList("65 down", "65 up"), Bridge.keys);
+-        else {
+-            assertTrue(Bridge.keys.isEmpty()); assertEquals(1, Bridge.packets.size());
+-            assertArrayEquals(new byte[]{'a'}, Bridge.packets.get(0));
+-        }
+-        Bridge.packets.clear(); Bridge.keys.clear();
+-        ic.setComposingText("最终", 1); ic.finishComposingText(); ic.finishComposingText();
+-        assertEquals(1, Bridge.packets.size()); assertTrue(Bridge.keys.isEmpty());
+-        assertArrayEquals("最终".getBytes(java.nio.charset.StandardCharsets.UTF_8), Bridge.packets.get(0));
++    @Test public void imeSendAndRemoteKeysAreSeparateAndNeverDoubleSubmit() {
++        InputConnection ic = open(); ic.commitText("abc",1); ic.deleteSurroundingText(1,0);
++        assertTrue(Bridge.keys.isEmpty()); assertTrue(ic.performEditorAction(EditorInfo.IME_ACTION_SEND)); idle();
++        onlyPacket("ab"); click("远端退格"); click("远端回车");
++        assertEquals(Arrays.asList("8 down", "8 up", "13 down", "13 up"),Bridge.keys);
+     }
+-    @Test public void disconnectedSessionRejectsLateTextAndKeysEvenBeforeWindowIsTornDown() {
+-        InputConnection ic = open(); ReflectionHelpers.setField(game, "connected", false);
+-        ic.commitText("late text", 1); ic.performEditorAction(EditorInfo.IME_ACTION_NONE);
+-        assertTrue(Bridge.packets.isEmpty()); assertTrue(Bridge.keys.isEmpty());
++    @Test public void builtInCanEditAndSubmitWithoutAnyImeIncludingSelectionAndSurrogates() {
++        open(); click("内置键盘"); assertFalse(editor.getShowSoftInputOnFocus());
++        click("大写"); click("A"); click("小写"); click("b"); click("空格"); click("3");
++        assertEquals("Ab 3",editor.getText().toString()); editor.setSelection(1,3); click("z");
++        assertEquals("Az3",editor.getText().toString()); editor.setText("Az🚀3"); editor.setSelection(4); click("删草稿");
++        assertEquals("Az3",editor.getText().toString()); assertTrue(Bridge.packets.isEmpty());
++        click("手机输入法"); assertTrue(editor.getShowSoftInputOnFocus()); click("发送"); onlyPacket("Az3");
+     }
+-    @Test public void closeOrLostFocusDiscardsCompositionAndOldEditorCannotTypeIntoReopenedSession() {
+-        InputConnection old = open(); old.setComposingText("draft", 1);
+-        stream.closeSessionKeyboard(); old.closeConnection(); old.commitText("late", 1);
+-        assertFalse(stream.onCheckIsTextEditor()); assertTrue(Bridge.packets.isEmpty());
+-        InputConnection second = open(); old.commitText("stale", 1); second.commitText("ok", 1);
+-        second.setComposingText("not sent", 1); owner.windowFocusChanged(false); second.finishComposingText();
+-        assertEquals(1, Bridge.packets.size()); assertArrayEquals(new byte[]{'o','k'}, Bridge.packets.get(0));
+-        stream.showSessionKeyboard(); idle(); stream.closeSessionKeyboard(); // e.g. background/PiP before focus returns
+-        owner.windowFocusChanged(true); idle(); assertFalse(stream.onCheckIsTextEditor());
+-        assertTrue(Bridge.keys.isEmpty());
++    @Test public void keypadRespectsAnEditorLengthLimitWithoutMovingPastTheDraft() {
++        open(); click("内置键盘"); editor.setFilters(new InputFilter[]{new InputFilter.LengthFilter(1)});
++        click("a"); click("b"); assertEquals(1,editor.getSelectionStart()); click("发送"); onlyPacket("a");
++    }
++    @Test public void dismissedEditorAndLateImeActionsCannotTypeIntoReopenedPanel() {
++        InputConnection old = open(); old.setComposingText("draft",1); click("关闭");
++        assertFalse(panel.isShowing()); assertEquals(0,editor.length());
++        InputConnection next = open(); old.commitText("stale",1); old.performEditorAction(EditorInfo.IME_ACTION_SEND); idle();
++        assertTrue(Bridge.packets.isEmpty()); assertEquals(0,editor.length());
++        next.commitText("ok",1); click("发送"); onlyPacket("ok");
++    }
++    @Test public void streamClosingDropsPanelAndThreeFingerShortcutCannotReopenDisconnected() {
++        open().setComposingText("draft",1); game.streamClosing(); idle();
++        assertFalse(panel.isShowing()); assertTrue(Bridge.packets.isEmpty());
++        ReflectionHelpers.setField(game, "connected", false); game.toggleKeyboard(); idle(); assertFalse(panel.isShowing());
++        ReflectionHelpers.setField(game, "connected", true); toolbar.visible(true); game.toggleKeyboard(); idle();
++        panel = ShadowDialog.getLatestDialog(); assertTrue(panel.isShowing()); assertEquals(0,editor(panel.getWindow().getDecorView()).length());
++    }
++    @Test public void disabledOrDisconnectedInputIsNotSentOrRetried() {
++        open().commitText("unsent",1); ReflectionHelpers.setField(game,"grabbedInput",false);
++        click("发送"); click("远端退格"); assertEquals("unsent",editor.getText().toString());
++        ReflectionHelpers.setField(game,"grabbedInput",true); ReflectionHelpers.setField(game,"connected",false);
++        click("发送"); click("远端回车"); assertFalse(game.tapKeyboardKey(KeyEvent.KEYCODE_HOME));
++        assertTrue(Bridge.packets.isEmpty()); assertTrue(Bridge.keys.isEmpty());
++        click("关闭"); ReflectionHelpers.setField(game,"connected",true); open(); click("发送"); assertTrue(Bridge.packets.isEmpty());
+     }
+ }
+diff --git a/keyboardSmoke/build.gradle b/keyboardSmoke/build.gradle
+new file mode 100644
+index 0000000000000000000000000000000000000000..dd2b9c1ad6270fbdd1c3c0e5c0ff86aae26c8ef7
+--- /dev/null
++++ b/keyboardSmoke/build.gradle
+@@ -0,0 +1,22 @@
++apply plugin: 'com.android.application'
++
++// AGP compiles whole Java source roots. Stage just the shipping views, not the main app or credentials.
++def fixtureViews = layout.buildDirectory.dir('generated/fixtureViews')
++def copyViews = tasks.register('copyFixtureViews', Sync) {
++    from('../app/src/main/java') {
++        include 'com/limelight/poca/SessionKeyboard.java', 'com/limelight/poca/SessionToolbar.java',
++                'com/limelight/poca/StreamProfile.java', 'com/limelight/ui/StreamView.java'
++    }
++    into fixtureViews
++}
++android {
++    namespace 'io.pocaremote.fixture.keyboard'
++    compileSdk 37
++    defaultConfig {
++        applicationId 'io.pocaremote.fixture.keyboard'
++        minSdk 30
++        targetSdk 36
++    }
++    sourceSets.main.java.srcDir(fixtureViews.get().asFile)
++}
++tasks.named('preBuild').configure { dependsOn(copyViews) }
+diff --git a/keyboardSmoke/src/main/AndroidManifest.xml b/keyboardSmoke/src/main/AndroidManifest.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..ad5f763b6264e49e1e981303fd1e888d0b7af759
+--- /dev/null
++++ b/keyboardSmoke/src/main/AndroidManifest.xml
+@@ -0,0 +1,6 @@
++<manifest xmlns:android="http://schemas.android.com/apk/res/android">
++    <application android:label="Keyboard smoke fixture" android:allowBackup="false" android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
++        <activity android:name="com.limelight.poca.SmokeScreen" android:screenOrientation="landscape" android:exported="false" android:enableOnBackInvokedCallback="false" />
++    </application>
++    <instrumentation android:name="com.limelight.poca.SmokeRun" android:targetPackage="io.pocaremote.fixture.keyboard" />
++</manifest>
+diff --git a/keyboardSmoke/src/main/java/com/limelight/poca/SmokeRun.java b/keyboardSmoke/src/main/java/com/limelight/poca/SmokeRun.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..56747455bd6a74bd3ff961e85b19f9962944b0a0
+--- /dev/null
++++ b/keyboardSmoke/src/main/java/com/limelight/poca/SmokeRun.java
+@@ -0,0 +1,138 @@
++package com.limelight.poca;
++
++import android.accessibilityservice.AccessibilityServiceInfo;
++import android.app.Activity;
++import android.app.Instrumentation;
++import android.content.Context;
++import android.content.Intent;
++import android.graphics.Rect;
++import android.os.Bundle;
++import android.os.SystemClock;
++import android.view.InputDevice;
++import android.view.KeyEvent;
++import android.view.MotionEvent;
++import android.view.View;
++import android.view.ViewGroup;
++import android.view.WindowInsets;
++import android.view.accessibility.AccessibilityWindowInfo;
++import android.view.inputmethod.InputMethodManager;
++import android.view.inspector.WindowInspector;
++import android.widget.EditText;
++import android.widget.TextView;
++import java.util.Arrays;
++import java.util.List;
++import java.util.concurrent.atomic.AtomicReference;
++import java.util.function.Supplier;
++
++/** Run in a disposable AOSP AVD. Injects physical taps, not performClick() or mocked IME calls. */
++public final class SmokeRun extends Instrumentation {
++    private SmokeScreen activity;
++    private boolean builtinOnly;
++    @Override public void onCreate(Bundle args) {
++        super.onCreate(args); builtinOnly = args != null && "builtin".equals(args.getString("mode")); start();
++    }
++    @Override public void onStart() {
++        Bundle result = new Bundle();
++        try {
++            AccessibilityServiceInfo info = getUiAutomation().getServiceInfo();
++            info.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
++            getUiAutomation().setServiceInfo(info);
++            Intent intent = new Intent(getTargetContext(), SmokeScreen.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
++            activity = (SmokeScreen)startActivitySync(intent);
++            open();
++            if (builtinOnly) {
++                check(ui(() -> ((InputMethodManager)activity.getSystemService(Context.INPUT_METHOD_SERVICE))
++                        .getEnabledInputMethodList().isEmpty() && !imeVisible()), "builtin-only run requires a disposable AVD with no enabled IME");
++            } else {
++                await("stock IME visible and serving the focused EditText", () -> imeVisible() &&
++                        editor().hasWindowFocus() && ((InputMethodManager)activity.getSystemService(Context.INPUT_METHOD_SERVICE)).isActive(editor()));
++                // Insets become visible at animation start, before the IME has its final touch region.
++                SystemClock.sleep(450);
++                Rect screen = activity.getWindowManager().getMaximumWindowMetrics().getBounds();
++                Rect bounds = new Rect(); int stable = 0;
++                for (int attempt=0; attempt<60 && stable<3; attempt++) {
++                    Rect next = new Rect();
++                    for (AccessibilityWindowInfo w : getUiAutomation().getWindows()) if (w.getType()==AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
++                        Rect region = new Rect(); w.getBoundsInScreen(region);
++                        if (region.intersect(screen) && region.height() > screen.height()/4) next.set(region);
++                    }
++                    stable = !next.isEmpty() && next.equals(bounds) ? stable+1 : 0; bounds.set(next);
++                    if (stable<3) SystemClock.sleep(60);
++                }
++                check(stable==3, "stock keyboard touch region did not settle on screen");
++                // Middle of the letter area on the fresh AOSP LatinIME. No ADB text injection.
++                touch(bounds.centerX(), bounds.top + 0.49f * bounds.height());
++                await("touch on system keyboard produced a draft", () -> editor() != null && editor().length() > 0);
++                String typed = ui(() -> editor().getText().toString());
++                check(ui(() -> activity.submitted.isEmpty()), "typing sent implicitly");
++                tap("发送"); await("system draft sent exactly once", () -> activity.submitted.equals(Arrays.asList(typed)) && editor().length() == 0);
++                sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
++                await("Back hid just the IME", () -> editor() != null && !imeVisible());
++                tap("关闭"); open(); await("reopened with system keyboard", this::imeVisible);
++            }
++            tap("内置键盘"); await("fallback without IME", () -> !imeVisible() && find("q") != null);
++            tap("a"); tap("7"); tap("发送");
++            int count = builtinOnly ? 1 : 2;
++            await("fallback submitted a7 once", () -> activity.submitted.size() == count &&
++                    activity.submitted.get(count - 1).equals("a7") && editor().length() == 0 && !imeVisible());
++            tap("远端退格"); tap("远端回车");
++            await("explicit remote keys", () -> activity.keys.equals(Arrays.asList(KeyEvent.KEYCODE_DEL, KeyEvent.KEYCODE_ENTER)));
++            tap("q"); tap("关闭"); open();
++            await("reopen discarded draft", () -> editor() != null && editor().length() == 0 && activity.submitted.size() == count);
++            tap("关闭");
++            result.putString("stream", builtinOnly ? "PASS: built-in only, send, remote keys, discard" :
++                    "PASS: real IME visible/served, stock-key tap, single send, Back/reopen, built-in without IME, remote keys, discard");
++            finish(Activity.RESULT_OK, result);
++        } catch (Throwable error) {
++            result.putString("stream", "FAIL: " + error); finish(Activity.RESULT_CANCELED, result);
++        }
++    }
++    private void open() { tap("工具"); tap("键盘"); await("visible native editor", () -> editor() != null); }
++    private boolean imeVisible() {
++        EditText e = editor(); return e != null && e.getRootWindowInsets() != null && e.getRootWindowInsets().isVisible(WindowInsets.Type.ime());
++    }
++    private EditText editor() { return (EditText)find(null); }
++    // null finds EditText. Only examine windows from this no-network fixture process.
++    private View find(String name) {
++        List<View> roots = WindowInspector.getGlobalWindowViews();
++        for (int n=roots.size()-1;n>=0;n--) {
++            View root = roots.get(n); if (!root.hasWindowFocus()) continue;
++            View hit = findIn(root,name); if (hit != null) return hit;
++        }
++        return null;
++    }
++    private static View findIn(View v,String name) {
++        if (!v.isShown()) return null;
++        if (name == null ? v instanceof EditText : v instanceof TextView && name.contentEquals(((TextView)v).getText())) return v;
++        if (v instanceof ViewGroup) for (int i=0;i<((ViewGroup)v).getChildCount();i++) {
++            View hit = findIn(((ViewGroup)v).getChildAt(i),name); if (hit != null) return hit;
++        }
++        return null;
++    }
++    private <T> T ui(Supplier<T> get) {
++        AtomicReference<T> out = new AtomicReference<>(); runOnMainSync(() -> out.set(get.get())); return out.get();
++    }
++    private void await(String step, Supplier<Boolean> ready) {
++        long end = SystemClock.uptimeMillis()+8000;
++        do { if (ui(ready)) return; SystemClock.sleep(50); } while (SystemClock.uptimeMillis()<end);
++        throw new AssertionError(step);
++    }
++    private void tap(String name) {
++        await("find " + name, () -> find(name) != null);
++        ui(() -> { View v=find(name); Rect rect=new Rect(); v.getDrawingRect(rect); return v.requestRectangleOnScreen(rect,true); });
++        SystemClock.sleep(180);
++        Rect box = ui(() -> { View v=find(name); Rect r=new Rect(); if (v != null && v.getLocalVisibleRect(r)) {
++            int[] at = new int[2]; v.getLocationOnScreen(at); r.offset(at[0] - v.getScrollX(), at[1] - v.getScrollY()); } return r; });
++        check(!box.isEmpty(), "not on screen: " + name); touch(box.centerX(),box.centerY());
++    }
++    private void touch(float x,float y) {
++        long down = SystemClock.uptimeMillis();
++        for (int action : new int[]{MotionEvent.ACTION_DOWN,MotionEvent.ACTION_UP}) {
++            MotionEvent event = MotionEvent.obtain(down,SystemClock.uptimeMillis(),action,x,y,0);
++            event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
++            try { check(getUiAutomation().injectInputEvent(event,true), "injected fixture tap"); } finally { event.recycle(); }
++        }
++        waitForIdleSync();
++    }
++    private static void check(boolean ok,String step) { if (!ok) throw new AssertionError(step); }
++}
+diff --git a/keyboardSmoke/src/main/java/com/limelight/poca/SmokeScreen.java b/keyboardSmoke/src/main/java/com/limelight/poca/SmokeScreen.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..4f327852005fc849f00d57aa9ee99909be595afe
+--- /dev/null
++++ b/keyboardSmoke/src/main/java/com/limelight/poca/SmokeScreen.java
+@@ -0,0 +1,36 @@
++package com.limelight.poca;
++
++import android.app.Activity;
++import android.os.Bundle;
++import android.view.View;
++import android.widget.FrameLayout;
++import com.limelight.ui.StreamView;
++import java.util.ArrayList;
++import java.util.List;
++
++/** Test APK only. The synthetic receiver is in memory and has no INTERNET permission. */
++public final class SmokeScreen extends Activity implements SessionToolbar.Actions {
++    final List<String> submitted = new ArrayList<>();
++    final List<Integer> keys = new ArrayList<>();
++    private SessionToolbar toolbar;
++    @Override protected void onCreate(Bundle state) {
++        super.onCreate(state);
++        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY |
++                View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION |
++                View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION);
++        FrameLayout frame = new FrameLayout(this); setContentView(frame);
++        StreamView surface = new StreamView(this); surface.setFocusableInTouchMode(true);
++        frame.addView(surface); surface.requestFocus(); toolbar = new SessionToolbar(frame, this);
++    }
++    @Override protected void onPause() { toolbar.closeKeyboard(); super.onPause(); }
++    @Override protected void onDestroy() { toolbar.detach(); super.onDestroy(); }
++    public String metrics() { return "测试会话"; }
++    public StreamProfile profile() { return StreamProfile.INITIAL; }
++    public boolean perf() { return false; }
++    public boolean muted() { return false; }
++    public void togglePerf() { throw new AssertionError(); }
++    public void toggleMute() { throw new AssertionError(); }
++    public void apply(StreamProfile profile) { throw new AssertionError(); }
++    public boolean sendKeyboardText(String text) { return submitted.add(text); }
++    public boolean tapKeyboardKey(int code) { return keys.add(code); }
++}
+diff --git a/settings.gradle b/settings.gradle
+index e7b4def49cb53d9aa04228dd3edb14c9e635e003..4245c5a27551cc2aaa7eb20ea4ecd03f3d52c850 100644
+--- a/settings.gradle
++++ b/settings.gradle
+@@ -1 +1,3 @@
+ include ':app'
++// Isolated, no-network IME smoke fixture (never a dependency of :app).
++if (providers.gradleProperty('keyboardSmoke').isPresent()) include ':keyboardSmoke'

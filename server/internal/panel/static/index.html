@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PocaRemote · 管理面板</title>
+<style>
+:root{--bg:#0b0f1a;--panel:#12182b;--panel2:#0e1424;--line:#232c47;--ink:#e6eaf2;
+     --dim:#8a94ad;--brand:#6d8cff;--ok:#3ddc84;--warn:#ffb454;--err:#ff5c7a}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--ink);font:14px/1.6 "PingFang SC","Microsoft YaHei",system-ui,sans-serif}
+a{color:var(--brand);text-decoration:none}
+button{font:inherit;cursor:pointer;border:1px solid var(--line);background:var(--panel);
+     color:var(--ink);border-radius:8px;padding:6px 14px}
+button:hover{border-color:var(--brand)}
+button.pri{background:var(--brand);border-color:var(--brand);color:#0b0f1a;font-weight:600}
+button.mini{padding:2px 10px;font-size:12.5px}
+input,select{font:inherit;background:var(--panel2);color:var(--ink);border:1px solid var(--line);
+     border-radius:8px;padding:7px 10px;outline:none}
+input:focus,select:focus{border-color:var(--brand)}
+table{width:100%;border-collapse:collapse;font-size:13.2px}
+th{color:var(--dim);text-align:left;font-weight:600;padding:8px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
+td{padding:8px 10px;border-bottom:1px solid #1a2138;vertical-align:top}
+tr:hover td{background:#131a2e}
+.badge{display:inline-block;padding:1px 9px;border-radius:999px;font-size:11.5px;font-weight:600}
+.badge.ok{background:#0e2b1e;color:var(--ok)} .badge.err{background:#331119;color:var(--err)}
+.badge.dim{background:#1a2138;color:var(--dim)} .badge.warn{background:#33240f;color:var(--warn)}
+#app{max-width:1080px;margin:0 auto;padding:22px 18px 60px}
+header{display:flex;align-items:center;gap:14px;margin-bottom:18px}
+header .logo{font-weight:800;font-size:17px}
+header .ver{color:var(--dim);font-size:12px}
+header .sp{flex:1}
+nav{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:20px}
+nav a{padding:6px 14px;border-radius:9px;color:var(--dim);font-size:13.5px}
+nav a.on{background:var(--panel);color:var(--ink);border:1px solid var(--line)}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:20px;margin-bottom:16px}
+.card h2{font-size:16px;margin-bottom:12px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-bottom:18px}
+.stat{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px}
+.stat b{font-size:26px;display:block} .stat span{color:var(--dim);font-size:12.5px}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:10px 0}
+.dim{color:var(--dim)} .small{font-size:12px}
+.mono{font-family:Consolas,monospace;font-size:12.5px}
+.toast{position:fixed;left:50%;transform:translateX(-50%);bottom:26px;background:var(--panel);
+  border:1px solid var(--brand);border-radius:10px;padding:10px 18px;display:none;z-index:9}
+#login{max-width:360px;margin:12vh auto 0}
+#login .card{padding:28px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+@media(max-width:720px){.grid2{grid-template-columns:1fr}}
+.state-btn{border-radius:999px;padding:2px 10px;font-size:12px}
+.state-btn.on{background:var(--brand);color:#0b0f1a;border-color:var(--brand)}
+.state-btn.deny.on{background:var(--err);color:#fff;border-color:var(--err)}
+.state-btn.allow.on{background:var(--ok);color:#0b0f1a;border-color:var(--ok)}
+.code{background:#0a0e18;border:1px solid var(--line);border-radius:8px;padding:10px 12px;
+  font-family:Consolas,monospace;font-size:12.5px;word-break:break-all;margin:8px 0}
+form.inline{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+label{color:var(--dim);font-size:12.5px}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<div class="toast" id="toast"></div>
+
+<script>
+const $=s=>document.querySelector(s);
+const app=$('#app');
+let TOKEN=localStorage.poca_token||'';
+let META=null;
+
+function toast(msg,err){const t=$('#toast');t.textContent=msg;t.style.borderColor=err?'var(--err)':'var(--brand)';t.style.display='block';setTimeout(()=>t.style.display='none',2600)}
+async function api(path,opts={}){
+  opts.headers=Object.assign({'Content-Type':'application/json'},opts.headers||{});
+  if(TOKEN)opts.headers['Authorization']='Bearer '+TOKEN;
+  const r=await fetch('/api/'+path,opts);
+  if(r.status===401){TOKEN='';localStorage.removeItem('poca_token');render();throw new Error('unauthorized')}
+  const txt=await r.text();const data=txt?JSON.parse(txt):{};
+  if(!r.ok)throw new Error(data.error||r.status);
+  return data;
+}
+function h(html){app.innerHTML=html}
+function esc(s){return String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
+function ts(t){if(!t)return '—';const d=new Date(t*1000);return d.toLocaleString('zh-CN',{hour12:false})}
+
+const routes={};
+
+routes.login=()=>{
+  h(`<div id="login"><div class="card">
+    <div style="font-weight:800;font-size:18px;margin-bottom:4px">PocaRemote 管理面板</div>
+    <div class="dim small" style="margin-bottom:16px">自部署串流服务端 · 默认能力全开</div>
+    <form onsubmit="doLogin(event)">
+      <div class="row" style="flex-direction:column;align-items:stretch">
+        <label>用户名</label><input id="l_user" autocomplete="username">
+        <label>密码</label><input id="l_pass" type="password" autocomplete="current-password">
+      </div>
+      <div class="row" style="margin-top:16px"><button class="pri" style="flex:1">登录</button></div>
+    </form></div></div>`);
+};
+async function doLogin(e){
+  e.preventDefault();
+  try{
+    const r=await api('auth/login',{method:'POST',body:JSON.stringify({
+      name:$('#l_user').value.trim(),password:$('#l_pass').value})});
+    TOKEN=r.token;localStorage.poca_token=TOKEN;
+    location.hash='#dash';render();
+  }catch(err){toast('登录失败：'+err.message,true)}
+}
+
+function header(){
+  return `<header><span class="logo">PocaRemote</span><span class="ver">pocad ${META?META.version:''}</span>
+    <span class="sp"></span><span class="dim small" id="clock"></span>
+    <button class="mini" onclick="logout()">退出</button></header>
+    <nav>
+    ${['dash:仪表盘','devices:设备','users:用户','groups:用户组','caps:能力矩阵','sessions:会话','audit:审计']
+      .map(s=>{const[k,v]=s.split(':');return `<a href="#${k}" class="${location.hash==='#'+k?'on':''}">${v}</a>`}).join('')}
+    </nav>`;
+}
+async function logout(){try{await api('auth/logout',{method:'POST'})}catch(e){}TOKEN='';localStorage.removeItem('poca_token');render()}
+
+routes.dash=async()=>{
+  const devs=await api('devices');const online=devs.filter(d=>d.online).length;
+  const caps=devs.filter(d=>d.online&&d.approved).length;
+  let sess=[];try{sess=await api('sessions/active')}catch(e){}
+  h(header()+`
+   <div class="cards">
+     <div class="stat"><b>${devs.length}</b><span>设备总数 / 在线 ${online}</span></div>
+     <div class="stat"><b>${sess.length}</b><span>活跃控制会话</span></div>
+     <div class="stat"><b>${META&&META.turn&&META.turn.enabled?'已启用':'关闭'}</b><span>TURN 中继</span></div>
+     <div class="stat"><b>全开</b><span>能力默认策略</span></div>
+   </div>
+   <div class="card"><h2>快速指引</h2>
+   <ol style="padding-left:20px">
+     <li>在「用户」创建成员并分配「用户组」；</li>
+     <li>在「设备」为每台被控主机登记设备，把一次性 <span class="mono">device_token</span> 配置到该机的 PocaHost agent（WS 注册）；</li>
+     <li>控制端 <span class="mono">POST /api/session/request</span> 换取会话票据（含能力 scope、候选地址、TURN 凭据），随后建立 GameStream 连接；</li>
+     <li>需要收敛某项能力时，在「能力矩阵」写入拒绝（默认全部允许）。</li>
+   </ol></div>`);
+};
+
+routes.devices=async()=>{
+  const devs=await api('devices');
+  h(header()+`<div class="card">
+   <div class="row"><h2 style="margin:0;flex:1">被控设备（Host）</h2>
+   <button class="pri" onclick="showAddDevice()">＋ 登记设备</button></div>
+   <table><tr><th>ID</th><th>名称</th><th>平台</th><th>所有者</th><th>在线</th><th>批准</th><th>最后心跳</th><th>agent</th><th></th></tr>
+   ${devs.map(d=>`<tr><td>${d.id}</td><td>${esc(d.name)}</td><td>${esc(d.platform)||'—'}</td>
+     <td>${esc(d.owner_name)}</td>
+     <td>${d.online?'<span class="badge ok">在线</span>':'<span class="badge dim">离线</span>'}</td>
+     <td>${d.approved?'<span class="badge ok">已批准</span>':'<span class="badge err">未批准</span>'}</td>
+     <td class="small">${ts(d.last_seen_at)}</td><td class="small">${esc(d.agent_version)||'—'}</td>
+     <td>${d.approved
+        ?`<button class="mini" onclick="devAction(${d.id},'revoke')">吊销</button>`
+        :`<button class="mini" onclick="devAction(${d.id},'approve')">批准</button>`}
+        <button class="mini" onclick="devAction(${d.id},'delete')">删除</button></td></tr>`).join('')}
+   </table></div><div id="modal"></div>`);
+};
+function showAddDevice(){
+  api('users').then(us=>{
+    $('#modal').innerHTML=`<div class="card"><h2>登记新设备</h2>
+    <form class="row" onsubmit="createDevice(event)">
+      <input id="d_name" placeholder="设备名称（如 卧室主机）" required>
+      <input id="d_plat" placeholder="平台 windows/linux" value="windows" style="width:140px">
+      <select id="d_owner">${us.map(u=>`<option value="${u.id}">${esc(u.name)}</option>`).join('')}</select>
+      <button class="pri">创建</button><button type="button" onclick="$('#modal').innerHTML=''">取消</button>
+    </form></div>`;
+  });
+}
+async function createDevice(e){
+  e.preventDefault();
+  try{
+    const r=await api('devices',{method:'POST',body:JSON.stringify({
+      name:$('#d_name').value,platform:$('#d_plat').value,
+      owner_user_id:parseInt($('#d_owner').value)})});
+    $('#modal').innerHTML=`<div class="card"><h2>设备已登记 #${r.id}</h2>
+      <div class="warn small" style="margin-bottom:8px">⚠ 设备令牌仅显示一次，请立即复制到该机的 Host agent 配置：</div>
+      <div class="code" id="dtok">${esc(r.device_token)}</div>
+      <div class="code">ws://&lt;本服务器&gt;/api/ws?token=${esc(r.device_token)}</div>
+      <div class="row"><button onclick="navigator.clipboard.writeText('${esc(r.device_token)}');toast('已复制')">复制令牌</button>
+      <button onclick="$('#modal').innerHTML=''">关闭</button></div></div>`;
+    toast('设备创建成功');
+  }catch(err){toast(err.message,true)}
+}
+async function devAction(id,act){
+  try{
+    if(act==='delete'){if(!confirm('删除该设备？'))return;await api('devices/'+id,{method:'DELETE'})}
+    else await api('devices/'+id+'/'+act,{method:'POST'});
+    routes.devices();
+  }catch(err){toast(err.message,true)}
+}
+
+routes.users=async()=>{
+  const us=await api('users');const gs=await api('groups');
+  h(header()+`<div class="card">
+   <div class="row"><h2 style="margin:0;flex:1">用户</h2></div>
+   <table><tr><th>ID</th><th>用户名</th><th>角色</th><th>用户组</th><th>状态</th><th>操作</th></tr>
+   ${us.map(u=>`<tr><td>${u.id}</td><td>${esc(u.name)}</td>
+     <td>${u.role==='admin'?'<span class="badge warn">admin</span>':'<span class="badge dim">member</span>'}</td>
+     <td>${esc(u.group_name)||'—'}</td>
+     <td>${u.disabled?'<span class="badge err">已禁用</span>':'<span class="badge ok">正常</span>'}</td>
+     <td>
+       <button class="mini" onclick="patchUser(${u.id},{disabled:${u.disabled?'false':'true'}})">${u.disabled?'启用':'禁用'}</button>
+       <select class="mini" onchange="patchUser(${u.id},{group_id:parseInt(this.value)||0})">
+         <option value="0">— 分配组 —</option>
+         ${gs.map(g=>`<option value="${g.id}" ${u.group_id===g.id?'selected':''}>${esc(g.name)}</option>`).join('')}
+       </select>
+       <button class="mini" onclick="resetPass(${u.id})">重置密码</button>
+     </td></tr>`).join('')}</table>
+   <div class="card" style="margin-top:14px"><h2>创建用户</h2>
+   <form class="row" onsubmit="createUser(event)">
+     <input id="u_name" placeholder="用户名" required>
+     <input id="u_pass" placeholder="密码" required>
+     <select id="u_role"><option value="member">member</option><option value="admin">admin</option></select>
+     <select id="u_group"><option value="0">（无组）</option>${gs.map(g=>`<option value="${g.id}">${esc(g.name)}</option>`).join('')}</select>
+     <button class="pri">创建</button></form></div></div>`);
+};
+async function createUser(e){e.preventDefault();try{
+  await api('users',{method:'POST',body:JSON.stringify({name:$('#u_name').value,password:$('#u_pass').value,
+    role:$('#u_role').value,group_id:parseInt($('#u_group').value)||null})});
+  toast('用户已创建');routes.users();
+}catch(err){toast(err.message,true)}}
+async function patchUser(id,patch){try{
+  await api('users/'+id,{method:'PATCH',body:JSON.stringify(patch)});routes.users();
+}catch(err){toast(err.message,true)}}
+async function resetPass(id){const p=prompt('新密码：');if(!p)return;patchUser(id,{password:p})}
+
+routes.groups=async()=>{
+  const gs=await api('groups');
+  h(header()+`<div class="card"><h2>用户组</h2>
+   <table><tr><th>ID</th><th>名称</th><th>成员数</th><th>操作</th></tr>
+   ${gs.map(g=>`<tr><td>${g.id}</td><td>${esc(g.name)}</td><td>${g.user_count}</td>
+     <td><button class="mini" onclick="delGroup(${g.id})">删除</button></td></tr>`).join('')}</table>
+   <form class="row" style="margin-top:12px" onsubmit="createGroup(event)">
+     <input id="g_name" placeholder="新用户组名称" required><button class="pri">创建</button></form></div>`);
+};
+async function createGroup(e){e.preventDefault();try{
+  await api('groups',{method:'POST',body:JSON.stringify({name:$('#g_name').value})});
+  routes.groups();}catch(err){toast(err.message,true)}}
+async function delGroup(id){if(!confirm('删除该组？'))return;try{
+  await api('groups/'+id,{method:'DELETE'});routes.groups();}catch(err){toast(err.message,true)}}
+
+routes.caps=async()=>{
+  const kind=new URLSearchParams(location.hash.split('?')[1]||'').get('kind')||'group';
+  const [gs,us]=await Promise.all([api('groups'),api('users')]);
+  const devList=(await api('devices'));
+  h(header()+`<div class="card"><h2>能力矩阵（默认全开）</h2>
+   <div class="dim small">优先级：设备覆盖 > 用户组覆盖 > 用户覆盖 > 默认允许。置为「继承」即清除覆盖回到默认。</div>
+   <div class="row">
+     <select id="c_kind" onchange="navCaps()">
+       <option value="user" ${kind==='user'?'selected':''}>用户</option>
+       <option value="group" ${kind==='group'?'selected':''}>用户组</option>
+       <option value="device" ${kind==='device'?'selected':''}>设备</option>
+     </select>
+     <select id="c_subj" onchange="loadCaps()"></select>
+   </div><div id="caps_tbl"><div class="dim" style="padding:20px">加载中…</div></div></div>`);
+  const sel=$('#c_subj');
+  const opts=kind==='group'?gs:kind==='user'?us:devList;
+  sel.innerHTML=opts.length?opts.map(o=>`<option value="${o.id}">${esc(o.name)}</option>`).join(''):'<option value="">（空）</option>';
+  loadCaps();
+};
+function navCaps(){location.hash='#caps?kind='+$('#c_kind').value}
+async function loadCaps(){
+  const kind=$('#c_kind').value,id=parseInt($('#c_subj').value);
+  if(!id){$('#caps_tbl').innerHTML='<div class="dim" style="padding:20px">先创建对象再配置能力。</div>';return}
+  try{
+    const r=await api(`capabilities?kind=${kind}&id=${id}`);
+    $('#caps_tbl').innerHTML=`<table><tr><th>类别</th><th>能力</th><th>说明</th><th>状态</th><th style="width:230px">设置</th></tr>
+     ${r.entries.map(e=>`<tr><td class="dim">${esc(e.category)}</td><td class="mono">${esc(e.key)}</td>
+       <td>${esc(e.desc)}</td>
+       <td>${e.state==='deny'?'<span class="badge err">拒绝</span>':e.state==='allow'?'<span class="badge ok">显式允许</span>':'<span class="badge dim">继承·允许</span>'}
+           ${e.source?`<span class="dim small">（由 ${e.source} 层覆盖）</span>`:''}</td>
+       <td><button class="mini state-btn ${e.state==='allow'?'allow on':''}" onclick="setCap('${kind}',${id},'${e.key}',null)">继承</button>
+           <button class="mini state-btn allow ${e.state==='allow'?'on':''}" onclick="setCap('${kind}',${id},'${e.key}',true)">允许</button>
+           <button class="mini state-btn deny ${e.state==='deny'?'on':''}" onclick="setCap('${kind}',${id},'${e.key}',false)">拒绝</button></td></tr>`).join('')}
+    </table>`;
+  }catch(err){$('#caps_tbl').innerHTML='<div class="dim">'+esc(err.message)+'</div>'}
+}
+async function setCap(kind,id,key,allow){
+  try{await api(`capabilities/${kind}/${id}/${key}`,{method:'PUT',body:JSON.stringify({allow})});loadCaps()}
+  catch(err){toast(err.message,true)}
+}
+
+routes.sessions=async()=>{
+  const ss=await api('sessions/active');
+  h(header()+`<div class="card"><h2>活跃控制会话</h2>
+   ${ss.length?`<table><tr><th>ID</th><th>用户</th><th>Host 设备</th><th>开始</th><th>过期</th><th>scope 摘要</th></tr>
+   ${ss.map(s=>{let sc={};try{sc=JSON.parse(s.scope)}catch(e){}
+     return `<tr><td>${s.id}</td><td>${esc(s.user_name)}</td><td>#${s.host_device_id}</td>
+     <td class="small">${ts(s.created_at)}</td><td class="small">${ts(s.expires_at)}</td>
+     <td class="small">${Object.keys(sc).filter(k=>!sc[k]).map(k=>`<span class="badge err">${esc(k)}</span>`).join(' ')||'<span class="dim">全部允许</span>'}</td></tr>`}).join('')}
+   </table>`:'<div class="dim" style="padding:14px">当前无活跃会话。</div>'}</div>`);
+};
+
+routes.audit=async()=>{
+  const rows=await api('audit?limit=150');
+  h(header()+`<div class="card"><h2>审计日志（最近 150 条）</h2>
+   <table><tr><th>时间</th><th>操作者</th><th>动作</th><th>目标</th><th>详情</th></tr>
+   ${rows.map(a=>`<tr><td class="small">${ts(a.ts)}</td><td>${esc(a.actor_name)||'<span class=dim>system</span>'}</td>
+     <td class="mono">${esc(a.action)}</td><td>${esc(a.target)}</td>
+     <td class="small dim mono" style="max-width:260px;overflow:hidden;text-overflow:ellipsis">${esc(JSON.stringify(a.detail))}</td></tr>`).join('')}
+   </table></div>`);
+};
+
+async function render(){
+  if(!TOKEN){routes.login();return}
+  const hash=location.hash.slice(1)||'dash';
+  const [name,qs]=hash.split('?');
+  try{
+    if(!META){META=await api('meta')}
+    if(routes[name])await routes[name]();
+    else await routes.dash();
+  }catch(e){
+    if(e.message!=='unauthorized'){h(header()+'<div class="card">加载失败：'+esc(e.message)+'</div>')}
+  }
+}
+window.addEventListener('hashchange',render);
+render();
+setInterval(()=>{const c=$('#clock');if(c)c.textContent=new Date().toLocaleTimeString('zh-CN',{hour12:false})},1000);
+</script>
+</body>
+</html>

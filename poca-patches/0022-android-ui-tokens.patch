@@ -1,0 +1,578 @@
+From: PocaRemote 330 work tree
+Subject: [PATCH 0022] android: pool-palette tokens + Poca light theme (UI-M1)
+
+Android 330（UI-M1）：把 Poca 账号/设备/管理/过渡四页从暗色 Material 换成
+「泳池水青」浅色主题，工具面板与会话键盘换成令牌色与轻度圆角。
+
+- 新增 PocaTokens（Android 侧令牌镜像，色值/半径/间距/字号与
+  host/poca-console/design/tokens.json 一一对应）与 res/values/colors.xml。
+- 新增 PocaTheme / PocaTheme.Base / PocaDialogTheme；API 23 起状态栏浅底深图标，
+  API 29 关闭强制深色；三个 Poca Activity 挂上 PocaTheme，串流页保持 StreamTheme。
+- API 35 强制 edge-to-edge：PocaTokens.applySystemBarInsets 把系统栏与刘海高度
+  补成内容根视图内边距（低版本不改变系统默认行为）。
+- 工具面板/会话键盘：surface.card 底、10dp 圆角、text.primary/body/secondary；
+  handle 由胶囊 22dp 改 6dp，背景用 water.4 @90%。
+- 版本 12.2-poca.p2p.4 / 330。不改文案、不改控件结构，既有单测断言无需改动。
+
+diff --git a/app/build.gradle b/app/build.gradle
+index 58794db..190f387 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -11,8 +11,8 @@ android {
+         minSdk 21
+         targetSdk 36
+ 
+-        versionName "12.2-poca.p2p.3"
+-        versionCode = 329
++        versionName "12.2-poca.p2p.4"
++        versionCode = 330
+ 
+         // Generate native debug symbols to allow Google Play to symbolicate our native crashes
+         ndk.debugSymbolLevel = 'FULL'
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index 1732afc..4b98d5b 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -90,6 +90,7 @@
+         <activity
+             android:name=".poca.AccountActivity"
+             android:label="PocaRemote"
++            android:theme="@style/PocaTheme"
+             android:exported="true"
+             android:resizeableActivity="true"
+             android:enableOnBackInvokedCallback="true"
+@@ -107,7 +108,7 @@
+                 <category android:name="tv.ouya.intent.category.APP" />
+             </intent-filter>
+         </activity>
+-        <activity android:name=".poca.AdminPanelActivity" android:label="服务管理" android:exported="false" />
++        <activity android:name=".poca.AdminPanelActivity" android:label="服务管理" android:theme="@style/PocaTheme" android:exported="false" />
+         <activity android:name=".PcView" android:exported="false" />
+         <!-- Small hack to support launcher shortcuts without relaunching over and over again when the back button is pressed -->
+         <activity
+@@ -171,7 +172,7 @@
+                 android:name="com.nvidia.rawCursorInput"
+                 android:value="true" />
+         </activity>
+-        <activity android:name=".poca.AccountStreamActivity" android:exported="false"
++        <activity android:name=".poca.AccountStreamActivity" android:theme="@style/PocaTheme" android:exported="false"
+             android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|fontScale|uiMode|orientation|screenSize|smallestScreenSize|layoutDirection" />
+         <activity
+             android:name=".poca.AccountGame"
+diff --git a/app/src/main/java/com/limelight/poca/AccountActivity.java b/app/src/main/java/com/limelight/poca/AccountActivity.java
+index cb195bd..c63fe88 100644
+--- a/app/src/main/java/com/limelight/poca/AccountActivity.java
++++ b/app/src/main/java/com/limelight/poca/AccountActivity.java
+@@ -43,6 +43,7 @@ public final class AccountActivity extends Activity {
+     @Override public void onCreate(Bundle state) {
+         super.onCreate(state);
+         account = getSharedPreferences("poca_account", MODE_PRIVATE);
++        PocaTokens.applyLightSystemBars(this);
+     }
+     @Override protected void onStart() {
+         super.onStart();
+@@ -57,8 +58,11 @@ public final class AccountActivity extends Activity {
+         box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL);
+         int pad = (int)(20 * getResources().getDisplayMetrics().density);
+         box.setPadding(pad, pad, pad, pad); scroll.addView(box); setContentView(scroll);
+-        TextView heading = new TextView(this); heading.setTextSize(24); heading.setText(title); box.addView(heading);
+-        status = new TextView(this); status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE); box.addView(status);
++        PocaTokens.applySystemBarInsets(scroll);
++        TextView heading = new TextView(this); heading.setTextSize(24); heading.setText(title);
++        heading.setTextColor(PocaTokens.TEXT_PRIMARY); box.addView(heading);
++        status = new TextView(this); status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
++        status.setTextColor(PocaTokens.TEXT_BODY); box.addView(status);
+     }
+     private EditText field(String hint, String value, int type) {
+         EditText view = new EditText(this); view.setSingleLine(); view.setInputType(type); view.setHint(hint); view.setText(value); box.addView(view); return view;
+diff --git a/app/src/main/java/com/limelight/poca/AccountStreamActivity.java b/app/src/main/java/com/limelight/poca/AccountStreamActivity.java
+index 5f8424d..1259208 100644
+--- a/app/src/main/java/com/limelight/poca/AccountStreamActivity.java
++++ b/app/src/main/java/com/limelight/poca/AccountStreamActivity.java
+@@ -47,12 +47,16 @@ public class AccountStreamActivity extends Activity {
+         service = getIntent().getStringExtra("origin"); user = getIntent().getStringExtra("principal");
+         device = getIntent().getLongExtra("device", 0); bearer = account.getString("bearer", "");
+         if (device <= 0 || !sameLogin()) { finish(); return; }
++        PocaTokens.applyLightSystemBars(this);
+         LinearLayout box = new LinearLayout(this);
+         box.setOrientation(LinearLayout.VERTICAL); box.setGravity(Gravity.CENTER);
+         int pad = (int)(24 * getResources().getDisplayMetrics().density);
+         box.setPadding(pad,pad,pad,pad); setContentView(box);
+-        TextView title = new TextView(this); title.setTextSize(21); title.setText(getIntent().getStringExtra("label")); box.addView(title);
++        PocaTokens.applySystemBarInsets(box);
++        TextView title = new TextView(this); title.setTextSize(21); title.setText(getIntent().getStringExtra("label"));
++        title.setTextColor(PocaTokens.TEXT_PRIMARY); box.addView(title);
+         status = new TextView(this); status.setGravity(Gravity.CENTER); status.setPadding(0,pad/2,0,pad/2);
++        status.setTextColor(PocaTokens.TEXT_BODY);
+         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE); box.addView(status);
+         retry = action(box, "重试连接", this::queue);
+         restore = action(box, "用上次设置重连", () -> { if (trial.restore()) queue(); });
+diff --git a/app/src/main/java/com/limelight/poca/AdminPanelActivity.java b/app/src/main/java/com/limelight/poca/AdminPanelActivity.java
+index 699c7a1..d997e7c 100644
+--- a/app/src/main/java/com/limelight/poca/AdminPanelActivity.java
++++ b/app/src/main/java/com/limelight/poca/AdminPanelActivity.java
+@@ -47,6 +47,7 @@ public final class AdminPanelActivity extends Activity {
+         super.onCreate(saved);
+         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+         account = getSharedPreferences("poca_account", MODE_PRIVATE);
++        PocaTokens.applyLightSystemBars(this);
+         service = account.getString("server", "");
+         bearer = account.getString("bearer", "");
+         try { api = new PocaClient(service); }
+@@ -71,10 +72,13 @@ public final class AdminPanelActivity extends Activity {
+         generation++; busy = false; back = parent;
+         body = new LinearLayout(this); body.setOrientation(LinearLayout.VERTICAL);
+         body.setPadding(dp(16),dp(12),dp(16),dp(8)); setContentView(body);
+-        TextView heading = new TextView(this); heading.setText(title); heading.setTextSize(24); body.addView(heading);
++        PocaTokens.applySystemBarInsets(body);
++        TextView heading = new TextView(this); heading.setText(title); heading.setTextSize(24);
++        heading.setTextColor(PocaTokens.TEXT_PRIMARY); body.addView(heading);
+         LinearLayout nav = new LinearLayout(this); body.addView(nav);
+         button(nav,"返回",parent); button(nav,"刷新",refresh);
+-        status = new TextView(this); status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE); body.addView(status);
++        status = new TextView(this); status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
++        status.setTextColor(PocaTokens.TEXT_BODY); body.addView(status);
+         list = new ListView(this); body.addView(list,new LinearLayout.LayoutParams(-1,0,1));
+     }
+     private void extra(String title, Runnable action) {
+diff --git a/.work/android-pre022-shim/post/app/src/main/java/com/limelight/poca/PocaTokens.java b/app/src/main/java/com/limelight/poca/PocaTokens.java
+new file mode 100644
+index 0000000..143af39
+--- /dev/null
++++ b/app/src/main/java/com/limelight/poca/PocaTokens.java
+@@ -0,0 +1,149 @@
++package com.limelight.poca;
++
++import android.app.Activity;
++import android.content.Context;
++import android.graphics.Typeface;
++import android.graphics.drawable.GradientDrawable;
++import android.os.Build;
++import android.view.View;
++import android.view.Window;
++import android.widget.TextView;
++
++/**
++ * host/poca-console/design/tokens.json（PocaConsole v1.1.0「泳池水青」）的 Android 映射。
++ * 颜色 = ARGB int；半径/间距 = dp；字号 = sp。除本文件与 res/values/colors.xml 外禁止出现 Poca 色值。
++ * 新增令牌需先改 tokens.json 并同步 Web 的 index.css；此处只做镜像。
++ */
++public final class PocaTokens {
++    private PocaTokens() {}
++
++    // color.water
++    public static final int WATER_0 = 0xFFF0FAFC;
++    public static final int WATER_1 = 0xFFB9E4EC;
++    public static final int WATER_2 = 0xFF6FC0D1;
++    public static final int WATER_3 = 0xFF357F91;
++    public static final int WATER_4 = 0xFF144D5C;
++    /** color.water.4 的 90% 变体，仅用于视频上的浮动手柄（tokens.json 待增补）。 */
++    public static final int WATER_4_90 = 0xE6144D5C;
++
++    // color.surface
++    public static final int SURFACE_CANVAS = 0xFFF0FAFC;
++    public static final int SURFACE_CARD = 0xFFFFFFFF;
++    public static final int SURFACE_SUBTLE = 0xFFF7FBFD;
++    public static final int SURFACE_SUNKEN = 0xFFE8F3F7;
++    public static final int SURFACE_INVERSE = 0xFF144D5C;
++    /** surface.scrim 候选：water.4 @ 88%，用于串流内浮层底（tokens.json 待增补）。 */
++    public static final int SURFACE_SCRIM = 0xE0144D5C;
++
++    // color.line
++    public static final int LINE_HAIRLINE = 0xFFDEEBF1;
++    public static final int LINE_STRONG = 0xFFC4DEE7;
++    public static final int LINE_FOCUS = 0xFF6FC0D1;
++
++    // color.text
++    public static final int TEXT_PRIMARY = 0xFF0F3743;
++    public static final int TEXT_BODY = 0xFF3D6471;
++    public static final int TEXT_SECONDARY = 0xFF557684;
++    public static final int TEXT_MUTED = 0xFF6F8893;
++    public static final int TEXT_INVERSE = 0xFFF0FAFC;
++
++    // color.signal
++    public static final int SIGNAL_OK = 0xFF237A67;
++    public static final int SIGNAL_OK_BG = 0xFFE3F4F0;
++    public static final int SIGNAL_WARN = 0xFF9A6418;
++    public static final int SIGNAL_WARN_BG = 0xFFFBF0DC;
++    public static final int SIGNAL_DANGER = 0xFFB2433B;
++    public static final int SIGNAL_DANGER_BG = 0xFFFAE9E7;
++    public static final int SIGNAL_INFO = 0xFF357F91;
++    public static final int SIGNAL_INFO_BG = 0xFFE8F4F7;
++    public static final int SIGNAL_IDLE = 0xFF93A9B3;
++    public static final int SIGNAL_IDLE_BG = 0xFFEEF4F6;
++
++    // radius（dp）
++    public static final int RADIUS_CHIP = 3, RADIUS_CONTROL = 6, RADIUS_CARD = 8, RADIUS_PANEL = 10;
++
++    // space（dp）
++    public static final int SPACE_1 = 4, SPACE_2 = 8, SPACE_3 = 12, SPACE_4 = 16,
++            SPACE_5 = 20, SPACE_6 = 24, SPACE_8 = 32, SPACE_10 = 40;
++
++    // type.scale（sp）
++    public static final float TYPE_DISPLAY = 26f, TYPE_TITLE = 20f, TYPE_HEADING = 16f,
++            TYPE_BODY = 14f, TYPE_SMALL = 13f, TYPE_CAPTION = 12f, TYPE_MONO_DATA = 13f;
++    public static final String FONT_SANS = "sans-serif";
++    public static final String FONT_SANS_MEDIUM = "sans-serif-medium"; // 600 的 Android 近似
++    public static final String FONT_MONO = "monospace";
++    public static final String FEATURE_TNUM = "tnum"; // tabular-nums
++
++    // Android 专属（tokens.json 暂无对应项）
++    public static final int TOUCH_MIN = 44; // dp
++    public static final int CONTROL_H = 48; // dp
++    public static final int ROW_H = 48;     // dp
++
++    public static int px(Context c, float dp) {
++        return Math.round(dp * c.getResources().getDisplayMetrics().density);
++    }
++
++    public static GradientDrawable fill(Context c, int color, int radiusDp) {
++        GradientDrawable d = new GradientDrawable();
++        d.setColor(color);
++        d.setCornerRadius(px(c, radiusDp));
++        return d;
++    }
++
++    public static GradientDrawable outlined(Context c, int fill, int stroke, int radiusDp, int strokeDp) {
++        GradientDrawable d = fill(c, fill, radiusDp);
++        d.setStroke(px(c, strokeDp), stroke);
++        return d;
++    }
++
++    public static void type(TextView v, float sp, String family) {
++        v.setTextSize(sp);
++        v.setTypeface(Typeface.create(family, Typeface.NORMAL));
++    }
++
++    public static void tabular(TextView v) {
++        if (Build.VERSION.SDK_INT >= 21) {
++            v.setFontFeatureSettings(FEATURE_TNUM);
++        }
++    }
++
++    /**
++     * API 35+ 起系统强制 edge-to-edge，Activity 内容会画到状态栏/导航栏下面。
++     * 这里把系统栏与刘海高度补成内容根视图的内边距，保留布局原有内边距。
++     * 低版本保持系统默认（decor 已让出系统栏），不做任何改动。
++     */
++    public static void applySystemBarInsets(View root) {
++        if (Build.VERSION.SDK_INT < 35) {
++            return;
++        }
++        final int baseLeft = root.getPaddingLeft();
++        final int baseTop = root.getPaddingTop();
++        final int baseRight = root.getPaddingRight();
++        final int baseBottom = root.getPaddingBottom();
++        root.setOnApplyWindowInsetsListener((view, insets) -> {
++            view.setPadding(
++                    baseLeft + insets.getSystemWindowInsetLeft(),
++                    baseTop + insets.getSystemWindowInsetTop(),
++                    baseRight + insets.getSystemWindowInsetRight(),
++                    baseBottom + insets.getSystemWindowInsetBottom());
++            return insets;
++        });
++        root.requestApplyInsets();
++    }
++
++    /** 浅色主题 Activity 的系统栏：状态栏/导航栏取画布色，API 23+ 用深色图标。 */
++    public static void applyLightSystemBars(Activity a) {
++        Window w = a.getWindow();
++        if (Build.VERSION.SDK_INT >= 21) {
++            w.setStatusBarColor(SURFACE_CANVAS);
++            w.setNavigationBarColor(SURFACE_CANVAS);
++        }
++        if (Build.VERSION.SDK_INT >= 23) {
++            int flags = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
++            if (Build.VERSION.SDK_INT >= 26) {
++                flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
++            }
++            w.getDecorView().setSystemUiVisibility(flags);
++        }
++    }
++}
+diff --git a/app/src/main/java/com/limelight/poca/SessionKeyboard.java b/app/src/main/java/com/limelight/poca/SessionKeyboard.java
+index 7640ae9..01966e9 100644
+--- a/app/src/main/java/com/limelight/poca/SessionKeyboard.java
++++ b/app/src/main/java/com/limelight/poca/SessionKeyboard.java
+@@ -1,8 +1,9 @@
+ package com.limelight.poca;
+ 
++import com.limelight.R;
++
+ import android.app.Dialog;
+ import android.content.Context;
+-import android.graphics.Color;
+ import android.graphics.drawable.ColorDrawable;
+ import android.os.Build;
+ import android.os.Bundle;
+@@ -39,7 +40,7 @@ final class SessionKeyboard extends Dialog {
+     private final Runnable showIme = this::showImeIfReady;
+ 
+     SessionKeyboard(Context context, Sink sink) {
+-        super(context, android.R.style.Theme_Material_Dialog_NoActionBar);
++        super(context, R.style.PocaDialogTheme);
+         this.sink = sink;
+     }
+ 
+@@ -47,7 +48,8 @@ final class SessionKeyboard extends Dialog {
+         super.onCreate(state);
+         Window window = getWindow();
+         window.setTitle("会话键盘");
+-        window.setBackgroundDrawable(new ColorDrawable(0xff1d2836));
++        window.setBackgroundDrawable(PocaTokens.fill(getContext(), PocaTokens.SURFACE_CARD,
++                PocaTokens.RADIUS_PANEL));
+         window.setDimAmount(.22f);
+         window.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+         window.clearFlags(LayoutParams.FLAG_NOT_FOCUSABLE | LayoutParams.FLAG_ALT_FOCUSABLE_IM);
+@@ -57,11 +59,11 @@ final class SessionKeyboard extends Dialog {
+         ScrollView scroll = new ScrollView(getContext());
+         LinearLayout panel = new LinearLayout(getContext());
+         panel.setOrientation(LinearLayout.VERTICAL);
+-        panel.setPadding(dp(8), 0, dp(8), dp(4));
++        panel.setPadding(dp(PocaTokens.SPACE_2), 0, dp(PocaTokens.SPACE_2), dp(PocaTokens.SPACE_1));
+         scroll.addView(panel);
+         LinearLayout header = row(panel);
+         TextView title = new TextView(getContext());
+-        title.setText("会话键盘"); title.setTextSize(17); title.setTextColor(Color.WHITE);
++        title.setText("会话键盘"); title.setTextSize(17); title.setTextColor(PocaTokens.TEXT_PRIMARY);
+         header.addView(title, weighted());
+         mode = button(header, "内置键盘", () -> setBuiltIn(!builtIn), false);
+         button(header, "关闭", this::dismiss, false);
+diff --git a/app/src/main/java/com/limelight/poca/SessionToolbar.java b/app/src/main/java/com/limelight/poca/SessionToolbar.java
+index ce7bfcf..11061d4 100644
+--- a/app/src/main/java/com/limelight/poca/SessionToolbar.java
++++ b/app/src/main/java/com/limelight/poca/SessionToolbar.java
+@@ -1,5 +1,7 @@
+ package com.limelight.poca;
+ 
++import com.limelight.R;
++
+ import android.app.Dialog;
+ import android.content.Context;
+ import android.graphics.Color;
+@@ -71,8 +73,9 @@ final class SessionToolbar {
+     SessionToolbar(FrameLayout frame, Actions actions) {
+         this.frame = frame; this.actions = actions;
+         handle = new Button(frame.getContext()); handle.setAllCaps(false); handle.setText("工具");
+-        handle.setTextColor(Color.WHITE); handle.setTextSize(14); handle.setPadding(0,0,0,0);
+-        handle.setBackground(shape(0xe1263547, 22));
++        handle.setTextColor(PocaTokens.TEXT_INVERSE); handle.setTextSize(PocaTokens.TYPE_BODY);
++        PocaTokens.type(handle, PocaTokens.TYPE_BODY, PocaTokens.FONT_SANS_MEDIUM); handle.setPadding(0,0,0,0);
++        handle.setBackground(PocaTokens.fill(handle.getContext(), PocaTokens.WATER_4_90, PocaTokens.RADIUS_CONTROL));
+         handle.setContentDescription("会话工具，点按展开，拖动移位");
+         handle.setOnClickListener(v -> open());
+         handle.setOnTouchListener(new View.OnTouchListener() {
+@@ -111,8 +114,8 @@ final class SessionToolbar {
+         }
+         return 0;
+     }
+-    private float left() { return dp(6)+inset(0); }
+-    private float top() { return dp(6)+inset(2); }
++    private float left() { return dp(PocaTokens.SPACE_2)+inset(0); }
++    private float top() { return dp(PocaTokens.SPACE_2)+inset(2); }
+     private float travelX() { return Math.max(0, frame.getWidth()-left()-dp(70)-inset(1)); }
+     private float travelY() { return Math.max(0, frame.getHeight()-top()-dp(54)-inset(3)); }
+     private static float unit(float value) { return Math.max(0,Math.min(1,value)); }
+@@ -155,7 +158,7 @@ final class SessionToolbar {
+     // A POST ack is not the state: read the observed topology again after the transition.
+     private void setPrivacy(Dialog dialog, LinearLayout section, boolean enable) {
+         cancelDisplays();final int serial=displayGeneration;section.removeAllViews();
+-        TextView status=label(section,"正在等待 Windows 确认…",14,0xffb8daed);
++        TextView status=label(section,"正在等待 Windows 确认…",14,PocaTokens.TEXT_BODY);
+         displayQuery=displayIO.submit(()->{
+             try { actions.setSessionPrivacy(enable);main.postDelayed(()->{if(viewing(dialog,serial)) showDisplays(dialog,section);},800); }
+             catch (IOException e) { main.post(()->{if(viewing(dialog,serial)){status.setText("未能确认更改，请刷新查看实际状态。");button(section,"刷新屏幕状态",()->showDisplays(dialog,section));}}); }
+@@ -166,7 +169,7 @@ final class SessionToolbar {
+         cancelDisplays();
+         final int request=displayGeneration;
+         section.removeAllViews();
+-        TextView message=label(section,"正在读取被控端的采集状态…",14,0xffb8daed);
++        TextView message=label(section,"正在读取被控端的采集状态…",14,PocaTokens.TEXT_BODY);
+         message.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+         displayQuery=displayIO.submit(() -> {
+             CaptureDisplays result=null; String error=null;
+@@ -191,12 +194,12 @@ final class SessionToolbar {
+                         else if(observed.privacyAllowed) button(section,"开启隐私屏",()->new android.app.AlertDialog.Builder(frame.getContext())
+                             .setMessage("确认手机上已看到虚拟桌面？开启后电脑的物理显示器将无画面。本机可按 Ctrl+Alt+Shift+F11 恢复。")
+                             .setNegativeButton("取消",null).setPositiveButton("确认开启",(d,w)->{if(viewing(dialog,request))setPrivacy(dialog,section,true);}).show());
+-                        else label(section,"本机未开放隐私屏，或紧急恢复快捷键不可用。",13,0xffb8daed);
++                        else label(section,"本机未开放隐私屏，或紧急恢复快捷键不可用。",13,PocaTokens.TEXT_SECONDARY);
+                         button(section,"退出虚拟屏 · 恢复原桌面",()->{close();actions.selectDisplay(0,0);});
+                     } else if ("ready".equals(observed.virtualState)) {
+                         button(section,"连接虚拟屏 · 短暂重连",()->{close();actions.selectDisplay(observed.current,StreamProfile.VIRTUAL);});
+-                    } else if ("unavailable".equals(observed.virtualState)) label(section,"虚拟屏不可用：请在 Windows 本机检查专用显示驱动和启动选项。",13,0xffb8daed);
+-                    else if("denied".equals(observed.virtualState)) label(section,"当前账号授权不允许虚拟屏或隐私屏。",13,0xffb8daed);
++                    } else if ("unavailable".equals(observed.virtualState)) label(section,"虚拟屏不可用：请在 Windows 本机检查专用显示驱动和启动选项。",13,PocaTokens.TEXT_SECONDARY);
++                    else if("denied".equals(observed.virtualState)) label(section,"当前账号授权不允许虚拟屏或隐私屏。",13,PocaTokens.TEXT_SECONDARY);
+                     for (int target : observed.outputs) if (!observed.managed() && target != observed.current) {
+                         button(section,"切到显示器 "+target+" · 短暂重连",() -> {
+                             if (!viewing(dialog,request)) return;
+@@ -211,7 +214,7 @@ final class SessionToolbar {
+     private interface Selection { void select(int index); }
+     private void picker(LinearLayout box, String title, String[] labels, int index, Selection listener) {
+         LinearLayout row = new LinearLayout(box.getContext()); row.setGravity(Gravity.CENTER_VERTICAL); box.addView(row);
+-        label(row,title,14,Color.WHITE);
++        label(row,title,14,PocaTokens.TEXT_BODY);
+         Spinner spinner = new Spinner(box.getContext(),Spinner.MODE_DROPDOWN); spinner.setContentDescription(title);
+         ArrayAdapter<String> options = new ArrayAdapter<>(box.getContext(),android.R.layout.simple_spinner_item,labels);
+         options.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item); spinner.setAdapter(options);
+@@ -231,11 +234,16 @@ final class SessionToolbar {
+     }
+     private void open() {
+         if (panel != null || !handle.isShown()) return;
+-        final Dialog dialog = new Dialog(frame.getContext(),android.R.style.Theme_Material_Dialog_NoActionBar);
++        final Dialog dialog = new Dialog(frame.getContext(),R.style.PocaDialogTheme);
+         final Context themed = dialog.getContext(); panel=dialog;
+-        ScrollView scroll = new ScrollView(themed); scroll.setBackground(shape(0xff1d2836,16));
+-        LinearLayout box=new LinearLayout(themed); box.setPadding(dp(16),dp(12),dp(16),dp(12)); box.setOrientation(LinearLayout.VERTICAL); scroll.addView(box);
+-        label(box,"会话工具",20,Color.WHITE); stats=label(box,"",14,0xffb8daed); stats.setPadding(0,dp(4),0,dp(8));
++        ScrollView scroll = new ScrollView(themed);
++        scroll.setBackground(PocaTokens.outlined(themed, PocaTokens.SURFACE_CARD, PocaTokens.LINE_HAIRLINE,
++                PocaTokens.RADIUS_PANEL, 1));
++        LinearLayout box=new LinearLayout(themed);
++        box.setPadding(dp(PocaTokens.SPACE_4),dp(PocaTokens.SPACE_3),dp(PocaTokens.SPACE_4),dp(PocaTokens.SPACE_3)); box.setOrientation(LinearLayout.VERTICAL); scroll.addView(box);
++        label(box,"会话工具",20,PocaTokens.TEXT_PRIMARY);
++        stats=label(box,"",(int)PocaTokens.TYPE_MONO_DATA,PocaTokens.TEXT_BODY);
++        stats.setPadding(0,dp(PocaTokens.SPACE_1),0,dp(PocaTokens.SPACE_2)); PocaTokens.tabular(stats);
+         LinearLayout row=new LinearLayout(themed); box.addView(row);
+         Button mute=button(row,"",actions::toggleMute); mute.setText(actions.muted()?"恢复声音":"串流静音");
+         mute.setOnClickListener(v -> { actions.toggleMute(); mute.setText(actions.muted()?"恢复声音":"串流静音"); });
+@@ -252,7 +260,7 @@ final class SessionToolbar {
+         Runnable changed=() -> apply.setEnabled(size != actions.profile().size || rate != actions.profile().rate);
+         picker(box,"分辨率",sizes,size,i->{size=i;changed.run();}); picker(box,"目标码率",rates,rate,i->{rate=i;changed.run();});
+         box.addView(apply); apply.setOnClickListener(v -> { StreamProfile next=actions.profile().withQuality(size,rate); close(); actions.apply(next); });
+-        label(box,"画质设置仅用于本次会话；应用后短暂重连。虚拟屏和隐私屏在「切换屏幕」中。",13,0xffb9c7d5);
++        label(box,"画质设置仅用于本次会话；应用后短暂重连。虚拟屏和隐私屏在「切换屏幕」中。",13,PocaTokens.TEXT_SECONDARY);
+         button(box,"收起工具栏",this::close);
+         dialog.setContentView(scroll); dialog.setCanceledOnTouchOutside(true);
+         Window w=dialog.getWindow(); w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT)); w.setDimAmount(.20f);
+diff --git a/.work/android-pre022-shim/post/app/src/main/res/values/colors.xml b/app/src/main/res/values/colors.xml
+new file mode 100644
+index 0000000..63b1374
+--- /dev/null
++++ b/app/src/main/res/values/colors.xml
+@@ -0,0 +1,45 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++    Poca「泳池水青」令牌的资源镜像（供主题属性引用）。
++    唯一来源：host/poca-console/design/tokens.json；Java 常量镜像见 PocaTokens.java。
++    命名规则：poca_<组>_<令牌>，与 tokens.json 的 color.* 一一对应。
++-->
++<resources>
++    <!-- color.water -->
++    <color name="poca_water_0">#F0FAFC</color>
++    <color name="poca_water_1">#B9E4EC</color>
++    <color name="poca_water_2">#6FC0D1</color>
++    <color name="poca_water_3">#357F91</color>
++    <color name="poca_water_4">#144D5C</color>
++
++    <!-- color.surface -->
++    <color name="poca_surface_canvas">#F0FAFC</color>
++    <color name="poca_surface_card">#FFFFFF</color>
++    <color name="poca_surface_subtle">#F7FBFD</color>
++    <color name="poca_surface_sunken">#E8F3F7</color>
++    <color name="poca_surface_inverse">#144D5C</color>
++
++    <!-- color.line -->
++    <color name="poca_line_hairline">#DEEBF1</color>
++    <color name="poca_line_strong">#C4DEE7</color>
++    <color name="poca_line_focus">#6FC0D1</color>
++
++    <!-- color.text -->
++    <color name="poca_text_primary">#0F3743</color>
++    <color name="poca_text_body">#3D6471</color>
++    <color name="poca_text_secondary">#557684</color>
++    <color name="poca_text_muted">#6F8893</color>
++    <color name="poca_text_inverse">#F0FAFC</color>
++
++    <!-- color.signal -->
++    <color name="poca_signal_ok">#237A67</color>
++    <color name="poca_signal_ok_bg">#E3F4F0</color>
++    <color name="poca_signal_warn">#9A6418</color>
++    <color name="poca_signal_warn_bg">#FBF0DC</color>
++    <color name="poca_signal_danger">#B2433B</color>
++    <color name="poca_signal_danger_bg">#FAE9E7</color>
++    <color name="poca_signal_info">#357F91</color>
++    <color name="poca_signal_info_bg">#E8F4F7</color>
++    <color name="poca_signal_idle">#93A9B3</color>
++    <color name="poca_signal_idle_bg">#EEF4F6</color>
++</resources>
+diff --git a/app/src/main/res/values/styles.xml b/app/src/main/res/values/styles.xml
+index e1e70eb..bd18c6f 100644
+--- a/app/src/main/res/values/styles.xml
++++ b/app/src/main/res/values/styles.xml
+@@ -34,4 +34,33 @@
+         <item name="android:windowNoTitle">true</item>
+     </style>
+ 
++    <!--
++        Poca 账号/管理/过渡页的浅色主题：画布底、水青强调色、令牌文字色。
++        唯一来源 host/poca-console/design/tokens.json；值镜像在 res/values/colors.xml。
++        串流页（Game）继续用 StreamTheme，不套用本主题。
++    -->
++    <style name="PocaTheme.Base" parent="android:Theme.Material.Light.NoActionBar">
++        <item name="android:windowBackground">@color/poca_surface_canvas</item>
++        <item name="android:colorAccent">@color/poca_water_3</item>
++        <item name="android:colorControlNormal">@color/poca_text_secondary</item>
++        <item name="android:colorControlActivated">@color/poca_water_3</item>
++        <item name="android:colorControlHighlight">@color/poca_surface_sunken</item>
++        <item name="android:textColorPrimary">@color/poca_text_primary</item>
++        <item name="android:textColorSecondary">@color/poca_text_secondary</item>
++        <item name="android:textColorHint">@color/poca_text_muted</item>
++        <item name="android:statusBarColor">@color/poca_surface_canvas</item>
++        <item name="android:navigationBarColor">@color/poca_surface_canvas</item>
++    </style>
++
++    <style name="PocaTheme" parent="PocaTheme.Base" />
++
++    <!-- 工具面板/键盘/确认框：透明窗，内容自带 surface.card 与圆角。 -->
++    <style name="PocaDialogTheme" parent="android:Theme.Material.Light.Dialog.NoActionBar">
++        <item name="android:windowBackground">@android:color/transparent</item>
++        <item name="android:colorAccent">@color/poca_water_3</item>
++        <item name="android:textColorPrimary">@color/poca_text_primary</item>
++        <item name="android:textColorSecondary">@color/poca_text_secondary</item>
++        <item name="android:textColorHint">@color/poca_text_muted</item>
++    </style>
++
+ </resources>
+diff --git a/.work/android-pre022-shim/post/app/src/main/res/values-v23/styles.xml b/app/src/main/res/values-v23/styles.xml
+new file mode 100644
+index 0000000..411e56f
+--- /dev/null
++++ b/app/src/main/res/values-v23/styles.xml
+@@ -0,0 +1,19 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <!--
++        API 23+：Poca 浅色页面的状态栏改为浅底深图标。
++        只覆盖 PocaTheme / PocaDialogTheme；StreamTheme 与 AppTheme 保持原状。
++    -->
++    <style name="PocaTheme" parent="PocaTheme.Base">
++        <item name="android:windowLightStatusBar">true</item>
++    </style>
++
++    <style name="PocaDialogTheme" parent="android:Theme.Material.Light.Dialog.NoActionBar">
++        <item name="android:windowBackground">@android:color/transparent</item>
++        <item name="android:colorAccent">@color/poca_water_3</item>
++        <item name="android:textColorPrimary">@color/poca_text_primary</item>
++        <item name="android:textColorSecondary">@color/poca_text_secondary</item>
++        <item name="android:textColorHint">@color/poca_text_muted</item>
++        <item name="android:windowLightStatusBar">true</item>
++    </style>
++</resources>
+diff --git a/app/src/main/res/values-v29/styles.xml b/app/src/main/res/values-v29/styles.xml
+index ec435e5..c158f76 100644
+--- a/app/src/main/res/values-v29/styles.xml
++++ b/app/src/main/res/values-v29/styles.xml
+@@ -5,4 +5,10 @@
+         <!-- Avoid some systems like MIUI which break the visibility of games title -->
+         <item name="android:forceDarkAllowed">false</item>
+     </style>
++
++    <!-- Poca 浅色页面：API 29 强制深色会反转令牌色，必须显式关闭。 -->
++    <style name="PocaTheme" parent="PocaTheme.Base">
++        <item name="android:windowLightStatusBar">true</item>
++        <item name="android:forceDarkAllowed">false</item>
++    </style>
+ </resources>
+\ No newline at end of file

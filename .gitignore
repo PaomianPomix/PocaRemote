@@ -1,0 +1,102 @@
+# internal: 逆向/决策/证据文档，不发布
+# （逆向分析、技术选型与决策记录、进度/验收日志、实测证据等只留在开发机，从不进入公开树）
+# 锚定仓库根目录的 /internal/，避免误伤 server/internal、host/**/internal 等同名源码目录
+/internal/
+
+# 含真实服务器 IP/账号/口令，绝不入库
+linux_server.txt
+
+# build / binaries
+server/pocad
+server/pocad.exe
+server/pocad-linux*
+*.test
+*.out
+bin/
+dist/
+
+# local test state (SQLite db / encryption key — never commit)
+server/data-test/
+
+# Go
+server/vendor/
+
+# analysis artifacts (research workspace, not product)
+analysis/
+tools/*.zip
+tools/go/
+tools/venv/
+
+# fork checkouts are kept shallow; ignore their build output
+host/build/
+common/build/
+client-android/.gradle/
+client-android/app/build/
+client-android/*/build/
+client-android/.idea/
+client-qt/build/
+
+# OS
+Thumbs.db
+.DS_Store
+*.log
+*.pid
+
+# upstream fork clones (shallow, kept out of this repo; see README)
+host/Sunshine/
+common/moonlight-common-c/
+client-android/moonlight-android/
+client-qt/
+
+# binaries and local test state
+host/pocahost-agent/*.exe
+host/pocahost-agent/pocahost-agent-linux*
+host/pocahost-agent/test-state/
+
+# cli binaries
+cli/pocactl/*.exe
+cli/pocactl/pocactl-linux*
+cli/pocatun/*.exe
+cli/pocatun/pocatun-linux*
+
+tools/login_tmp.json
+
+# build logs
+dist/*.log
+
+# local runtime state (live tokens — never commit)
+test-gate/
+
+# editor
+.vscode/
+
+# host console (web SPA build + dev deps + local QA artifacts)
+host/poca-console/web/node_modules/
+host/poca-console/web/dist/
+host/poca-console/web/scripts/shots/
+host/poca-console/daemon/node_modules/
+.work/
+
+# heavyweight downloaded toolchains/artifacts (regenerable via scripts)
+tools/android-sdk/
+tools/dotnet-sdk/
+tools/__pycache__/
+tools/msys2_logs/
+tools/*_report.json
+tools/*.tar.gz
+tools/*.exe
+tools/*.keystore
+
+# vendored third-party binaries and downloaded archives (never publish)
+tools/**/*.7z
+tools/**/*.zip
+tools/**/*.tar.gz
+tools/**/*.exe
+tools/**/*.jar
+tools/jadx/
+tools/full7z/
+tools/extra/
+
+# python caches
+__pycache__/
+*.pyc

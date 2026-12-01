@@ -1,0 +1,232 @@
+From: PocaRemote 333 work tree
+Subject: [PATCH 0025] android: unified session overlays (UI-M3)
+
+Android 333（UI-M3）：会话内浮层（工具面板、切屏状态、键盘、性能/通知遮罩）统一
+到同一套令牌与状态表达，交互行为不变。
+
+- 工具面板分节：状态 / 操作 / 屏幕 / 画质；状态行前加 info 点，操作改为同级 chip，
+  切屏结果里的长句改成「6dp 语义点 + 状态词」行（旧版被控端 warn、隐私屏未开放
+  与虚拟屏未授权 idle、不可用 warn）。
+- 键盘：内置/系统输入法切换按钮变成可选中 chip（选中即 CHIP_ON），字号保持 15sp。
+- 性能与通知遮罩：背景改用 tokens 的 surface.scrim（water.4 @ 88%），文字取
+  text.inverse，性能块用等宽字体与 8dp 内边距，去掉写死的 #80000000。
+- keyboardSmoke 夹具修复：把 PocaTokens 纳入复制范围，补测试专用 R.style 垫片与
+  同名 dialog 主题，`-PkeyboardSmoke :keyboardSmoke:assembleDebug` 可重新构建。
+- 验证：47 项单测全绿；夹具 instrumentation 在 API 35 AVD 全流程 PASS（系统输入法、
+  实体键点击、单次发送、Back/重开、无 IME 时内置键盘、远端按键、草稿丢弃），
+  并截得工具面板与键盘两帧。
+- 版本 12.2-poca.p2p.7 / 333。
+
+diff --git a/app/build.gradle b/app/build.gradle
+index 9b2e8e8..9c15e10 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -11,8 +11,8 @@ android {
+         minSdk 21
+         targetSdk 36
+ 
+-        versionName "12.2-poca.p2p.6"
+-        versionCode = 332
++        versionName "12.2-poca.p2p.7"
++        versionCode = 333
+ 
+         // Generate native debug symbols to allow Google Play to symbolicate our native crashes
+         ndk.debugSymbolLevel = 'FULL'
+diff --git a/app/src/main/java/com/limelight/poca/SessionKeyboard.java b/app/src/main/java/com/limelight/poca/SessionKeyboard.java
+index d5e5029..03c6253 100644
+--- a/app/src/main/java/com/limelight/poca/SessionKeyboard.java
++++ b/app/src/main/java/com/limelight/poca/SessionKeyboard.java
+@@ -137,6 +137,8 @@ final class SessionKeyboard extends Dialog {
+         getWindow().setSoftInputMode(LayoutParams.SOFT_INPUT_ADJUST_RESIZE | (enabled ?
+                 LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN : LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE));
+         mode.setText(enabled ? "手机输入法" : "内置键盘");
++        PocaTokens.button(mode, enabled ? PocaTokens.CHIP_ON : PocaTokens.CHIP_OFF);
++        mode.setTextSize(15);
+         keypad.setVisibility(enabled ? View.VISIBLE : View.GONE);
+         if (enabled) {
+             pendingIme = false; editor.removeCallbacks(showIme);
+diff --git a/app/src/main/java/com/limelight/poca/SessionToolbar.java b/app/src/main/java/com/limelight/poca/SessionToolbar.java
+index e4bf532..ab5ab7f 100644
+--- a/app/src/main/java/com/limelight/poca/SessionToolbar.java
++++ b/app/src/main/java/com/limelight/poca/SessionToolbar.java
+@@ -139,6 +139,36 @@ final class SessionToolbar {
+     void close() { cancelDisplays(); closeKeyboard(); if (panel!=null) panel.dismiss(); }
+     void detach() { close(); displayIO.shutdownNow(); frame.removeOnLayoutChangeListener(relayout); frame.removeView(handle); }
+ 
++    /** 面板分节标题：12sp 中等字重、muted、轻微字距。 */
++    private TextView section(LinearLayout box, String title) {
++        TextView v = new TextView(box.getContext()); v.setText(title);
++        PocaTokens.type(v, PocaTokens.TYPE_CAPTION, PocaTokens.FONT_SANS_MEDIUM);
++        v.setTextColor(PocaTokens.TEXT_MUTED);
++        if (Build.VERSION.SDK_INT >= 21) v.setLetterSpacing(0.06f);
++        v.setPadding(0, dp(PocaTokens.SPACE_3), 0, dp(PocaTokens.SPACE_1));
++        box.addView(v); return v;
++    }
++    /** 状态行：6dp 语义色点 + 13sp 同色文字，替代整句说明。 */
++    private TextView statusRow(LinearLayout box, String text, int tone) {
++        LinearLayout row = new LinearLayout(box.getContext());
++        row.setGravity(Gravity.CENTER_VERTICAL);
++        View dot = new View(box.getContext());
++        GradientDrawable shape = new GradientDrawable();
++        shape.setShape(GradientDrawable.OVAL);
++        shape.setColor(PocaTokens.toneColor(tone));
++        dot.setBackground(shape);
++        row.addView(dot, new LinearLayout.LayoutParams(dp(6), dp(6)));
++        TextView v = new TextView(box.getContext()); v.setText(text);
++        PocaTokens.type(v, PocaTokens.TYPE_SMALL, PocaTokens.FONT_SANS);
++        v.setTextColor(PocaTokens.toneColor(tone));
++        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++        lp.setMargins(dp(PocaTokens.SPACE_2), 0, 0, 0);
++        row.addView(v, lp);
++        row.setPadding(0, dp(PocaTokens.SPACE_1), 0, dp(PocaTokens.SPACE_1));
++        box.addView(row);
++        return v;
++    }
+     private TextView label(LinearLayout box, String text, int sp, int color) {
+         TextView v=new TextView(box.getContext()); v.setText(text); v.setTextSize(sp); v.setTextColor(color); box.addView(v); return v;
+     }
+@@ -183,8 +213,9 @@ final class SessionToolbar {
+                 displayQuery=null;
+                 if (failure != null) message.setText(failure);
+                 else if (observed == null) {
+-                    message.setText("旧版被控端");
+-                    message.setTextColor(PocaTokens.SIGNAL_WARN);
++                    section.removeView(message);
++                    statusRow(section,"旧版被控端",PocaTokens.TONE_WARN);
++                    button(section,"刷新",() -> showDisplays(dialog,section));
+                     return;
+                 } else {
+                     String current="当前采集：显示器 "+observed.current+" · "+observed.width+" × "+observed.height;
+@@ -196,12 +227,12 @@ final class SessionToolbar {
+                         else if(observed.privacyAllowed) button(section,"开启隐私屏",()->new android.app.AlertDialog.Builder(frame.getContext())
+                             .setMessage("开启后电脑的物理显示器将无画面。本机可按 Ctrl+Alt+Shift+F11 恢复。")
+                             .setNegativeButton("取消",null).setPositiveButton("确认开启",(d,w)->{if(viewing(dialog,request))setPrivacy(dialog,section,true);}).show());
+-                        else label(section,"隐私屏 · 未开放",13,PocaTokens.TEXT_SECONDARY);
++                        else statusRow(section,"隐私屏 · 未开放",PocaTokens.TONE_IDLE);
+                         button(section,"退出虚拟屏",()->{close();actions.selectDisplay(0,0);});
+                     } else if ("ready".equals(observed.virtualState)) {
+                         button(section,"连接虚拟屏 · 短暂重连",()->{close();actions.selectDisplay(observed.current,StreamProfile.VIRTUAL);});
+-                    } else if ("unavailable".equals(observed.virtualState)) label(section,"虚拟屏 · 不可用",13,PocaTokens.SIGNAL_WARN);
+-                    else if("denied".equals(observed.virtualState)) label(section,"虚拟屏 · 未授权",13,PocaTokens.TEXT_SECONDARY);
++                    } else if ("unavailable".equals(observed.virtualState)) statusRow(section,"虚拟屏 · 不可用",PocaTokens.TONE_WARN);
++                    else if("denied".equals(observed.virtualState)) statusRow(section,"虚拟屏 · 未授权",PocaTokens.TONE_IDLE);
+                     for (int target : observed.outputs) if (!observed.managed() && target != observed.current) {
+                         button(section,"切到显示器 "+target+" · 短暂重连",() -> {
+                             if (!viewing(dialog,request)) return;
+@@ -244,16 +275,27 @@ final class SessionToolbar {
+         LinearLayout box=new LinearLayout(themed);
+         box.setPadding(dp(PocaTokens.SPACE_4),dp(PocaTokens.SPACE_3),dp(PocaTokens.SPACE_4),dp(PocaTokens.SPACE_3)); box.setOrientation(LinearLayout.VERTICAL); scroll.addView(box);
+         label(box,"会话工具",20,PocaTokens.TEXT_PRIMARY);
+-        stats=label(box,"",(int)PocaTokens.TYPE_MONO_DATA,PocaTokens.TEXT_BODY);
++        section(box,"状态");
++        LinearLayout stateRow = new LinearLayout(themed); stateRow.setGravity(Gravity.CENTER_VERTICAL); box.addView(stateRow);
++        View live = new View(themed);
++        GradientDrawable liveShape = new GradientDrawable(); liveShape.setShape(GradientDrawable.OVAL);
++        liveShape.setColor(PocaTokens.SIGNAL_INFO); live.setBackground(liveShape);
++        stateRow.addView(live, new LinearLayout.LayoutParams(dp(6), dp(6)));
++        stats=label(stateRow,"",(int)PocaTokens.TYPE_MONO_DATA,PocaTokens.TEXT_BODY);
++        LinearLayout.LayoutParams statsLp=new LinearLayout.LayoutParams(-2,-2); statsLp.setMargins(dp(PocaTokens.SPACE_2),0,0,0);
++        stateRow.removeView(stats); stateRow.addView(stats,statsLp);
+         stats.setPadding(0,dp(PocaTokens.SPACE_1),0,dp(PocaTokens.SPACE_2)); PocaTokens.tabular(stats);
++        section(box,"操作");
+         LinearLayout row=new LinearLayout(themed); box.addView(row);
+         Button mute=button(row,"",actions::toggleMute); mute.setText(actions.muted()?"恢复声音":"串流静音");
+         mute.setOnClickListener(v -> { actions.toggleMute(); mute.setText(actions.muted()?"恢复声音":"串流静音"); });
+         button(row,"键盘",this::openKeyboard);
+         Button perf=button(row,"",actions::togglePerf); perf.setText(actions.perf()?"隐藏性能":"显示性能");
+         perf.setOnClickListener(v -> { actions.togglePerf(); perf.setText(actions.perf()?"隐藏性能":"显示性能"); });
++        section(box,"屏幕");
+         LinearLayout screens=new LinearLayout(themed); screens.setOrientation(LinearLayout.VERTICAL);
+         button(box,"切换屏幕",() -> showDisplays(dialog,screens)); box.addView(screens);
++        section(box,"画质");
+         size=actions.profile().size; rate=actions.profile().rate;
+         String[] sizes=new String[StreamProfile.sizes()], rates=new String[StreamProfile.rates()];
+         for(int i=0;i<sizes.length;i++) sizes[i]=StreamProfile.sizeLabel(i);
+diff --git a/app/src/main/res/layout/activity_game.xml b/app/src/main/res/layout/activity_game.xml
+index 85a960d..7b519ad 100644
+--- a/app/src/main/res/layout/activity_game.xml
++++ b/app/src/main/res/layout/activity_game.xml
+@@ -32,7 +32,13 @@
+         android:layout_gravity="left"
+         android:textAppearance="?android:attr/textAppearanceSmall"
+         android:gravity="left"
+-        android:background="#80000000"
++        android:paddingLeft="8dp"
++        android:paddingTop="4dp"
++        android:paddingRight="8dp"
++        android:paddingBottom="4dp"
++        android:fontFamily="monospace"
++        android:textColor="@color/poca_text_inverse"
++        android:background="@color/poca_surface_scrim"
+         android:preferKeepClear="true"
+         android:visibility="gone" />
+ 
+@@ -46,7 +52,12 @@
+         android:layout_gravity="right"
+         android:textAppearance="?android:attr/textAppearanceLarge"
+         android:gravity="right"
+-        android:background="#80000000"
++        android:paddingLeft="10dp"
++        android:paddingTop="6dp"
++        android:paddingRight="10dp"
++        android:paddingBottom="6dp"
++        android:textColor="@color/poca_text_inverse"
++        android:background="@color/poca_surface_scrim"
+         android:preferKeepClear="true"
+         android:visibility="gone" />
+ 
+diff --git a/app/src/main/res/values/colors.xml b/app/src/main/res/values/colors.xml
+index 63b1374..0d4bc01 100644
+--- a/app/src/main/res/values/colors.xml
++++ b/app/src/main/res/values/colors.xml
+@@ -18,6 +18,8 @@
+     <color name="poca_surface_subtle">#F7FBFD</color>
+     <color name="poca_surface_sunken">#E8F3F7</color>
+     <color name="poca_surface_inverse">#144D5C</color>
++    <!-- surface.scrim：water.4 @ 88%，串流内浮层底 -->
++    <color name="poca_surface_scrim">#E0144D5C</color>
+ 
+     <!-- color.line -->
+     <color name="poca_line_hairline">#DEEBF1</color>
+diff --git a/keyboardSmoke/build.gradle b/keyboardSmoke/build.gradle
+index fac8abe..0ad9df6 100644
+--- a/keyboardSmoke/build.gradle
++++ b/keyboardSmoke/build.gradle
+@@ -5,6 +5,7 @@ def fixtureViews = layout.buildDirectory.dir('generated/fixtureViews')
+ def copyViews = tasks.register('copyFixtureViews', Sync) {
+     from('../app/src/main/java') {
+         include 'com/limelight/poca/SessionKeyboard.java', 'com/limelight/poca/SessionToolbar.java',
++                'com/limelight/poca/PocaTokens.java',
+                 'com/limelight/poca/CaptureDisplays.java', 'com/limelight/poca/StreamProfile.java', 'com/limelight/ui/StreamView.java'
+     }
+     into fixtureViews
+diff --git a/.work/android-pre4-shim/post/keyboardSmoke/src/main/java/com/limelight/R.java b/keyboardSmoke/src/main/java/com/limelight/R.java
+new file mode 100644
+index 0000000..4ebd0a7
+--- /dev/null
++++ b/keyboardSmoke/src/main/java/com/limelight/R.java
+@@ -0,0 +1,10 @@
++package com.limelight;
++
++/** 夹具专用：主工程里由 AAPT 生成，这里只映射被复制视图用到的 theme。 */
++public final class R {
++    public static final class style {
++        public static final int PocaDialogTheme = io.pocaremote.fixture.keyboard.R.style.PocaDialogTheme;
++    }
++
++    private R() {}
++}
+diff --git a/.work/android-pre4-shim/post/keyboardSmoke/src/main/res/values/styles.xml b/keyboardSmoke/src/main/res/values/styles.xml
+new file mode 100644
+index 0000000..fd32723
+--- /dev/null
++++ b/keyboardSmoke/src/main/res/values/styles.xml
+@@ -0,0 +1,7 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- 测试夹具专用：与主工程 PocaDialogTheme 同形（浮动对话框 + 透明窗口底）。 -->
++<resources>
++    <style name="PocaDialogTheme" parent="android:Theme.Material.Light.Dialog.NoActionBar">
++        <item name="android:windowBackground">@android:color/transparent</item>
++    </style>
++</resources>

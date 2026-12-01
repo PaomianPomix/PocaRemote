@@ -1,0 +1,16 @@
+# PocaRemote IP entry: only ACME HTTP-01 tokens are public in cleartext.
+server {
+    listen 80;
+    server_name @IP@;
+    access_log off;
+    error_log /var/log/nginx/pocaremote-ip-error.log crit;
+    server_tokens off;
+    if ($host != @IP@) { return 404; }
+    location ~ ^/\.well-known/acme-challenge/[A-Za-z0-9_-]+$ {
+        root /var/www/pocaremote-ip-acme;
+        default_type text/plain;
+        limit_except GET { deny all; }
+        try_files $uri =404;
+    }
+    location / { return 404; }
+}

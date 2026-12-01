@@ -1,0 +1,175 @@
+From ea71a5d8a763082c1c7bb1f3dac794cd4fd0f599 Mon Sep 17 00:00:00 2001
+From: PocaRemote Maintainers <maintainers@pocaremote.example>
+Date: Sat, 21 Nov 2026 09:55:02 +0800
+Subject: [PATCH] poca: platform TLS stack replaces OkHttp custom SSLContext
+
+okhttp's custom sslSocketFactory path throws 'Android internal error'
+on some devices during handshake; the platform HttpsURLConnection
+trust-all factory works everywhere (proven by the on-device browser
+reaching the same self-signed server). Error text now includes the
+exception class for faster triage.
+---
+ .../java/com/limelight/poca/PocaClient.java   | 96 ++++++++++++-------
+ 1 file changed, 62 insertions(+), 34 deletions(-)
+
+diff --git a/app/src/main/java/com/limelight/poca/PocaClient.java b/app/src/main/java/com/limelight/poca/PocaClient.java
+index 442cc02..70cdd76 100644
+--- a/app/src/main/java/com/limelight/poca/PocaClient.java
++++ b/app/src/main/java/com/limelight/poca/PocaClient.java
+@@ -8,20 +8,19 @@ import com.limelight.LimeLog;
+ import org.json.JSONObject;
+ 
+ import java.io.IOException;
++import java.io.InputStream;
++import java.io.OutputStream;
++import java.net.URL;
++import java.nio.charset.StandardCharsets;
+ import java.security.cert.X509Certificate;
+-import java.util.concurrent.TimeUnit;
+ 
++import javax.net.ssl.HostnameVerifier;
++import javax.net.ssl.HttpsURLConnection;
+ import javax.net.ssl.SSLContext;
++import javax.net.ssl.SSLSession;
+ import javax.net.ssl.TrustManager;
+ import javax.net.ssl.X509TrustManager;
+ 
+-import okhttp3.MediaType;
+-import okhttp3.OkHttpClient;
+-import okhttp3.Request;
+-import okhttp3.RequestBody;
+-import okhttp3.Response;
+-import okhttp3.ResponseBody;
+-
+ /**
+  * Client for the PocaRemote control plane (pocad).
+  *
+@@ -44,7 +43,14 @@ public final class PocaClient {
+     private static String cachedToken;
+     private static long cachedTokenExpiresAtSecs;
+ 
+-    private static OkHttpClient client;
++    private static SSLContext sslContext;
++    private static X509TrustManager trustAll;
++    private static final HostnameVerifier ALLOW_ALL_HOSTS = new HostnameVerifier() {
++        @Override
++        public boolean verify(String hostname, SSLSession session) {
++            return true;
++        }
++    };
+ 
+     private PocaClient() {}
+ 
+@@ -59,28 +65,24 @@ public final class PocaClient {
+                 .getDefaultSharedPreferences(context);
+     }
+ 
+-    private static synchronized OkHttpClient httpClient() {
+-        if (client == null) {
+-            X509TrustManager trustAll = new X509TrustManager() {
++    private static synchronized SSLContext tls() {
++        if (sslContext == null) {
++            // Trust-all TLS via the platform's own HTTPS stack — OkHttp's
++            // custom SSLContext path throws "Android internal error" on
++            // some devices, while HttpsURLConnection works everywhere.
++            trustAll = new X509TrustManager() {
+                 public void checkClientTrusted(X509Certificate[] chain, String authType) {}
+                 public void checkServerTrusted(X509Certificate[] chain, String authType) {}
+                 public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
+             };
+             try {
+-                SSLContext sslContext = SSLContext.getInstance("TLS");
++                sslContext = SSLContext.getInstance("TLS");
+                 sslContext.init(null, new TrustManager[] { trustAll }, null);
+-                client = new OkHttpClient.Builder()
+-                        .sslSocketFactory(sslContext.getSocketFactory(), trustAll)
+-                        .hostnameVerifier((hostname, session) -> true)
+-                        .connectTimeout(5, TimeUnit.SECONDS)
+-                        .readTimeout(10, TimeUnit.SECONDS)
+-                        .build();
+             } catch (Exception e) {
+                 LimeLog.severe("PocaClient: TLS init failed: " + e.getMessage());
+-                client = new OkHttpClient();
+             }
+         }
+-        return client;
++        return sslContext;
+     }
+ 
+     private static boolean isConfigured() {
+@@ -196,26 +198,40 @@ public final class PocaClient {
+                     + "串流请求将自动携带该票据。";
+         } catch (Exception e) {
+             String msg = e.getMessage();
++            String cls = e.getClass().getSimpleName();
+             if (msg != null && msg.contains("Failed to connect")) {
+                 return "无法连接服务器（网络不通或被拦截）：" + msg;
+             }
+-            return "服务器请求失败：" + (msg != null ? msg : e.toString());
++            return "服务器请求失败 [" + cls + "]：" + (msg != null ? msg : cls);
+         }
+     }
+ 
+     private static JSONObject postJson(String url, JSONObject body, String bearer) throws IOException {
+-        Request.Builder builder = new Request.Builder()
+-                .url(url)
+-                .post(RequestBody.create(body.toString(),
+-                        MediaType.parse("application/json; charset=utf-8")));
+-        if (bearer != null) {
+-            builder.header("Authorization", "Bearer " + bearer);
+-        }
+-        try (Response response = httpClient().newCall(builder.build()).execute()) {
+-            ResponseBody respBody = response.body();
+-            String text = respBody != null ? respBody.string() : "{}";
+-            if (!response.isSuccessful()) {
+-                throw new IOException("HTTP " + response.code() + ": " +
++        URL target = new URL(url);
++        HttpsURLConnection conn = (HttpsURLConnection) target.openConnection();
++        try {
++            SSLContext ctx = tls();
++            if (ctx != null) {
++                conn.setSSLSocketFactory(ctx.getSocketFactory());
++            }
++            conn.setHostnameVerifier(ALLOW_ALL_HOSTS);
++            conn.setRequestMethod("POST");
++            conn.setConnectTimeout(5000);
++            conn.setReadTimeout(10000);
++            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
++            if (bearer != null) {
++                conn.setRequestProperty("Authorization", "Bearer " + bearer);
++            }
++            conn.setDoOutput(true);
++            try (OutputStream os = conn.getOutputStream()) {
++                os.write(body.toString().getBytes(StandardCharsets.UTF_8));
++            }
++
++            int code = conn.getResponseCode();
++            InputStream stream = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
++            String text = stream != null ? readAll(stream) : "{}";
++            if (code / 100 != 2) {
++                throw new IOException("HTTP " + code + ": " +
+                         (text.length() > 120 ? text.substring(0, 120) : text));
+             }
+             try {
+@@ -223,6 +239,18 @@ public final class PocaClient {
+             } catch (Exception e) {
+                 throw new IOException("bad JSON from PocaRemote server");
+             }
++        } finally {
++            conn.disconnect();
++        }
++    }
++
++    private static String readAll(InputStream in) throws IOException {
++        java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
++        byte[] buf = new byte[4096];
++        int n;
++        while ((n = in.read(buf)) > 0) {
++            bos.write(buf, 0, n);
+         }
++        return new String(bos.toByteArray(), StandardCharsets.UTF_8);
+     }
+ }
+-- 
+2.53.0.windows.1
+

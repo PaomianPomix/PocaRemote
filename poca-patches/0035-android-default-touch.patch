@@ -1,0 +1,370 @@
+diff --git a/app/src/main/java/com/limelight/Game.java b/app/src/main/java/com/limelight/Game.java
+index 1101ce5..84f96bf 100644
+--- a/app/src/main/java/com/limelight/Game.java
++++ b/app/src/main/java/com/limelight/Game.java
+@@ -27,6 +27,7 @@ import com.limelight.nvstream.input.ControllerPacket;
+ import com.limelight.nvstream.input.KeyboardPacket;
+ import com.limelight.nvstream.input.MouseButtonPacket;
+ import com.limelight.nvstream.jni.MoonBridge;
++import com.limelight.poca.DefaultTouchMode;
+ import com.limelight.poca.InputPassthrough;
+ import com.limelight.poca.NativeTouch;
+ import com.limelight.poca.TrackpadLayer;
+@@ -129,6 +130,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+     private boolean nativeTouchCapabilityKnown;
+     /** 三指及以上的客户端手势（三指轻点=会话键盘）；期间不发原生触摸。 */
+     private boolean clientMultiTouchGesture;
++    /** 账号会话是否压平了上游「触摸屏作为触控板」设置（工具面板状态行说明用）。 */
++    protected boolean upstreamTrackpadSuppressed;
+     private int lastInputDevices;
+     private VirtualController virtualController;
+ 
+@@ -2644,10 +2647,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+      * 触控板模式开启时触摸由浮层消费，不会走到这里；回退直点由返回 false 自然发生。
+      */
+     private boolean nativeTouchActive() {
+-        if (nativeTouch == null || prefConfig == null || prefConfig.touchscreenTrackpad) return false;
++        if (nativeTouch == null || prefConfig == null) return false;
+         if (!connected || conn == null) return false;
+         if (!nativeTouchCapabilityKnown) probeNativeTouchCapability();
+-        return nativeTouchCapabilityKnown && nativeTouchSupported;
++        return DefaultTouchMode.decide(prefConfig.touchscreenTrackpad, nativeTouchSupported, trackpad())
++                == DefaultTouchMode.Mode.NATIVE_TOUCH;
+     }
+ 
+     /** 每次连接建立后重新探测：能力位来自本会话的 RTSP 握手。 */
+@@ -2678,15 +2682,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+ 
+     /** 工具面板「默认触控」状态行：说明当前触摸链路与回退原因。 */
+     public final String nativeTouchStatus() {
+-        if (trackpad()) return "默认触控：触控板模式已开启 · 触摸由客户端指针处理";
+-        if (prefConfig != null && prefConfig.touchscreenTrackpad) {
+-            return "默认触控：相对触摸 · 串流设置已开启";
+-        }
+-        if (!nativeTouchCapabilityKnown) return "默认触控：检测中…";
+-        if (nativeTouchSupported) {
+-            return "默认触控：Windows 原生触摸 · 轻点/长按/双指缩放交给被控端";
+-        }
+-        return "默认触控：直点 · 主机不支持原生触摸 · 已回退直点";
++        if (prefConfig == null) return "默认触控：检测中…";
++        DefaultTouchMode.Mode mode = DefaultTouchMode.decide(
++                prefConfig.touchscreenTrackpad, nativeTouchSupported, trackpad());
++        return DefaultTouchMode.status(mode, nativeTouchCapabilityKnown, upstreamTrackpadSuppressed);
+     }
+ 
+     /** Submit a draft only through this already-connected stream; never queue it for reconnect. */
+diff --git a/app/src/main/java/com/limelight/poca/AccountGame.java b/app/src/main/java/com/limelight/poca/AccountGame.java
+index 3098e32..5e97b1f 100644
+--- a/app/src/main/java/com/limelight/poca/AccountGame.java
++++ b/app/src/main/java/com/limelight/poca/AccountGame.java
+@@ -46,6 +46,10 @@ public final class AccountGame extends Game implements SessionToolbar.Actions {
+         targetPicture=p.width + " × " + p.height;
+         muted=i.getBooleanExtra(AccountStreamActivity.MUTED,false);
+         perf=p.enablePerfOverlay=i.getBooleanExtra(AccountStreamActivity.PERF,p.enablePerfOverlay);
++        // 默认触控由本客户端接管：压平上游「触摸屏作为触控板」（老装机可能仍存着 true），
++        // 账号会话默认 = Windows 原生触摸 / 主机不支持时绝对直点；相对指针只在会话内
++        // 「触控板模式」里提供（老用户想相对触摸请开这个，而不是改串流设置）。
++        upstreamTrackpadSuppressed = DefaultTouchMode.applyAccountDefaults(p);
+     }
+     @Override protected int requestedSessionOutput() { return profile.output; }
+     @Override protected boolean initiallyMuted() { return muted; }
+diff --git a/app/src/main/java/com/limelight/poca/DefaultTouchMode.java b/app/src/main/java/com/limelight/poca/DefaultTouchMode.java
+new file mode 100644
+index 0000000..7eb8054
+--- /dev/null
++++ b/app/src/main/java/com/limelight/poca/DefaultTouchMode.java
+@@ -0,0 +1,93 @@
++package com.limelight.poca;
++
++import com.limelight.preferences.PreferenceConfiguration;
++
++/**
++ * 会话默认触控链路的决策与说明（纯逻辑，不依赖 View/Activity，便于单测）。
++ *
++ * <p>335/336 的默认触控完全由上游「触摸屏作为触控板」开关决定：它默认是开的，于是账号
++ * 会话默认走 {@code RelativeTouchContext}（触摸屏当相对鼠标），337 新增的 Windows 原生
++ * 触摸在默认状态根本不会激活。337b 起把默认语义收敛到本类：
++ *
++ * <ul>
++ *   <li><b>Poca 会话内「触控板模式」开启</b>：客户端相对指针，原生触摸与直点都不参与（最高优先级）；</li>
++ *   <li><b>上游「触摸屏作为触控板」开启</b>：只在非账号手动直连入口保留旧行为；</li>
++ *   <li><b>其余</b>：主机支持 {@code LI_FF_PEN_TOUCH_EVENTS} → Windows 原生触摸，否则回退绝对直点。</li>
++ * </ul>
++ *
++ * <p>账号会话在 {@code AccountGame.configureSessionPreferences} 里调用
++ * {@link #applyAccountDefaults(PreferenceConfiguration)} 把上游开关压平为 false：老装机即使
++ * 已经存了 {@code checkbox_touchscreen_trackpad=true}，账号会话也不会再走相对触摸；要相对
++ * 指针请开 Poca 自己的「触控板模式」。全局默认值也同步改成关闭（新装机器人从原生触摸开始）。
++ */
++public final class DefaultTouchMode {
++
++    /** 会话最终使用的默认触控链路。 */
++    public enum Mode {
++        /** Poca 会话内「触控板模式」：客户端相对指针。 */
++        POCA_TRACKPAD,
++        /** 上游「触摸屏作为触控板」相对触摸（仅非账号手动直连入口可能使用）。 */
++        UPSTREAM_RELATIVE,
++        /** 默认触控：Windows 原生触摸（主机支持 LI_FF_PEN_TOUCH_EVENTS）。 */
++        NATIVE_TOUCH,
++        /** 主机不支持原生触摸时的绝对直点回退。 */
++        ABSOLUTE_DIRECT
++    }
++
++    /** 账号会话状态行里说明「上游设置已被接管」的后缀。 */
++    static final String UPSTREAM_SUPPRESSED_SUFFIX = " · 上游「触摸屏作为触控板」已由会话内触控板模式接管";
++
++    private DefaultTouchMode() {}
++
++    /**
++     * 由「上游相对触摸开关、主机原生触摸能力、Poca 触控板模式」决定默认触控链路。
++     *
++     * <p>能力未知（还没探测完）时按不支持传，调用方用 {@code capabilityKnown} 区分「检测中」。
++     */
++    public static Mode decide(boolean upstreamTrackpad, boolean hostSupportsNative, boolean pocaTrackpadOn) {
++        if (pocaTrackpadOn) return Mode.POCA_TRACKPAD;
++        if (upstreamTrackpad) return Mode.UPSTREAM_RELATIVE;
++        return hostSupportsNative ? Mode.NATIVE_TOUCH : Mode.ABSOLUTE_DIRECT;
++    }
++
++    /**
++     * 账号会话压平上游「触摸屏作为触控板」：账号会话默认触控统一由本客户端接管
++     * （原生触摸 / 直点回退），Poca 会话内「触控板模式」才是相对指针入口。
++     *
++     * @return 压平前用户是否开着上游相对触摸（供工具面板状态行说明取代关系）
++     */
++    public static boolean applyAccountDefaults(PreferenceConfiguration prefs) {
++        if (prefs == null) return false;
++        boolean previouslyUpstreamTrackpad = prefs.touchscreenTrackpad;
++        prefs.touchscreenTrackpad = false;
++        return previouslyUpstreamTrackpad;
++    }
++
++    /**
++     * 工具面板「默认触控」状态行文案。
++     *
++     * @param capabilityKnown 主机能力是否已探测（false 时显示「检测中」）
++     * @param upstreamSuppressed 账号会话是否压平过上游相对触摸（true 时追加接管说明）
++     */
++    public static String status(Mode mode, boolean capabilityKnown, boolean upstreamSuppressed) {
++        String text;
++        switch (mode) {
++            case POCA_TRACKPAD:
++                return "默认触控：触控板模式已开启 · 触摸由客户端指针处理";
++            case UPSTREAM_RELATIVE:
++                return "默认触控：相对触摸 · 串流设置已开启";
++            case NATIVE_TOUCH:
++                text = capabilityKnown
++                        ? "默认触控：Windows 原生触摸 · 轻点/长按/双指缩放交给被控端"
++                        : "默认触控：检测中…";
++                break;
++            default:
++                text = capabilityKnown
++                        ? "默认触控：直点 · 主机不支持原生触摸 · 已回退直点"
++                        : "默认触控：检测中…";
++                break;
++        }
++        if (upstreamSuppressed) text += UPSTREAM_SUPPRESSED_SUFFIX;
++        return text;
++    }
++}
+diff --git a/app/src/main/java/com/limelight/preferences/PreferenceConfiguration.java b/app/src/main/java/com/limelight/preferences/PreferenceConfiguration.java
+index 3b3073e..5e05276 100644
+--- a/app/src/main/java/com/limelight/preferences/PreferenceConfiguration.java
++++ b/app/src/main/java/com/limelight/preferences/PreferenceConfiguration.java
+@@ -97,7 +97,10 @@ public class PreferenceConfiguration {
+     private static final boolean DEFAULT_VIBRATE_FALLBACK = false;
+     private static final int DEFAULT_VIBRATE_FALLBACK_STRENGTH = 100;
+     private static final boolean DEFAULT_FLIP_FACE_BUTTONS = false;
+-    private static final boolean DEFAULT_TOUCHSCREEN_TRACKPAD = true;
++    // 默认触控由 Poca 会话接管：主机支持时走 Windows 原生触摸，不支持时回退绝对直点；
++    // 会话内「触控板模式」才是相对指针入口。上游「触摸屏作为触控板」默认关闭，
++    // 非账号手动直连入口仍可手动开启（账号会话会在 AccountGame 里强制压平）。
++    private static final boolean DEFAULT_TOUCHSCREEN_TRACKPAD = false;
+     private static final String DEFAULT_AUDIO_CONFIG = "2"; // Stereo
+     private static final boolean DEFAULT_LATENCY_TOAST = false;
+     private static final String DEFAULT_FRAME_PACING = "latency";
+diff --git a/app/src/main/res/xml/preferences.xml b/app/src/main/res/xml/preferences.xml
+index 08c9a92..563a933 100644
+--- a/app/src/main/res/xml/preferences.xml
++++ b/app/src/main/res/xml/preferences.xml
+@@ -133,7 +133,7 @@
+             android:key="checkbox_touchscreen_trackpad"
+             android:title="@string/title_checkbox_touchscreen_trackpad"
+             android:summary="@string/summary_checkbox_touchscreen_trackpad"
+-            android:defaultValue="true" />
++            android:defaultValue="false" />
+         <CheckBoxPreference
+             android:key="checkbox_mouse_nav_buttons"
+             android:title="@string/title_checkbox_mouse_nav_buttons"
+diff --git a/app/src/test/java/com/limelight/poca/DefaultTouchModeTest.java b/app/src/test/java/com/limelight/poca/DefaultTouchModeTest.java
+new file mode 100644
+index 0000000..43d6405
+--- /dev/null
++++ b/app/src/test/java/com/limelight/poca/DefaultTouchModeTest.java
+@@ -0,0 +1,166 @@
++package com.limelight.poca;
++
++import android.app.Application;
++import android.content.Context;
++
++import com.limelight.preferences.PreferenceConfiguration;
++
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.RuntimeEnvironment;
++import org.robolectric.annotation.Config;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertTrue;
++
++/**
++ * 默认触控决策回归（337b）：
++ *
++ * <ul>
++ *   <li>{@link DefaultTouchMode#decide} 的 4 种组合（上游相对触摸 × 主机原生能力 × Poca 触控板模式）；</li>
++ *   <li>账号会话压平上游「触摸屏作为触控板」——老装机存着 true 时，账号会话状态行必须是
++ *       原生触摸/直点回退文案，不能再出现「相对触摸 · 串流设置已开启」；</li>
++ *   <li>工具面板状态行文案（检测中 / 原生触摸 / 回退直点 / 触控板模式 / 上游接管后缀）；</li>
++ *   <li>新装机全局默认：上游「触摸屏作为触控板」默认 false。</li>
++ * </ul>
++ *
++ * <p>决策和文案都是纯逻辑；`PreferenceConfiguration` 是普通配置对象，不需要 View/Activity。
++ */
++@RunWith(RobolectricTestRunner.class)
++@Config(sdk = 28, application = Application.class)
++public class DefaultTouchModeTest {
++
++    private static DefaultTouchMode.Mode decide(boolean upstream, boolean nativeTouch, boolean poca) {
++        return DefaultTouchMode.decide(upstream, nativeTouch, poca);
++    }
++
++    @Test
++    public void defaultWithoutPocaTrackpadPrefersNativeTouchWhenHostSupportsIt() {
++        assertEquals(DefaultTouchMode.Mode.NATIVE_TOUCH, decide(false, true, false));
++    }
++
++    @Test
++    public void defaultFallsBackToAbsoluteDirectWhenTheHostCannotDoNativeTouch() {
++        assertEquals(DefaultTouchMode.Mode.ABSOLUTE_DIRECT, decide(false, false, false));
++    }
++
++    @Test
++    public void upstreamRelativeTouchOnlyAppliesWhenExplicitlyEnabled() {
++        assertEquals(DefaultTouchMode.Mode.UPSTREAM_RELATIVE, decide(true, true, false));
++        assertEquals(DefaultTouchMode.Mode.UPSTREAM_RELATIVE, decide(true, false, false));
++    }
++
++    @Test
++    public void pocaTrackpadModeOverridesEveryOtherChoice() {
++        for (boolean upstream : new boolean[] {true, false}) {
++            for (boolean hostNative : new boolean[] {true, false}) {
++                assertEquals(DefaultTouchMode.Mode.POCA_TRACKPAD, decide(upstream, hostNative, true));
++            }
++        }
++    }
++
++    @Test
++    public void accountDefaultsFlattenAnOldUpstreamPreference() {
++        PreferenceConfiguration prefs = new PreferenceConfiguration();
++        prefs.touchscreenTrackpad = true;
++        assertTrue(DefaultTouchMode.applyAccountDefaults(prefs));
++        assertFalse(prefs.touchscreenTrackpad);
++        // 第二次调用已经没有可压平的设置，不重复报「已接管」。
++        assertFalse(DefaultTouchMode.applyAccountDefaults(prefs));
++    }
++
++    /**
++     * 新装机全局默认：上游「触摸屏作为触控板」默认 false（PreferenceConfiguration 常量）。
++     * 这里只读常量本身，不调 readPreferences（它会加载 libmoonlight-core，JVM 单测环境没有）。
++     */
++    @Test
++    public void globalDefaultIsPlainTouchInsteadOfUpstreamTrackpad() throws Exception {
++        java.lang.reflect.Field field = PreferenceConfiguration.class
++                .getDeclaredField("DEFAULT_TOUCHSCREEN_TRACKPAD");
++        field.setAccessible(true);
++        assertFalse("默认触控交给客户端（原生触摸/直点），上游相对触摸默认关闭",
++                (Boolean) field.get(null));
++    }
++
++    /** 设置界面 XML 的 defaultValue 也要是 false，否则 PcView 播种会把新装机写成 true。 */
++    @Test
++    public void preferencesXmlAlsoDisablesTheUpstreamTrackpad() throws Exception {
++        Context context = RuntimeEnvironment.getApplication();
++        int xmlId = context.getResources().getIdentifier("preferences", "xml", context.getPackageName());
++        assertTrue("找不到 res/xml/preferences.xml", xmlId != 0);
++        android.content.res.XmlResourceParser parser = context.getResources().getXml(xmlId);
++        boolean found = false;
++        try {
++            while (parser.next() != android.content.res.XmlResourceParser.END_DOCUMENT) {
++                if (parser.getEventType() != android.content.res.XmlResourceParser.START_TAG) continue;
++                if (!"CheckBoxPreference".equals(parser.getName())) continue;
++                android.util.AttributeSet attrs = android.util.Xml.asAttributeSet(parser);
++                String key = attrs.getAttributeValue(
++                        "http://schemas.android.com/apk/res/android", "key");
++                if (!"checkbox_touchscreen_trackpad".equals(key)) continue;
++                found = true;
++                assertEquals("false", attrs.getAttributeValue(
++                        "http://schemas.android.com/apk/res/android", "defaultValue"));
++            }
++        } finally {
++            parser.close();
++        }
++        assertTrue("preferences.xml 里应能找到 checkbox_touchscreen_trackpad", found);
++    }
++
++    /** 验收点：账号会话 + 老装机上游偏好 true → 状态行是原生/直点，不是「相对触摸」。 */
++    @Test
++    public void oldUpstreamPreferenceIsReportedAsNativeTouchInAccountSessions() {
++        PreferenceConfiguration prefs = new PreferenceConfiguration();
++        prefs.touchscreenTrackpad = true;
++        boolean suppressed = DefaultTouchMode.applyAccountDefaults(prefs);
++
++        DefaultTouchMode.Mode mode = decide(prefs.touchscreenTrackpad, true, false);
++        assertEquals(DefaultTouchMode.Mode.NATIVE_TOUCH, mode);
++        String status = DefaultTouchMode.status(mode, true, suppressed);
++        assertFalse(status, status.contains("相对触摸"));
++        assertTrue(status, status.contains("Windows 原生触摸"));
++        assertTrue(status, status.contains("上游「触摸屏作为触控板」已由会话内触控板模式接管"));
++    }
++
++    @Test
++    public void oldUpstreamPreferenceFallsBackToDirectPointWhenNativeTouchIsUnavailable() {
++        PreferenceConfiguration prefs = new PreferenceConfiguration();
++        prefs.touchscreenTrackpad = true;
++        boolean suppressed = DefaultTouchMode.applyAccountDefaults(prefs);
++
++        DefaultTouchMode.Mode mode = decide(prefs.touchscreenTrackpad, false, false);
++        assertEquals(DefaultTouchMode.Mode.ABSOLUTE_DIRECT, mode);
++        String status = DefaultTouchMode.status(mode, true, suppressed);
++        assertFalse(status, status.contains("相对触摸"));
++        assertTrue(status, status.contains("已回退直点"));
++    }
++
++    @Test
++    public void statusLineSaysDetectingBeforeTheCapabilityIsKnown() {
++        String status = DefaultTouchMode.status(DefaultTouchMode.Mode.ABSOLUTE_DIRECT, false, false);
++        assertTrue(status, status.contains("检测中"));
++        String nativeStatus = DefaultTouchMode.status(DefaultTouchMode.Mode.NATIVE_TOUCH, false, false);
++        assertTrue(nativeStatus, nativeStatus.contains("检测中"));
++    }
++
++    @Test
++    public void statusLineDescribesEachMode() {
++        assertTrue(DefaultTouchMode.status(DefaultTouchMode.Mode.UPSTREAM_RELATIVE, true, false)
++                .contains("相对触摸"));
++        assertTrue(DefaultTouchMode.status(DefaultTouchMode.Mode.POCA_TRACKPAD, true, false)
++                .contains("触控板模式"));
++        assertTrue(DefaultTouchMode.status(DefaultTouchMode.Mode.NATIVE_TOUCH, true, false)
++                .contains("Windows 原生触摸"));
++        assertTrue(DefaultTouchMode.status(DefaultTouchMode.Mode.ABSOLUTE_DIRECT, true, false)
++                .contains("已回退直点"));
++    }
++
++    @Test
++    public void pocaTrackpadStatusDoesNotMentionTheUpstreamOverride() {
++        String status = DefaultTouchMode.status(DefaultTouchMode.Mode.POCA_TRACKPAD, true, true);
++        assertFalse(status, status.contains("上游「触摸屏作为触控板」"));
++    }
++}

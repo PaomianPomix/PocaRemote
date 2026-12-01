@@ -1,0 +1,447 @@
+diff --git a/src/nvhttp.cpp b/src/nvhttp.cpp
+--- a/src/nvhttp.cpp
++++ b/src/nvhttp.cpp
+@@ -1702,7 +1702,7 @@
+       // encoder matches the active GPU (which could have changed
+       // due to hotplugging, driver crash, primary monitor change,
+       // or any number of other factors).
+-      if (video::probe_encoders()) {
++      if (video::probe_encoders(launch_session->poca_display.get())) {
+         tree.put("root.<xmlattr>.status_code", 503);
+         tree.put("root.<xmlattr>.status_message", "Failed to initialize video capture/encoding. Is a display connected and turned on?");
+         tree.put("root.gamesession", 0);
+@@ -1825,7 +1825,7 @@
+       // encoder matches the active GPU (which could have changed
+       // due to hotplugging, driver crash, primary monitor change,
+       // or any number of other factors).
+-      if (video::probe_encoders()) {
++      if (video::probe_encoders(launch_session->poca_display.get())) {
+         tree.put("root.resume", 0);
+         tree.put("root.<xmlattr>.status_code", 503);
+         tree.put("root.<xmlattr>.status_message", "Failed to initialize video capture/encoding. Is a display connected and turned on?");
+diff --git a/src/poca/display_report.h b/src/poca/display_report.h
+--- a/src/poca/display_report.h
++++ b/src/poca/display_report.h
+@@ -12,6 +12,7 @@
+ #include <mutex>
+ #include <string>
+ #include <string_view>
++#include <utility>
+ #include <vector>
+ 
+ namespace poca {
+@@ -118,4 +119,28 @@
+     mutable std::mutex mutex;  ///< Serializes the capture and HTTPS threads.
+     display_snapshot_t state;  ///< Last observed mapping for this launch only.
+   };
++
++  /** @brief Output used for every encoder probe phase, including codec/profile checks on hybrid-GPU hosts. */
++  struct encoder_probe_target_t {
++    std::string output;  ///< Native capture name; an empty configured name requests the platform default.
++    bool pinned {};  ///< A fresh explicit launch cannot reuse a previous GPU, even if Windows recycled its display number.
++
++    /** @brief Prefer the already authorized launch target without rewriting host-wide configuration. */
++    static encoder_probe_target_t select(const display_report_t *report, std::string configured) {
++      if (report && report->wanted) {
++        return {R"(\\.\DISPLAY)" + std::to_string(report->wanted), true};
++      }
++      return {std::move(configured), false};
++    }
++
++    /** @brief An explicitly selected output must match the display actually opened by the backend. */
++    bool accepts(std::string_view observed) const {
++      return !pinned || output == observed;
++    }
++
++    /** @brief Cache only ordinary launches on the same configured output, never across a switch or virtual reattachment. */
++    bool can_reuse(const encoder_probe_target_t &previous) const {
++      return !pinned && !previous.pinned && output == previous.output;
++    }
++  };
+ }  // namespace poca
+diff --git a/src/video.cpp b/src/video.cpp
+--- a/src/video.cpp
++++ b/src/video.cpp
+@@ -2555,6 +2555,10 @@
+   ) {
+     auto session = make_encode_session(disp.get(), encoder, config, disp->width, disp->height, std::move(encode_device));
+     if (!session) {
++      if (frame_nr == 1 && config.poca_display && config.poca_display->wanted && !reinit_event.peek()) {
++        BOOST_LOG(error) << "poca: encoder " << encoder.name << " cannot start on requested output " << disp->output_name << "; ending session before first frame";
++        mail->event<bool>(mail::shutdown)->raise(true);
++      }
+       return;
+     }
+ 
+@@ -3231,11 +3235,18 @@
+   }
+ 
+   /**
+-   * @brief Validate encoder before it is used.
+-   */
+-  bool validate_encoder(encoder_t &encoder, bool expect_failure) {
+-    const auto output_name {display_device::map_output_name(config::video.output_name)};
++   * @brief Validate an encoder and its profiles on the same target that capture will open.
++   * @param encoder Candidate encoder whose capabilities are filled in.
++   * @param expect_failure Try automatic reference frames first when the previous candidate was different.
++   * @param target Native output resolved once for this launch.
++   * @return Whether the candidate produced the required probe packets on this target.
++   */
++  static bool validate_encoder_on_output(encoder_t &encoder, bool expect_failure, const poca::encoder_probe_target_t &target) {
+     std::shared_ptr<platf::display_t> disp;
++    auto open_output = [&](const config_t &config) {
++      reset_display(disp, encoder.platform_formats->dev_type, target.output, config);
++      return disp && target.accepts(disp->output_name);
++    };
+ 
+     BOOST_LOG(info) << "Trying encoder ["sv << encoder.name << ']';
+     auto fg = util::fail_guard([&]() {
+@@ -3254,8 +3265,7 @@
+     config_t config_autoselect {1920, 1080, 60, 6000, 1000, 1, 0, 1, 0, 0, 0, 0};
+ 
+     // If the encoder isn't supported at all (not even H.264), bail early
+-    reset_display(disp, encoder.platform_formats->dev_type, output_name, config_autoselect);
+-    if (!disp) {
++    if (!open_output(config_autoselect)) {
+       return false;
+     }
+     if (!disp->is_codec_supported(encoder.h264.name, config_autoselect)) {
+@@ -3347,11 +3357,8 @@
+       auto test_yuv444 = [&](auto &flag_map, auto video_format) {
+         const config_t config = {1920, 1080, 60, 6000, 1000, 1, 0, 1, video_format, 0, 1, 0};
+ 
+-        reset_display(disp, encoder.platform_formats->dev_type, output_name, config);
+-        if (!disp) {
+-          return;
+-        }
+-        if (!flag_map[encoder_t::PASSED]) {
++        if (!flag_map[encoder_t::PASSED] || !open_output(config)) {
++          flag_map[encoder_t::YUV444] = false;
+           return;
+         }
+ 
+@@ -3367,11 +3374,8 @@
+       auto test_yuv420_hdr = [&](auto &flag_map, auto video_format) {
+         const config_t config = {1920, 1080, 60, 6000, 1000, 1, 0, 3, video_format, 1, 0, 0};
+ 
+-        reset_display(disp, encoder.platform_formats->dev_type, output_name, config);
+-        if (!disp) {
+-          return;
+-        }
+-        if (!flag_map[encoder_t::PASSED]) {
++        if (!flag_map[encoder_t::PASSED] || !open_output(config)) {
++          flag_map[encoder_t::DYNAMIC_RANGE] = false;
+           return;
+         }
+ 
+@@ -3387,11 +3391,8 @@
+       auto test_yuv444_hdr = [&](auto &flag_map, auto video_format) {
+         const config_t config = {1920, 1080, 60, 6000, 1000, 1, 0, 3, video_format, 1, 1, 0};
+ 
+-        reset_display(disp, encoder.platform_formats->dev_type, output_name, config);
+-        if (!disp) {
+-          return;
+-        }
+-        if (!flag_map[encoder_t::PASSED]) {
++        if (!flag_map[encoder_t::PASSED] || !open_output(config)) {
++          flag_map[encoder_t::DYNAMIC_RANGE_YUV444] = false;
+           return;
+         }
+ 
+@@ -3429,6 +3430,10 @@
+ 
+     fg.disable();
+     return true;
++  }
++
++  bool validate_encoder(encoder_t &encoder, bool expect_failure) {
++    return validate_encoder_on_output(encoder, expect_failure, poca::encoder_probe_target_t::select(nullptr, display_device::map_output_name(config::video.output_name)));
+   }
+ 
+   void reset_encoder_probe_results() {
+@@ -3460,7 +3465,9 @@
+                                                                      encoder.av1[encoder_t::DYNAMIC_RANGE_YUV444];
+   }
+ 
+-  int probe_encoders() {
++  int probe_encoders(const poca::display_report_t *report) {
++    static poca::encoder_probe_target_t last_successful_target;  // No session or virtual lease is retained here.
++    const auto target = poca::encoder_probe_target_t::select(report, display_device::map_output_name(config::video.output_name));
+     if (!allow_encoder_probing(display_device::enumerate_devices())) {
+       // Error already logged
+       return -1;
+@@ -3469,8 +3476,12 @@
+     auto encoder_list = encoders;
+ 
+     // If we already have a good encoder, check to see if another probe is required
+-    if (chosen_encoder && !(chosen_encoder->flags & ALWAYS_REPROBE) && !platf::needs_encoder_reenumeration()) {
++    if (chosen_encoder && target.can_reuse(last_successful_target) && !(chosen_encoder->flags & ALWAYS_REPROBE) && !platf::needs_encoder_reenumeration()) {
+       return 0;
++    }
++
++    if (target.pinned) {
++      BOOST_LOG(info) << "poca: probing encoders on requested output " << target.output;
+     }
+ 
+     // Restart encoder selection
+@@ -3521,7 +3532,7 @@
+ 
+         if (encoder->name == config::video.encoder) {
+           // Remove the encoder from the list entirely if it fails validation
+-          if (!validate_encoder(*encoder, previous_encoder && previous_encoder != encoder)) {
++          if (!validate_encoder_on_output(*encoder, previous_encoder && previous_encoder != encoder, target)) {
+             pos = encoder_list.erase(pos);
+             break;
+           }
+@@ -3550,7 +3561,7 @@
+         auto encoder = *pos;
+ 
+         // Remove the encoder from the list entirely if it fails validation
+-        if (!validate_encoder(*encoder, previous_encoder && previous_encoder != encoder)) {
++        if (!validate_encoder_on_output(*encoder, previous_encoder && previous_encoder != encoder, target)) {
+           pos = encoder_list.erase(pos);
+           continue;
+         }
+@@ -3597,7 +3608,7 @@
+         // If we've used a previous encoder and it's not this one, we expect this encoder to
+         // fail to validate. It will use a slightly different order of checks to more quickly
+         // eliminate failing encoders.
+-        if (!validate_encoder(*encoder, previous_encoder && previous_encoder != encoder)) {
++        if (!validate_encoder_on_output(*encoder, previous_encoder && previous_encoder != encoder, target)) {
+           pos = encoder_list.erase(pos);
+           continue;
+         }
+@@ -3612,9 +3623,8 @@
+     }
+ 
+     if (chosen_encoder == nullptr) {
+-      const auto output_name {display_device::map_output_name(config::video.output_name)};
+       BOOST_LOG(fatal) << "Unable to find display or encoder during startup."sv;
+-      if (!config::video.adapter_name.empty() || !output_name.empty()) {
++      if (!config::video.adapter_name.empty() || !target.output.empty()) {
+         BOOST_LOG(fatal) << "Please ensure your manually chosen GPU and monitor are connected and powered on."sv;
+       } else {
+         BOOST_LOG(fatal) << "Please check that a display is connected and powered on."sv;
+@@ -3628,6 +3638,15 @@
+ 
+     auto &encoder = *chosen_encoder;
+ 
++    if (target.pinned && !report->accepts(target.output)) {
++      BOOST_LOG(error) << "poca: requested display lease ended during encoder probe";
++      chosen_encoder = nullptr;
++      return -1;
++    }
++    last_successful_target = target;
++    if (target.pinned) {
++      BOOST_LOG(info) << "poca: selected " << encoder.name << " for requested output " << target.output;
++    }
+     record_encoder_probe_results(encoder);
+ 
+     BOOST_LOG(debug) << "------  h264 ------"sv;
+diff --git a/src/video.h b/src/video.h
+--- a/src/video.h
++++ b/src/video.h
+@@ -827,10 +827,11 @@
+    * ensure the best encoder is selected. Encoder availability can change
+    * at runtime due to all sorts of things from driver updates to eGPUs.
+    *
++   * @param report Optional authorized launch target; null uses the configured output.
+    * @warning This is only safe to call when there is no client actively streaming.
+    * @return 0 when a usable encoder is selected; nonzero when probing fails.
+    */
+-  int probe_encoders();
++  int probe_encoders(const poca::display_report_t *report = nullptr);
+ 
+   // Several NTSC standard refresh rates are hardcoded here, because their
+   // true rate requires a denominator of 1001. ffmpeg's av_d2q() would assume it could
+diff --git a/tests/unit/test_poca_displays.cpp b/tests/unit/test_poca_displays.cpp
+--- a/tests/unit/test_poca_displays.cpp
++++ b/tests/unit/test_poca_displays.cpp
+@@ -5,10 +5,22 @@
+ // test includes
+ #include "../tests_common.h"
+ 
++// standard includes
++#ifdef _WIN32
++  #include <thread>
++#endif
++
++// lib includes
++#ifdef _WIN32
++  #include <dxgi1_2.h>
++  #include <winrt/base.h>
++#endif
++
+ // local includes
+ #include "src/poca/display_report.h"
+ #include "src/video.h"
+ #ifdef _WIN32
++  #include "src/nvenc/nvenc_dynamic_factory.h"
+   #include "src/poca/virtual_guard_topology.h"
+ #endif
+ 
+@@ -67,6 +79,30 @@
+   EXPECT_TRUE(next.snapshot().outputs.empty());
+ }
+ 
++TEST(PocaDisplays, ProbePinsEveryExplicitOutputAndDoesNotReuseAnotherAdaptersCapabilities) {
++  using target_t = poca::encoder_probe_target_t;
++  const std::string intel = R"(\\.\DISPLAY1)", nvidia = R"(\\.\DISPLAY3)";
++  poca::display_report_t ordinary {41, 0}, virtual_screen {42, 3}, physical {43, 1};
++  auto boot = target_t::select(nullptr, intel);
++  auto normal = target_t::select(&ordinary, intel);
++  auto virt = target_t::select(&virtual_screen, intel);
++  auto phys = target_t::select(&physical, nvidia);
++  EXPECT_EQ(boot.output, intel);
++  EXPECT_EQ(normal.output, intel);
++  EXPECT_EQ(virt.output, nvidia);
++  EXPECT_EQ(phys.output, intel);
++  EXPECT_TRUE(normal.can_reuse(boot));
++  EXPECT_TRUE(normal.accepts(nvidia));  // No explicit request: preserve platform default selection.
++  EXPECT_TRUE(virt.accepts(nvidia));
++  EXPECT_FALSE(virt.accepts(intel));
++  EXPECT_FALSE(virt.accepts(""));
++  EXPECT_FALSE(virt.can_reuse(normal));
++  EXPECT_FALSE(normal.can_reuse(virt));
++  EXPECT_FALSE(phys.can_reuse(virt));
++  EXPECT_FALSE(virt.can_reuse(virt));  // The same number may be reused by a newly attached adapter.
++  EXPECT_FALSE(boot.can_reuse(target_t::select(nullptr, "")));
++}
++
+ TEST(PocaDisplays, OnlyCanonicalWindowsDisplayNumbersAreAccepted) {
+   for (auto invalid : {"", "0", "01", "-1", "+1", "3a", "1/2", "10000", "DISPLAY1"}) {
+     EXPECT_EQ(poca::display_number(invalid), 0);
+@@ -107,6 +143,133 @@
+ }
+ 
+ #ifdef _WIN32
++namespace platf::dxgi {
++  /** @brief Initialize only capture shaders, without initializing or resetting the machine's audio sink. */
++  int init();
++}  // namespace platf::dxgi
++
++namespace {
++  /** @brief Resolve the opt-in hardware test target by PnP, never by monitor number alone. For real capture, reject mirrored geometry too. */
++  int live_dedicated_output(bool require_separate_desktop) {
++    namespace topo = poca::topo;
++    char requested[8] {};
++    const auto length = GetEnvironmentVariableA("POCA_TEST_VIRTUAL_DISPLAY", requested, sizeof(requested));
++    if (!length || length >= sizeof(requested)) {
++      return 0;
++    }
++    const int number = poca::display_number(requested);
++    auto g = topo::query(QDC_ONLY_ACTIVE_PATHS);
++    if (!number || !g || !topo::has_local(*g)) {
++      return 0;
++    }
++    auto v = std::ranges::find_if(g->paths, [&](const auto &p) {
++      return topo::number(p) == number && topo::dedicated(p);
++    });
++    if (v == g->paths.end()) {
++      return 0;
++    }
++    if (require_separate_desktop) {
++      if (!topo::independent(*g, topo::target(*v), topo::monitor(*v))) {
++        return 0;
++      }
++      auto rect = [&](const auto &p, RECT &box) {
++        auto i = p.sourceInfo.modeInfoIdx;
++        if (i >= g->modes.size() || g->modes[i].infoType != DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE) {
++          return false;
++        }
++        auto &m = g->modes[i].sourceMode;
++        return SetRect(&box, m.position.x, m.position.y, m.position.x + m.width, m.position.y + m.height) && !IsRectEmpty(&box);
++      };
++      RECT own {}, other {}, overlap {};
++      if (!rect(*v, own)) {
++        return 0;
++      }
++      for (const auto &p : g->paths) {
++        if (topo::target(p) != topo::target(*v) && (!rect(p, other) || IntersectRect(&overlap, &own, &other))) {
++          return 0;
++        }
++      }
++    }
++    return number;
++  }
++}  // namespace
++
++/** @brief Exercise the shipped SDK-selection and hardware encoder with a synthetic P010 surface even when the virtual monitor is cloned. No desktop is opened. */
++TEST(PocaDisplays, DISABLED_LiveNvencSyntheticHevcMain10) {
++  winrt::com_ptr<IDXGIFactory1> dxgi;
++  ASSERT_EQ(CreateDXGIFactory1(IID_IDXGIFactory1, dxgi.put_void()), S_OK);
++  winrt::com_ptr<IDXGIAdapter1> gpu;
++  DXGI_ADAPTER_DESC1 desc {};
++  for (UINT i = 0; dxgi->EnumAdapters1(i, gpu.put()) == S_OK; ++i) {
++    if (SUCCEEDED(gpu->GetDesc1(&desc)) && desc.VendorId == 0x10de && !(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) {
++      break;
++    }
++    gpu = nullptr;
++  }
++  ASSERT_TRUE(gpu);
++  winrt::com_ptr<ID3D11Device> device;
++  winrt::com_ptr<ID3D11DeviceContext> ctx;
++  ASSERT_EQ(D3D11CreateDevice(gpu.get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.put(), nullptr, ctx.put()), S_OK);
++  auto factory = nvenc::nvenc_dynamic_factory::get();
++  ASSERT_TRUE(factory);
++  auto encoder = factory->create_nvenc_d3d11_native(device.get());
++  ASSERT_TRUE(encoder);
++  const video::config_t config {1920, 1080, 60, 6000, 30000, 1, 0, 2, 1, 1, 0, 0};
++  ASSERT_TRUE(encoder->create_encoder({}, config, {video::colorspace_e::rec709, false, 10}, platf::pix_fmt_e::p010));
++  auto texture = encoder->get_input_texture();
++  ASSERT_NE(texture, nullptr);
++  D3D11_TEXTURE2D_DESC surface {};
++  texture->GetDesc(&surface);
++  ASSERT_EQ(surface.Format, DXGI_FORMAT_P010);
++  std::vector<std::uint16_t> pixels(surface.Width * surface.Height * 3 / 2, 512 << 6);
++  std::fill_n(pixels.begin(), surface.Width * surface.Height, 64 << 6);
++  ctx->UpdateSubresource(texture, 0, nullptr, pixels.data(), surface.Width * sizeof(pixels.front()), 0);
++  ctx->Flush();
++  for (int i = 1; i <= 12; ++i) {
++    const auto frame = encoder->encode_frame(i, i == 1);
++    ASSERT_FALSE(frame.data.empty());
++    if (i == 1) {
++      EXPECT_TRUE(frame.idr);
++    }
++  }
++}
++
++/** @brief Opt-in first-frame test on an already extended, independent dedicated virtual output only. No network or files receive frames. */
++TEST(PocaDisplays, DISABLED_LiveDedicatedHevcMain10FirstFrame) {
++  using namespace std::chrono_literals;
++  const int number = live_dedicated_output(true);
++  ASSERT_GT(number, 0) << "Refusing to capture a physical, mirrored or unrecognized output";
++  auto report = std::make_shared<poca::display_report_t>(1, number);
++  ASSERT_EQ(platf::dxgi::init(), 0);
++  ASSERT_EQ(video::probe_encoders(report.get()), 0);
++  ASSERT_TRUE(video::last_encoder_probe_supported_dynamic_range_for_codec[1]);
++  ASSERT_EQ(live_dedicated_output(true), number);
++  // Match the failing real session: HEVC Main10 SDR, not an H.264 or 8-bit substitute.
++  video::config_t config {1920, 1080, 60, 6000, 30000, 1, 0, 2, 1, 1, 0, 0};
++  config.poca_display = report;
++  auto mail = std::make_shared<safe::mail_raw_t>();
++  auto shutdown = mail->event<bool>(mail::shutdown);
++  auto packets = mail::man->queue<video::packet_t>(mail::video_packets);
++  std::jthread session([&] {
++    video::capture(mail, config, nullptr);
++  });
++  auto stop = util::fail_guard([&] {
++    shutdown->raise(true);
++  });
++  bool idr = false, desktop_frame = false;
++  const auto deadline = std::chrono::steady_clock::now() + 8s;
++  while (std::chrono::steady_clock::now() < deadline && !shutdown->peek() && !(idr && desktop_frame)) {
++    if (auto packet = packets->pop(200ms); packet && packet->data_size()) {
++      idr |= packet->is_idr();
++      desktop_frame |= packet->frame_timestamp.has_value();  // The dummy image has no capture timestamp.
++    }
++  }
++  const auto state = report->snapshot();
++  EXPECT_EQ(state.active, number);
++  EXPECT_TRUE(idr);
++  EXPECT_TRUE(desktop_frame);
++}
++
+ TEST(PocaDisplays, IndirectAndUnknownOutputsAreNotPhysicalPrivacyCandidates) {
+   namespace t = poca::topo;
+   t::path p {};

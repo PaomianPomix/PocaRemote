@@ -1,0 +1,382 @@
+diff --git a/src/ControlStream.c b/src/ControlStream.c
+index 3babb7f..0dd2387 100644
+--- a/src/ControlStream.c
++++ b/src/ControlStream.c
+@@ -94,6 +94,7 @@ typedef struct _QUEUED_ASYNC_CALLBACK {
+             uint8_t left[DS_EFFECT_PAYLOAD_SIZE];
+             uint8_t right[DS_EFFECT_PAYLOAD_SIZE];
+         } dsAdaptiveTrigger;
++        LI_VIDEO_PARAMS_RESULT videoParamsResult;
+     } data;
+     LINKED_BLOCKING_QUEUE_ENTRY entry;
+ } QUEUED_ASYNC_CALLBACK, *PQUEUED_ASYNC_CALLBACK;
+@@ -155,6 +156,7 @@ static PPLT_CRYPTO_CONTEXT decryptionCtx;
+ #define IDX_SET_MOTION_EVENT 10
+ #define IDX_SET_RGB_LED 11
+ #define IDX_DS_ADAPTIVE_TRIGGERS 12
++#define IDX_VIDEO_PARAMS_RESULT 13
+ 
+ #define CONTROL_STREAM_TIMEOUT_SEC 10
+ #define CONTROL_STREAM_LINGER_TIMEOUT_SEC 2
+@@ -173,6 +175,7 @@ static const short packetTypesGen3[] = {
+     -1,     // Set motion event (unused)
+     -1,     // Set RGB LED (unused)
+     -1,     // Set Adaptive Triggers (unused)
++    -1,     // Video params result (unused)
+ };
+ static const short packetTypesGen4[] = {
+     0x0606, // Request IDR frame
+@@ -188,6 +191,7 @@ static const short packetTypesGen4[] = {
+     -1,     // Set motion event (unused)
+     -1,     // Set RGB LED (unused)
+     -1,     // Set Adaptive Triggers (unused)
++    -1,     // Video params result (unused)
+ };
+ static const short packetTypesGen5[] = {
+     0x0305, // Start A
+@@ -203,6 +207,7 @@ static const short packetTypesGen5[] = {
+     -1,     // Set motion event (unused)
+     -1,     // Set RGB LED (unused)
+     -1,     // Set Adaptive Triggers (unused)
++    -1,     // Video params result (unused)
+ };
+ static const short packetTypesGen7[] = {
+     0x0305, // Start A
+@@ -218,6 +223,7 @@ static const short packetTypesGen7[] = {
+     -1,     // Set motion event (unused)
+     -1,     // Set RGB LED (unused)
+     -1,     // Set Adaptive Triggers (unused)
++    -1,     // Video params result (unused)
+ };
+ static const short packetTypesGen7Enc[] = {
+     0x0302, // Request IDR frame
+@@ -233,6 +239,7 @@ static const short packetTypesGen7Enc[] = {
+     0x5501, // Set motion event (Sunshine protocol extension)
+     0x5502, // Set RGB LED (Sunshine protocol extension)
+     0x5503, // Set Adaptive Triggers (Sunshine protocol extension)
++    0x0304, // Live video params result (Sunshine protocol extension)
+ };
+ 
+ static const char requestIdrFrameGen3[] = { 0, 0 };
+@@ -1199,6 +1206,13 @@ static void asyncCallbackThreadFunc(void* context) {
+                                                   queuedCb->data.dsAdaptiveTrigger.left,
+                                                   queuedCb->data.dsAdaptiveTrigger.right);
+             break;
++        case IDX_VIDEO_PARAMS_RESULT:
++            // Live video parameter results are infrequent and cannot be batched.
++            // This result is the single, terminal reply to a LiSendVideoParams() request.
++            if (ListenerCallbacks.videoParamsResult != NULL) {
++                ListenerCallbacks.videoParamsResult(&queuedCb->data.videoParamsResult);
++            }
++            break;
+         default:
+             // Unhandled packet type from queueAsyncCallback()
+             LC_ASSERT(false);
+@@ -1215,7 +1229,8 @@ static bool needsAsyncCallback(unsigned short packetType) {
+            packetType == packetTypes[IDX_SET_MOTION_EVENT] ||
+            packetType == packetTypes[IDX_SET_RGB_LED] ||
+            packetType == packetTypes[IDX_HDR_INFO] ||
+-           packetType == packetTypes[IDX_DS_ADAPTIVE_TRIGGERS];
++           packetType == packetTypes[IDX_DS_ADAPTIVE_TRIGGERS] ||
++           packetType == packetTypes[IDX_VIDEO_PARAMS_RESULT];
+ }
+ 
+ static void queueAsyncCallback(PNVCTL_ENET_PACKET_HEADER_V1 ctlHdr, int packetLength) {
+@@ -1276,6 +1291,33 @@ static void queueAsyncCallback(PNVCTL_ENET_PACKET_HEADER_V1 ctlHdr, int packetLe
+         BbGetBytes(&bb, queuedCb->data.dsAdaptiveTrigger.right, DS_EFFECT_PAYLOAD_SIZE);
+         queuedCb->typeIndex = IDX_DS_ADAPTIVE_TRIGGERS;
+     }
++    else if (ctlHdr->type == packetTypes[IDX_VIDEO_PARAMS_RESULT]) {
++        LI_VIDEO_PARAMS_RESULT* result = &queuedCb->data.videoParamsResult;
++
++        if (packetLength - (int)sizeof(*ctlHdr) < SS_LIVE_VIDEO_PARAMS_RESULT_PAYLOAD_SIZE) {
++            Limelog("Discarding runt video params result: %d < %d\n",
++                    packetLength - (int)sizeof(*ctlHdr), SS_LIVE_VIDEO_PARAMS_RESULT_PAYLOAD_SIZE);
++            free(queuedCb);
++            return;
++        }
++
++        memset(result, 0, sizeof(*result));
++        BbGet16(&bb, &result->requestId);
++        BbGet8(&bb, &result->status);
++        BbGet8(&bb, &result->reason);
++        BbGet32(&bb, &result->flags);
++        BbGet32(&bb, &result->effectiveBitrateKbps);
++        BbGet32(&bb, &result->effectiveFpsX100);
++        BbGet16(&bb, &result->effectiveWidth);
++        BbGet16(&bb, &result->effectiveHeight);
++        BbGetBytes(&bb, (uint8_t*)result->reasonText, LI_VIDEO_PARAMS_REASON_TEXT_LENGTH);
++
++        // Reason text is a fixed-size ASCII field; force NUL termination even
++        // if a host fills every byte.
++        result->reasonText[LI_VIDEO_PARAMS_REASON_TEXT_LENGTH - 1] = '\0';
++
++        queuedCb->typeIndex = IDX_VIDEO_PARAMS_RESULT;
++    }
+     else {
+         // Unhandled packet type from needsAsyncCallback()
+         LC_ASSERT(false);
+@@ -1942,6 +1984,52 @@ bool isControlDataInTransit(void) {
+     return ret;
+ }
+ 
++int LiSendVideoParams(uint16_t requestId, uint32_t bitrateKbps, uint32_t fpsX100,
++                      uint16_t width, uint16_t height, uint32_t flags) {
++    char payload[SS_LIVE_VIDEO_PARAMS_REQUEST_PAYLOAD_SIZE];
++    BYTE_BUFFER byteBuffer;
++    bool connected;
++
++    // This is a Sunshine protocol extension. Refusing to send the request to
++    // hosts that did not advertise it (GFE, older Sunshine) keeps their control
++    // stream completely untouched.
++    if (!(LiGetHostFeatureFlags() & LI_FF_LIVE_VIDEO_PARAMS)) {
++        return LI_ERR_UNSUPPORTED;
++    }
++
++    // The request type only exists on the ENet-based gen 5+ control stream
++    if (AppVersionQuad[0] < 5) {
++        return LI_ERR_UNSUPPORTED;
++    }
++
++    if (requestId == 0 || flags != 0) {
++        return -1;
++    }
++
++    PltLockMutex(&enetMutex);
++    connected = (client != NULL && peer != NULL && peer->state == ENET_PEER_STATE_CONNECTED);
++    PltUnlockMutex(&enetMutex);
++    if (!connected) {
++        return -1;
++    }
++
++    BbInitializeWrappedBuffer(&byteBuffer, payload, 0, sizeof(payload), BYTE_ORDER_LITTLE);
++    BbPut16(&byteBuffer, requestId);
++    BbPut16(&byteBuffer, (width != 0 || height != 0) ? SS_LIVE_VIDEO_PARAMS_FLAG_RESOLUTION : 0);
++    BbPut32(&byteBuffer, bitrateKbps);
++    BbPut32(&byteBuffer, fpsX100);
++    BbPut16(&byteBuffer, width);
++    BbPut16(&byteBuffer, height);
++    BbPut32(&byteBuffer, 0); // Reserved, must be zero
++
++    if (!sendMessageAndForget(SS_LIVE_VIDEO_PARAMS_REQUEST_PTYPE, sizeof(payload), payload,
++                              CTRL_CHANNEL_URGENT, ENET_PACKET_FLAG_RELIABLE, false)) {
++        return LastSocketFail();
++    }
++
++    return 0;
++}
++
+ bool LiGetEstimatedRttInfo(uint32_t* estimatedRtt, uint32_t* estimatedRttVariance) {
+     // Opportunistically update the cached RTT stats if nobody is using ENet right now
+     if (PltTryLockMutex(&enetMutex)) {
+diff --git a/src/FakeCallbacks.c b/src/FakeCallbacks.c
+index 29fdf18..95eadb1 100644
+--- a/src/FakeCallbacks.c
++++ b/src/FakeCallbacks.c
+@@ -41,6 +41,7 @@ static void fakeClRumbleTriggers(uint16_t controllerNumber, uint16_t leftTrigger
+ static void fakeClSetMotionEventState(uint16_t controllerNumber, uint8_t motionType, uint16_t reportRateHz) {}
+ static void fakeClSetAdaptiveTriggers(uint16_t controllerNumber, uint8_t eventFlags, uint8_t typeLeft, uint8_t typeRight, uint8_t *left, uint8_t *right) {};
+ static void fakeClSetControllerLED(uint16_t controllerNumber, uint8_t r, uint8_t g, uint8_t b) {}
++static void fakeClVideoParamsResult(const LI_VIDEO_PARAMS_RESULT *result) {}
+ 
+ static CONNECTION_LISTENER_CALLBACKS fakeClCallbacks = {
+     .stageStarting = fakeClStageStarting,
+@@ -56,6 +57,7 @@ static CONNECTION_LISTENER_CALLBACKS fakeClCallbacks = {
+     .setMotionEventState = fakeClSetMotionEventState,
+     .setControllerLED = fakeClSetControllerLED,
+     .setAdaptiveTriggers = fakeClSetAdaptiveTriggers,
++    .videoParamsResult = fakeClVideoParamsResult,
+ };
+ 
+ void fixupMissingCallbacks(PDECODER_RENDERER_CALLBACKS* drCallbacks, PAUDIO_RENDERER_CALLBACKS* arCallbacks,
+@@ -146,5 +148,8 @@ void fixupMissingCallbacks(PDECODER_RENDERER_CALLBACKS* drCallbacks, PAUDIO_REND
+         if ((*clCallbacks)->setAdaptiveTriggers == NULL) {
+             (*clCallbacks)->setAdaptiveTriggers = fakeClSetAdaptiveTriggers;
+         }
++        if ((*clCallbacks)->videoParamsResult == NULL) {
++            (*clCallbacks)->videoParamsResult = fakeClVideoParamsResult;
++        }
+     }
+ }
+diff --git a/src/Limelight-internal.h b/src/Limelight-internal.h
+index d41a55c..9220a54 100644
+--- a/src/Limelight-internal.h
++++ b/src/Limelight-internal.h
+@@ -88,6 +88,22 @@ extern uint32_t EncryptionFeaturesEnabled;
+ #define ML_FF_FEC_STATUS 0x01 // Client sends SS_FRAME_FEC_STATUS for frame losses
+ #define ML_FF_SESSION_ID_V1 0x02 // Client supports X-SS-Ping-Payload and X-SS-Connect-Data
+ 
++// Sunshine live video parameter control messages (Sunshine protocol extension).
++// The client sends SS_LIVE_VIDEO_PARAMS_REQUEST_PTYPE on the control stream and
++// the host replies with SS_LIVE_VIDEO_PARAMS_RESULT_PTYPE. Both messages are only
++// used when the host advertised LI_FF_LIVE_VIDEO_PARAMS in the
++// x-ss-general.featureFlags RTSP attribute, so hosts that predate the feature
++// never receive the request type.
++#define SS_LIVE_VIDEO_PARAMS_REQUEST_PTYPE 0x0303
++#define SS_LIVE_VIDEO_PARAMS_RESULT_PTYPE  0x0304
++
++// Wire flag on the request: the width/height fields carry a resolution intent
++#define SS_LIVE_VIDEO_PARAMS_FLAG_RESOLUTION 0x01
++
++// Fixed wire payload sizes in bytes (little endian)
++#define SS_LIVE_VIDEO_PARAMS_REQUEST_PAYLOAD_SIZE 20
++#define SS_LIVE_VIDEO_PARAMS_RESULT_PAYLOAD_SIZE  60
++
+ #define UDP_RECV_POLL_TIMEOUT_MS 100
+ 
+ // At this value or above, we will request high quality audio unless CAPABILITY_SLOW_OPUS_DECODER
+diff --git a/src/Limelight.h b/src/Limelight.h
+index 552d54a..c11201f 100644
+--- a/src/Limelight.h
++++ b/src/Limelight.h
+@@ -487,6 +487,105 @@ typedef void(*ConnListenerSetAdaptiveTriggers)(uint16_t controllerNumber, uint8_
+ // This callback is invoked to set a controller's RGB LED (if present).
+ typedef void(*ConnListenerSetControllerLED)(uint16_t controllerNumber, uint8_t r, uint8_t g, uint8_t b);
+ 
++// Maximum size (including the NUL terminator) of the ASCII reason text carried
++// in LI_VIDEO_PARAMS_RESULT::reasonText. Hosts only send printable ASCII, so
++// clients may interpret the bytes as ISO-8859-1/ASCII without conversion.
++#define LI_VIDEO_PARAMS_REASON_TEXT_LENGTH 40
++
++// Status values for LI_VIDEO_PARAMS_RESULT::status. Every request produces
++// exactly one result callback; the callback is always terminal:
++//
++//   LI_VIDEO_PARAMS_STATUS_APPLIED  - the new parameters are in effect and the
++//                                     host encoder kept running without restart.
++//   LI_VIDEO_PARAMS_STATUS_ACCEPTED - the host accepted the request and applied
++//                                     it by briefly restarting its internal
++//                                     encoder session (the client connection and
++//                                     decoder are NOT reset and no reconnect is
++//                                     needed; the video may pause for a few
++//                                     frames while the host rebuilds the
++//                                     encoder). This is terminal as well.
++//   LI_VIDEO_PARAMS_STATUS_REJECTED - the request was not applied. The previous
++//                                     parameters remain in effect.
++#define LI_VIDEO_PARAMS_STATUS_APPLIED  0
++#define LI_VIDEO_PARAMS_STATUS_ACCEPTED 1
++#define LI_VIDEO_PARAMS_STATUS_REJECTED 2
++
++// Reason values for LI_VIDEO_PARAMS_RESULT::reason. For
++// LI_VIDEO_PARAMS_STATUS_APPLIED and LI_VIDEO_PARAMS_STATUS_ACCEPTED the reason
++// is normally LI_VIDEO_PARAMS_REASON_NONE (ACCEPTED may instead report a
++// non-fatal note such as LI_VIDEO_PARAMS_REASON_RESOLUTION_UNSUPPORTED when the
++// bitrate/framerate part was accepted but the resolution part was not).
++#define LI_VIDEO_PARAMS_REASON_NONE                  0 // No error / no note
++#define LI_VIDEO_PARAMS_REASON_UNSUPPORTED           1 // Feature or parameter unsupported by the host/encoder
++#define LI_VIDEO_PARAMS_REASON_INVALID_VALUE         2 // A requested value was outside the supported range
++#define LI_VIDEO_PARAMS_REASON_BUSY                  3 // Another request is still being applied
++#define LI_VIDEO_PARAMS_REASON_DUPLICATE_REQUEST     4 // requestId was already used (the original result is re-sent)
++#define LI_VIDEO_PARAMS_REASON_STALE_REQUEST         5 // requestId is older than the most recently accepted one
++#define LI_VIDEO_PARAMS_REASON_ENCODER_ERROR         6 // The host encoder failed to apply the parameters
++#define LI_VIDEO_PARAMS_REASON_NOT_STREAMING         7 // No active video stream on the host
++#define LI_VIDEO_PARAMS_REASON_INTERNAL_ERROR        8 // Unexpected host-side failure
++// The requested resolution fields were not applied. The bitrate/framerate
++// fields were still applied when the status is ACCEPTED/APPLIED; a resolution
++// change still requires a short client reconnect on current hosts.
++#define LI_VIDEO_PARAMS_REASON_RESOLUTION_UNSUPPORTED 9
++
++// Bits for LI_VIDEO_PARAMS_RESULT::flags describing how the result was applied.
++#define LI_VP_RESULT_FLAG_APPLIED_IN_PLACE        0x01 // Encoder was reconfigured in place
++#define LI_VP_RESULT_FLAG_NEEDS_ENCODER_RESTART   0x02 // Host restarted its encoder session internally
++#define LI_VP_RESULT_FLAG_RESOLUTION_UNSUPPORTED  0x04 // Requested resolution was ignored
++
++// Result of a LiSendVideoParams() request. This structure is passed to
++// ConnListenerVideoParamsResult by pointer and is only valid for the duration of
++// the callback. Treat it as append-only: new fields may be added at the end in
++// future versions, but the existing layout will not change.
++//
++// effective* fields report the parameters the host is actually using after
++// processing the request. They are informational and may differ from the
++// requested values when the request was clamped by host configuration.
++typedef struct _LI_VIDEO_PARAMS_RESULT {
++    // Echo of the requestId passed to LiSendVideoParams()
++    uint16_t requestId;
++
++    // LI_VIDEO_PARAMS_STATUS_* value (terminal result, see above)
++    uint8_t status;
++
++    // LI_VIDEO_PARAMS_REASON_* value (LI_VIDEO_PARAMS_REASON_NONE when there is no note)
++    uint8_t reason;
++
++    // LI_VP_RESULT_FLAG_* bits
++    uint32_t flags;
++
++    // Effective bitrate in kbps
++    uint32_t effectiveBitrateKbps;
++
++    // Effective maximum framerate in hundredths of a frame per second
++    // (e.g. 6000 for 60.00 fps)
++    uint32_t effectiveFpsX100;
++
++    // Effective stream width in pixels
++    uint16_t effectiveWidth;
++
++    // Effective stream height in pixels
++    uint16_t effectiveHeight;
++
++    // Optional printable ASCII diagnostic message (NUL-terminated, may be empty)
++    char reasonText[LI_VIDEO_PARAMS_REASON_TEXT_LENGTH];
++} LI_VIDEO_PARAMS_RESULT, *PLI_VIDEO_PARAMS_RESULT;
++
++// This callback is invoked when the host replies to a LiSendVideoParams()
++// request. Exactly one result is delivered per successful LiSendVideoParams()
++// call, and it is always terminal (see LI_VIDEO_PARAMS_STATUS_*).
++//
++// The callback runs on the control stream's asynchronous callback thread, so it
++// must not block. Clients are still expected to arm their own timeout when
++// waiting for a result (e.g. one second): a host that does not support the
++// feature, a network hiccup, or connection teardown may prevent a result from
++// ever arriving. If the timeout expires, keep the current stream parameters and
++// do not reconnect; a future request may be attempted with a new requestId.
++//
++// The result pointer is only valid for the duration of the callback.
++typedef void(*ConnListenerVideoParamsResult)(const LI_VIDEO_PARAMS_RESULT *result);
++
+ typedef struct _CONNECTION_LISTENER_CALLBACKS {
+     ConnListenerStageStarting stageStarting;
+     ConnListenerStageComplete stageComplete;
+@@ -501,6 +600,7 @@ typedef struct _CONNECTION_LISTENER_CALLBACKS {
+     ConnListenerSetMotionEventState setMotionEventState;
+     ConnListenerSetControllerLED setControllerLED;
+     ConnListenerSetAdaptiveTriggers setAdaptiveTriggers;
++    ConnListenerVideoParamsResult videoParamsResult;
+ } CONNECTION_LISTENER_CALLBACKS, *PCONNECTION_LISTENER_CALLBACKS;
+ 
+ // Use this function to zero the connection callbacks when allocated on the stack or heap
+@@ -1014,9 +1114,36 @@ bool LiGetHdrMetadata(PSS_HDR_METADATA metadata);
+ // frame, just that an IDR frame will arrive soon.
+ void LiRequestIdrFrame(void);
+ 
++// This function asks a Sunshine host to change the active stream's video parameters without reconnecting.
++// The host applies the change to its running encoder session and replies asynchronously through the
++// ConnListenerVideoParamsResult callback (see LI_VIDEO_PARAMS_RESULT for the status and reason values).
++//
++// requestId must be non-zero and unique among requests that have not produced a result yet. It is echoed
++// back in the result so an application can match results to requests when several are in flight.
++//
++// bitrateKbps is the target video bitrate in kbps (0 = leave unchanged).
++// fpsX100 is the target maximum framerate in hundredths of a frame per second, e.g. 6000 for 60.00 fps
++// (0 = leave unchanged). The effective framerate can be lower than requested if the captured display
++// cannot produce frames that fast.
++// width and height request a new stream resolution. Current hosts do not support resolution changes
++// without a reconnect, so a request carrying a resolution is reported as rejected or accepted with
++// LI_VIDEO_PARAMS_REASON_RESOLUTION_UNSUPPORTED in the result while the bitrate/framerate parts are
++// still applied when possible. Pass 0 for both to leave the resolution unchanged.
++// flags is reserved for future use and must be 0.
++//
++// Returns 0 when the request was queued, LI_ERR_UNSUPPORTED when the host does not advertise
++// LI_FF_LIVE_VIDEO_PARAMS (for example an old Sunshine host or a GFE host), or another negative value
++// when the request could not be sent because the control stream is not connected.
++//
++// Clients should arm a local timeout (e.g. one second) for the result callback. On timeout, keep the
++// current parameters and do not reconnect.
++int LiSendVideoParams(uint16_t requestId, uint32_t bitrateKbps, uint32_t fpsX100,
++                      uint16_t width, uint16_t height, uint32_t flags);
++
+ // This function returns any extended feature flags supported by the host.
+ #define LI_FF_PEN_TOUCH_EVENTS        0x01 // LiSendTouchEvent()/LiSendPenEvent() supported
+ #define LI_FF_CONTROLLER_TOUCH_EVENTS 0x02 // LiSendControllerTouchEvent() supported
++#define LI_FF_LIVE_VIDEO_PARAMS       0x04 // LiSendVideoParams() supported (Sunshine protocol extension)
+ uint32_t LiGetHostFeatureFlags(void);
+ 
+ #ifdef __cplusplus

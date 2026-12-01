@@ -1,0 +1,310 @@
+diff --git a/app/build.gradle b/app/build.gradle
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -11,8 +11,8 @@
+         minSdk 21
+         targetSdk 36
+ 
+-        versionName "12.2-poca.m1.1"
+-        versionCode = 316
++        versionName "12.2-poca.m1.2"
++        versionCode = 317
+ 
+         // Generate native debug symbols to allow Google Play to symbolicate our native crashes
+         ndk.debugSymbolLevel = 'FULL'
+diff --git a/app/src/main/java/com/limelight/poca/PocaClient.java b/app/src/main/java/com/limelight/poca/PocaClient.java
+--- a/app/src/main/java/com/limelight/poca/PocaClient.java
++++ b/app/src/main/java/com/limelight/poca/PocaClient.java
+@@ -5,19 +5,32 @@
+ import org.json.JSONObject;
+ 
+ import java.io.ByteArrayOutputStream;
++import java.io.EOFException;
+ import java.io.IOException;
+ import java.io.InputStream;
+ import java.io.OutputStream;
++import java.net.ConnectException;
++import java.net.MalformedURLException;
++import java.net.SocketTimeoutException;
+ import java.net.URL;
++import java.net.UnknownHostException;
+ import java.nio.charset.StandardCharsets;
++import java.security.cert.CertPathValidatorException;
++import java.security.cert.CertificateException;
++import java.util.Locale;
+ import javax.net.ssl.HttpsURLConnection;
++import javax.net.ssl.SSLException;
++import javax.net.ssl.SSLPeerUnverifiedException;
+ 
+ /** Request-scoped account API. Uses the platform CA and hostname checks, including on LAN. */
+ final class PocaClient {
+     static final String DEFAULT_SERVICE = "https://poca.example.org";
++    private static final String HEALTH = "/api/healthz";
+     final String base;
+     PocaClient(String service) throws IOException {
+-        URL url = new URL(service.trim());
++        URL url;
++        try { url = new URL(service.trim()); }
++        catch (MalformedURLException e) { throw new IOException("请输入有效的 HTTPS 服务地址"); }
+         if (!"https".equals(url.getProtocol()) || url.getHost().isEmpty() || url.getUserInfo() != null ||
+                 url.getQuery() != null || url.getRef() != null) throw new IOException("请输入有效的 HTTPS 服务地址");
+         base = url.toExternalForm().replaceFirst("/+$", "");
+@@ -28,12 +41,44 @@
+         ApiError(int code, String message) { super(message); this.code = code; }
+     }
+ 
++    private static String operation(String path) {
++        switch (path) {
++            case HEALTH: return "匿名自检";
++            case "/api/auth/login": return "账号登录";
++            case "/api/me/devices": return "设备列表";
++            case "/api/me": return "账号身份";
++            case "/api/session/request": return "请求串流授权";
++            default: return "账号服务";
++        }
++    }
++
++    // Platform error messages can contain URLs or server-controlled text. Show fixed labels only.
++    private static String networkReason(IOException error) {
++        String fallback = "网络读写失败";
++        Throwable cause = error;
++        for (int i = 0; cause != null && i < 10; i++, cause = cause.getCause()) {
++            if (cause instanceof UnknownHostException) return "域名解析失败";
++            if (cause instanceof SocketTimeoutException) return "请求超时";
++            if (cause instanceof SSLPeerUnverifiedException || cause instanceof CertificateException || cause instanceof CertPathValidatorException) return "证书校验失败";
++            String detail = cause.getMessage() == null ? "" : cause.getMessage().toLowerCase(Locale.ROOT);
++            if (detail.contains("econnreset") || detail.contains("connection reset")) return "连接被重置";
++            if (cause instanceof EOFException) fallback = "连接提前关闭";
++            else if (cause instanceof SSLException) fallback = "TLS 连接失败";
++            else if (cause instanceof ConnectException) fallback = "无法建立连接";
++        }
++        return fallback;
++    }
++
+     // Only package-owned API paths use this method; redirects never receive the bearer.
+     String request(String method, String path, JSONObject body, String bearer) throws IOException {
+         if (!path.startsWith("/api/") || path.contains("..") || path.indexOf('#') >= 0 || path.indexOf('\\') >= 0)
+             throw new IOException("无效的 API 路径");
+-        HttpsURLConnection conn = (HttpsURLConnection) new URL(base + path).openConnection();
++        boolean health = HEALTH.equals(path);
++        String step = operation(path);
++        int status = -1;
++        HttpsURLConnection conn = null;
+         try {
++            conn = (HttpsURLConnection) new URL(base + path).openConnection();
+             conn.setRequestMethod(method);
+             conn.setInstanceFollowRedirects(false);
+             conn.setConnectTimeout(5000);
+@@ -45,32 +90,63 @@
+                 conn.setDoOutput(true);
+                 try (OutputStream out = conn.getOutputStream()) { out.write(body.toString().getBytes(StandardCharsets.UTF_8)); }
+             }
+-            int status = conn.getResponseCode();
+-            if (status / 100 != 2) {
+-                String reason = status == 401 ? "账号或登录凭据无效" : status == 403 || status == 404 ? "没有访问权限或设备已移除" :
++            status = conn.getResponseCode();
++            if (status < 100) throw new IOException();
++            if (status / 100 != 2 || (health && status != 200)) {
++                String reason = status == 401 ? (path.equals("/api/auth/login") ? "账号或登录凭据无效" : "此请求未获身份认证") : status == 403 ? "没有访问权限" : status == 404 ? "接口或设备不存在" :
+                         status == 409 ? (path.equals("/api/session/request") ? "设备离线或被控端未能接受连接，请刷新后重试" : "当前状态不允许该修改，请刷新后确认") :
+                         status / 100 == 3 ? "服务返回重定向；请检查 HTTPS 地址和网络接入" : "账号服务请求失败";
+-                throw new ApiError(status, reason + " (" + status + ")");
++                throw new ApiError(status, step + "：HTTP " + status + "，" + reason);
+             }
+             try (InputStream in = conn.getInputStream(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+                 byte[] buf = new byte[8192]; int n;
+                 while ((n = in.read(buf)) != -1) {
+-                    if (out.size() + n > (4 << 20)) throw new IOException("服务响应过大");
++                    if (out.size() + n > (health ? 8192 : 4 << 20)) throw new ApiError(status, step + "：HTTP " + status + "，服务响应过大");
+                     out.write(buf, 0, n);
+                 }
+                 return out.toString("UTF-8");
+             }
+-        } finally { conn.disconnect(); }
++        } catch (ApiError e) {
++            throw e;
++        } catch (IOException e) {
++            String phase = status < 100 ? "未收到 HTTP 状态" : "已收到 HTTP " + status + "，读取响应失败";
++            throw new IOException(step + "：" + phase + "（" + networkReason(e) + "）", e);
++        } finally { if (conn != null) conn.disconnect(); }
+     }
+ 
+-    String login(String user, String password) throws IOException, JSONException {
+-        return new JSONObject(request("POST", "/api/auth/login", new JSONObject().put("name",user).put("password",password), null)).getString("token");
++    String healthVersion() throws IOException {
++        String text = request("GET", HEALTH, null, null);
++        try {
++            JSONObject data = new JSONObject(text);
++            Object version = data.opt("version");
++            if ("ok".equals(data.opt("status")) && version instanceof String && ((String)version).matches("[A-Za-z0-9][A-Za-z0-9.+_-]{0,63}")) return (String)version;
++        } catch (JSONException ignored) { /* Do not display unexpected response bodies. */ }
++        throw new IOException("匿名自检：HTTP 200，但返回的不是预期的 PocaRemote 健康数据");
++    }
++
++    static final class Session {
++        final String bearer;
++        final Boolean adminHint; // UI only; the panel and its APIs still verify authorization.
++        Session(String bearer, Boolean adminHint) { this.bearer = bearer; this.adminHint = adminHint; }
++    }
++
++    Session login(String user, String password) throws IOException, JSONException {
++        String text = request("POST", "/api/auth/login", new JSONObject().put("name",user).put("password",password), null);
++        try {
++            JSONObject result = new JSONObject(text), info = result.optJSONObject("user");
++            Object bearer = result.opt("token"), role = info == null ? null : info.opt("role");
++            if (bearer instanceof String && !((String)bearer).isEmpty())
++                return new Session((String)bearer, role instanceof String && !((String)role).isEmpty() ? Boolean.valueOf("admin".equals(role)) : null);
++        } catch (JSONException ignored) { /* Never display a login response or token. */ }
++        throw new IOException("账号登录：已收到响应，但缺少有效的登录凭据");
+     }
+     JSONObject me(String bearer) throws IOException, JSONException {
+         return new JSONObject(request("GET", "/api/me", null, bearer));
+     }
+     JSONArray devices(String bearer) throws IOException, JSONException {
+-        return new JSONArray(request("GET", "/api/me/devices", null, bearer));
++        String text = request("GET", "/api/me/devices", null, bearer);
++        try { return new JSONArray(text); }
++        catch (JSONException ignored) { throw new IOException("设备列表：已收到响应，但设备列表格式不正确"); }
+     }
+     JSONObject grant(long id, String fingerprint, String bearer) throws IOException, JSONException {
+         return new JSONObject(request("POST", "/api/session/request", new JSONObject().put("host_device_id",id).put("client_cert_sha256",fingerprint), bearer));
+diff --git a/app/src/main/java/com/limelight/poca/AccountActivity.java b/app/src/main/java/com/limelight/poca/AccountActivity.java
+--- a/app/src/main/java/com/limelight/poca/AccountActivity.java
++++ b/app/src/main/java/com/limelight/poca/AccountActivity.java
+@@ -5,6 +5,7 @@
+ import android.content.Intent;
+ import android.content.SharedPreferences;
+ import android.os.Bundle;
++import android.os.SystemClock;
+ import android.text.InputType;
+ import android.util.Base64;
+ import android.view.View;
+@@ -32,13 +33,20 @@
+ import java.security.MessageDigest;
+ import java.security.cert.CertificateFactory;
+ import java.security.cert.X509Certificate;
++import java.text.SimpleDateFormat;
++import java.util.Date;
++import java.util.Locale;
+ import java.util.concurrent.Callable;
+ import java.util.concurrent.ExecutorService;
+ import java.util.concurrent.Executors;
++import java.util.concurrent.Future;
+ 
+ /** The v1 launcher. Device IDs, stream addresses and certificate pins come only from pocad. */
+ public final class AccountActivity extends Activity {
+     private final ExecutorService worker = Executors.newSingleThreadExecutor();
++    // An optional role lookup must not block the directory, refresh, or stream actions.
++    private final ExecutorService roles = Executors.newSingleThreadExecutor();
++    private Future<?> roleLookup;
+     private SharedPreferences account;
+     private LinearLayout box;
+     private TextView status;
+@@ -53,9 +61,10 @@
+         super.onStart();
+         if (!busy) { if (account.contains("bearer")) directory(); else loginForm(); }
+     }
+-    @Override protected void onDestroy() { worker.shutdownNow(); super.onDestroy(); }
++    @Override protected void onDestroy() { roles.shutdownNow(); worker.shutdownNow(); super.onDestroy(); }
+ 
+     private void page(String title) {
++        if (roleLookup != null) { roleLookup.cancel(true); roleLookup = null; }
+         ScrollView scroll = new ScrollView(this);
+         box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL);
+         int pad = (int)(20 * getResources().getDisplayMetrics().density);
+@@ -85,7 +94,7 @@
+                     if (ex instanceof PocaClient.ApiError && ((PocaClient.ApiError)ex).code == 401 && account.contains("bearer")) {
+                         account.edit().remove("bearer").apply(); loginForm();
+                     }
+-                    status.setText(ex.getMessage() != null ? ex.getMessage() : "请求失败，请重试");
++                    status.setText(ex instanceof org.json.JSONException ? "服务没有返回预期的数据。" : ex.getMessage() != null ? ex.getMessage() : "请求失败，请重试");
+                 });
+             }
+         });
+@@ -99,15 +108,29 @@
+         password.setSaveEnabled(false);
+         button("登录并查看设备", () -> {
+             String base=server.getText().toString().trim(), name=user.getText().toString().trim(), pass=password.getText().toString();
+-            run("正在登录…", () -> new PocaClient(base).login(name,pass), bearer -> {
+-                account.edit().putString("server",base).putString("user",name).putString("bearer",bearer).apply(); password.setText(""); directory();
++            run("正在登录…", () -> new PocaClient(base).login(name,pass), session -> {
++                account.edit().putString("server",base).putString("user",name).putString("bearer",session.bearer).apply();
++                password.setText(""); directory(session.adminHint);
+             });
+         });
+-    }
+-    private void directory() {
++        button("测试账号服务（不登录）", () -> testService(server.getText().toString().trim()));
++    }
++    private void testService(String service) {
++        run("正在检查 /api/healthz（不发送账号、密码或令牌）…", () -> {
++            String at = new SimpleDateFormat("HH:mm:ss Z", Locale.ROOT).format(new Date());
++            long start = SystemClock.elapsedRealtime();
++            String result;
++            try { result = "匿名自检：HTTP 200，PocaRemote " + new PocaClient(service).healthVersion(); }
++            catch (IOException e) { result = e.getMessage(); } // Anonymous 401 must not clear a signed-in session.
++            return at + " · " + (SystemClock.elapsedRealtime() - start) + " ms\n" + result;
++        }, text -> status.setText(text));
++    }
++    private void directory() { directory(null); }
++    private void directory(Boolean adminFromLogin) {
+         final String service=account.getString("server",""), token=account.getString("bearer","");
+         page("我的设备 · " + account.getString("user",""));
+         button("刷新设备", this::directory);
++        button("测试账号服务（不登录）", () -> testService(service));
+         button(managing ? "完成管理" : "管理设备", () -> { managing = !managing; directory(); });
+         button("串流设置", () -> startActivity(new Intent(this, StreamSettings.class)));
+         button("退出账号", () -> {
+@@ -115,12 +138,8 @@
+             worker.execute(() -> { try { new PocaClient(service).logout(token); } catch (IOException ignored) { /* expires server-side */ } });
+             loginForm();
+         });
+-        run("正在获取本账号设备…", () -> {
+-            PocaClient api = new PocaClient(service);
+-            return new Directory(api.devices(token), "admin".equals(api.me(token).getString("role")));
+-        }, result -> {
+-            if (result.admin) button("服务管理", () -> startActivity(new Intent(this, AdminPanelActivity.class)));
+-            JSONArray rows = result.devices;
++        run("正在获取本账号设备…", () -> new PocaClient(service).devices(token), rows -> {
++            if (Boolean.TRUE.equals(adminFromLogin)) adminButton();
+             status.setText(rows.length()==0 ? "没有设备。请在 Windows 被控端登录同一账号。" : managing ? "选择要从账号移除的设备。" : "点选在线的 Windows 设备开始连接。");
+             for (int i=0;i<rows.length();i++) {
+                 JSONObject d=rows.optJSONObject(i); if (d==null) continue;
+@@ -140,13 +159,30 @@
+                     status.setText("已验证被控端，正在启动串流…"); startActivity(intent);
+                 })).setEnabled(online && approved && supported);
+             }
+-        });
+-    }
+-
+-    private static final class Directory {
+-        final JSONArray devices;
+-        final boolean admin;
+-        Directory(JSONArray devices, boolean admin) { this.devices = devices; this.admin = admin; }
++            if (adminFromLogin == null) checkRole(service, token);
++        });
++    }
++
++    private void adminButton() {
++        button("服务管理", () -> startActivity(new Intent(this, AdminPanelActivity.class)));
++    }
++    private void checkRole(String service, String token) {
++        final LinearLayout target = box;
++        roleLookup = roles.submit(() -> {
++            Boolean admin = null;
++            try { admin = "admin".equals(new PocaClient(service).me(token).getString("role")); }
++            catch (IOException | org.json.JSONException ignored) { /* No management entry unless confirmed. */ }
++            final Boolean result = admin;
++            runOnUiThread(() -> {
++                if (isFinishing() || isDestroyed() || box != target || !token.equals(account.getString("bearer", ""))) return;
++                if (Boolean.TRUE.equals(result)) adminButton();
++                else if (result == null) {
++                    TextView note = new TextView(this);
++                    note.setText("设备列表已加载，管理身份暂未确认；可点「刷新设备」重试。");
++                    box.addView(note);
++                }
++            });
++        });
+     }
+ 
+     private Intent startIntent(String service, String bearer, long id) throws Exception {

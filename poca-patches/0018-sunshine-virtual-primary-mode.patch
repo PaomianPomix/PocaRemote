@@ -1,0 +1,664 @@
+diff --git a/src/poca/virtual_guard_driver.h b/src/poca/virtual_guard_driver.h
+index ab27e7af44a15d0f080ed274c7c9f811cf190a7b..9028417027431f77699a167041bd97821776b9ec 100644
+--- a/src/poca/virtual_guard_driver.h
++++ b/src/poca/virtual_guard_driver.h
+@@ -83,7 +83,8 @@ namespace poca::vda {
+       }
+     }
+ 
+-    std::optional<topo::key> attach(int w, int height, int fps) {
++    /** @brief Create one owned native mode; the public driver ABI expresses refresh in millihertz. */
++    std::optional<topo::key> attach(UINT32 w, UINT32 height, UINT32 millihz) {
+       auto name = device();
+       if (name.empty() || FAILED(CoCreateGuid(&guid))) {
+         return {};
+@@ -97,7 +98,7 @@ namespace poca::vda {
+       if (!command(0x803, nullptr, 0, watchdog, sizeof(watchdog)) || !watchdog[0] || !command(0x8ff, nullptr, 0, version, 4) || version[0] != 0 || version[1] != 2) {
+         return {};
+       }
+-      args a {static_cast<UINT>(w), static_cast<UINT>(height), static_cast<UINT>(fps * 1000), guid, "PocaRemote", "PocaSession"};
++      args a {w, height, millihz, guid, "PocaRemote", "PocaSession"};
+       added result {};
+       created = true;  // remove this GUID even if a partially completed call reports failure
+       if (!command(0x800, &a, sizeof(a), &result, sizeof(result))) {
+diff --git a/src/poca/virtual_guard_mode.h b/src/poca/virtual_guard_mode.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..92894693ca4295f213fd38a234c9f02a56e6d402
+--- /dev/null
++++ b/src/poca/virtual_guard_mode.h
+@@ -0,0 +1,160 @@
++/** @file src/poca/virtual_guard_mode.h
++ * @brief Choose a temporary virtual desktop from the pre-session primary, independently of the stream encoder. */
++#pragma once
++#include "virtual_guard_topology.h"
++
++#include <cstdint>
++#include <limits>
++
++namespace poca::topo {
++  struct desktop_spec {
++    UINT32 width, height;  ///< Oriented desktop pixels, not native panel or encoded dimensions.
++    DISPLAYCONFIG_RATIONAL rate;  ///< Fractional refresh; 0/0 means unspecified.
++    DISPLAYCONFIG_ROTATION rotation;  ///< Rotation used to produce the desktop dimensions.
++  };
++
++  /** @brief Resolve a source mode from this snapshot only. CCD indices are not portable between queries. */
++  inline const DISPLAYCONFIG_SOURCE_MODE *pixels(const graph &g, const path &p) {
++    const auto i = p.sourceInfo.modeInfoIdx;
++    if (i >= g.modes.size()) {
++      return nullptr;
++    }
++    const auto &m = g.modes[i];
++    return m.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE && id(m.adapterId, m.id) == source(p) && m.sourceMode.width && m.sourceMode.height ? &m.sourceMode : nullptr;
++  }
++
++  /** @brief The source at (0,0) is primary. CCD priority breaks ties between targets cloning that same source. */
++  inline std::optional<desktop_spec> primary_desktop(const graph &before) {
++    std::optional<desktop_spec> result;
++    key primary {};
++    for (const auto &p : before.paths) {
++      const auto *s = pixels(before, p);
++      if (!s || s->position.x || s->position.y) {
++        continue;
++      }
++      if (result) {
++        if (source(p) != primary) {
++          return {};  // Two unrelated sources at the origin: don't guess.
++        }
++        continue;
++      }
++      primary = source(p);
++      auto r = p.targetInfo.refreshRate;
++      auto rotation = p.targetInfo.rotation;
++      result = desktop_spec {s->width, s->height, r.Numerator && r.Denominator ? r : DISPLAYCONFIG_RATIONAL {}, rotation >= DISPLAYCONFIG_ROTATION_IDENTITY && rotation <= DISPLAYCONFIG_ROTATION_ROTATE270 ? rotation : DISPLAYCONFIG_ROTATION_IDENTITY};
++    }
++    return result;
++  }
++
++  struct plug_spec {
++    UINT32 width, height, millihz;  ///< Native (pre-rotation) dynamic-monitor mode, in the SudoVDA wire units.
++  };
++
++  /** @brief Advertise a primary-sized native mode for dynamic monitors. Keep bounded stream defaults only for missing information. */
++  inline std::optional<plug_spec> plug_desktop(const std::optional<desktop_spec> &d, int w, int h, int fps) {
++    if (w < 320 || w > 4096 || h < 240 || h > 4096 || fps < 1 || fps > 240) {
++      return {};
++    }
++    plug_spec out {static_cast<UINT32>(w), static_cast<UINT32>(h), static_cast<UINT32>(fps * 1000)};
++    if (d) {
++      out.width = d->width;
++      out.height = d->height;
++      if (d->rotation == DISPLAYCONFIG_ROTATION_ROTATE90 || d->rotation == DISPLAYCONFIG_ROTATION_ROTATE270) {
++        std::swap(out.width, out.height);
++      }
++      if (d->rate.Denominator) {
++        const auto mhz = (std::uint64_t(d->rate.Numerator) * 1000 + d->rate.Denominator / 2) / d->rate.Denominator;
++        if (mhz && mhz <= (std::numeric_limits<UINT32>::max)()) {
++          out.millihz = static_cast<UINT32>(mhz);
++        }
++      }
++    }
++    return out;
++  }
++
++  struct extension_plan {
++    graph layout;  ///< Original paths plus exactly one independent virtual path.
++    bool negotiate;  ///< True only for the legacy, driver-default fallback.
++  };
++
++  /** @brief Validate matching pixels and Hz, then the same pixels at a driver-selected Hz, then the previous driver default. */
++  template<class Validate>
++  std::optional<extension_plan> plan_extension(const graph &before, const path &extra, const std::optional<desktop_spec> &primary, Validate validate_mode) {
++    if (before.paths.empty() || !extra.targetInfo.targetAvailable) {
++      return {};
++    }
++    auto legacy = extend(before, extra);
++    std::int64_t edge = (std::numeric_limits<LONG>::min)();
++    LONG top = 0;
++    for (const auto &p : before.paths) {
++      const auto *s = pixels(before, p);
++      if (!s || source(p) == source(extra) || target(p) == target(extra)) {
++        return {};
++      }
++      const auto right = std::int64_t(s->position.x) + s->width;
++      if (right > edge) {
++        edge = right;
++        top = s->position.y;
++      }
++    }
++    if (primary && edge + primary->width <= (std::numeric_limits<LONG>::max)() && std::int64_t(top) + primary->height <= (std::numeric_limits<LONG>::max)()) {
++      auto matched = legacy;
++      auto &v = matched.paths.back();
++      v.sourceInfo.modeInfoIdx = static_cast<UINT32>(matched.modes.size());
++      mode m {};
++      m.infoType = DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE;
++      m.adapterId = v.sourceInfo.adapterId;
++      m.id = v.sourceInfo.id;
++      m.sourceMode = {primary->width, primary->height, DISPLAYCONFIG_PIXELFORMAT_32BPP, {static_cast<LONG>(edge), top}};
++      matched.modes.push_back(m);
++      // The IDD supplies its own target timing. Never copy a physical adapter's target mode or mode index.
++      v.targetInfo.rotation = primary->rotation;
++      v.targetInfo.scaling = DISPLAYCONFIG_SCALING_IDENTITY;
++      // Request a progressive IDD mode for an explicit rate; use unspecified ordering with 0/0.
++      v.targetInfo.scanLineOrdering = DISPLAYCONFIG_SCANLINE_ORDERING_PROGRESSIVE;
++      v.targetInfo.refreshRate = primary->rate;
++      if (v.targetInfo.refreshRate.Numerator && validate_mode(matched, false)) {
++        return extension_plan {std::move(matched), false};
++      }
++      v.targetInfo.refreshRate = {};
++      v.targetInfo.scanLineOrdering = DISPLAYCONFIG_SCANLINE_ORDERING_UNSPECIFIED;
++      if (validate_mode(matched, false)) {
++        return extension_plan {std::move(matched), false};
++      }
++    }
++    if (validate_mode(legacy, true)) {
++      return extension_plan {std::move(legacy), true};
++    }
++    return {};
++  }
++
++  /** @brief Test two oriented desktop rectangles for overlap without overflowing signed coordinates. */
++  inline bool overlap(const DISPLAYCONFIG_SOURCE_MODE &a, const DISPLAYCONFIG_SOURCE_MODE &b) {
++    return a.position.x < std::int64_t(b.position.x) + b.width && b.position.x < std::int64_t(a.position.x) + a.width && a.position.y < std::int64_t(b.position.y) + b.height && b.position.y < std::int64_t(a.position.y) + a.height;
++  }
++
++  /** @brief Read back an independent, non-overlapping virtual surface, only if the entire original desktop is still intact. */
++  inline const DISPLAYCONFIG_SOURCE_MODE *extended_pixels(const graph &before, key own, const graph &actual) {
++    graph rest = actual;
++    if (std::erase_if(rest.paths, [&](const path &p) {
++          return target(p) == own;
++        }) != 1 ||
++        !same_layout(before, rest)) {
++      return nullptr;
++    }
++    const auto it = std::find_if(actual.paths.begin(), actual.paths.end(), [&](const path &p) {
++      return target(p) == own;
++    });
++    const auto *active = pixels(actual, *it);
++    if (!active) {
++      return nullptr;
++    }
++    for (const auto &p : rest.paths) {
++      const auto *s = pixels(rest, p);
++      if (!s || source(p) == source(*it) || overlap(*active, *s)) {
++        return nullptr;
++      }
++    }
++    return active;
++  }
++}  // namespace poca::topo
+diff --git a/src/poca/virtual_guard_topology.h b/src/poca/virtual_guard_topology.h
+index fd662118d3c12fddaa10b6cb6a1582b85d368a2b..2abd51658c01dff7d8a74cf0c39d5ac4eaaba8f0 100644
+--- a/src/poca/virtual_guard_topology.h
++++ b/src/poca/virtual_guard_topology.h
+@@ -229,16 +229,23 @@ namespace poca::topo {
+     return true;
+   }
+ 
+-  /** @brief Validate before applying; never change the user's saved display profile. */
+-  inline bool apply(graph g, bool negotiate = false) {
++  /** @brief Submit one CCD validation or transient application; never save a display profile. */
++  inline bool configure(graph &g, UINT32 op, bool negotiate) {
+     if (g.paths.empty()) {
+       return false;
+     }
+-    UINT32 flags = SDC_USE_SUPPLIED_DISPLAY_CONFIG | (negotiate ? SDC_ALLOW_CHANGES : 0);
+-    auto run = [&](UINT32 op) {
+-      return SetDisplayConfig(static_cast<UINT32>(g.paths.size()), g.paths.data(), static_cast<UINT32>(g.modes.size()), g.modes.empty() ? nullptr : g.modes.data(), flags | op) == ERROR_SUCCESS;
+-    };
+-    return run(SDC_VALIDATE) && run(SDC_APPLY);
++    UINT32 flags = op | SDC_USE_SUPPLIED_DISPLAY_CONFIG | (negotiate ? SDC_ALLOW_CHANGES : 0);
++    return SetDisplayConfig(static_cast<UINT32>(g.paths.size()), g.paths.data(), static_cast<UINT32>(g.modes.size()), g.modes.empty() ? nullptr : g.modes.data(), flags) == ERROR_SUCCESS;
++  }
++
++  /** @brief Test a mode without changing the desktop, including during local diagnostics. */
++  inline bool validate(graph g, bool negotiate = false) {
++    return configure(g, SDC_VALIDATE, negotiate);
++  }
++
++  /** @brief Revalidate immediately before a transient display write. */
++  inline bool apply(graph g, bool negotiate = false) {
++    return configure(g, SDC_VALIDATE, negotiate) && configure(g, SDC_APPLY, negotiate);
+   }
+ 
+   inline bool independent(const graph &g, key own, const std::wstring &identity, int *screen = nullptr) {
+diff --git a/tests/fixtures/poca_guard_backend.h b/tests/fixtures/poca_guard_backend.h
+index 71ed4ae67dc281ab2afd72db8bf13f160404e90d..0ca83142c25f8a56fba0aab6f4734a70ca9bee7e 100644
+--- a/tests/fixtures/poca_guard_backend.h
++++ b/tests/fixtures/poca_guard_backend.h
+@@ -24,6 +24,7 @@ namespace poca::fixture {
+     p.sourceInfo.modeInfoIdx = 0;
+     p.targetInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+     p.targetInfo.outputTechnology = DISPLAYCONFIG_OUTPUT_TECHNOLOGY_HDMI;
++    p.targetInfo.rotation = DISPLAYCONFIG_ROTATION_IDENTITY;
+     p.targetInfo.targetAvailable = TRUE;
+     p.flags = DISPLAYCONFIG_PATH_ACTIVE;
+     return p;
+@@ -37,9 +38,11 @@ namespace poca::fixture {
+       topo::mode m {};
+       m.infoType = DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE;
+       m.id = p.sourceInfo.id;
+-      m.sourceMode.width = 1600;
+-      m.sourceMode.height = 900;
+-      m.sourceMode.position = {static_cast<LONG>((m.id - 1) * 1600), 0};
++      // First enumerated is not primary, and neither monitor has the client's 1920x1080@60 mode.
++      m.sourceMode.width = m.id == 1 ? 1600 : 2560;
++      m.sourceMode.height = m.id == 1 ? 900 : 1440;
++      m.sourceMode.position = {m.id == 1 ? -1600 : 0, 0};
++      p.targetInfo.refreshRate = m.id == 1 ? DISPLAYCONFIG_RATIONAL {75, 1} : DISPLAYCONFIG_RATIONAL {60000, 1001};
+       g.modes.push_back(m);
+     }
+     return g;
+@@ -54,6 +57,13 @@ namespace poca::fixture {
+     }
+   }
+ 
++  /** @brief Record only the fixture desktop at each transition, separately from the lifetime assertions. */
++  inline void mode_trace(const char *phase, UINT32 w, UINT32 h, DISPLAYCONFIG_RATIONAL hz) {
++    if (const auto *log = getenv("POCA_FIXTURE_LOG")) {
++      std::ofstream(std::string(log) + ".modes", std::ios::app) << phase << ' ' << w << 'x' << h << ' ' << hz.Numerator << '/' << hz.Denominator << '\n';
++    }
++  }
++
+   inline std::optional<graph> query(UINT32 flags) {
+     auto g = current;
+     if (flags == QDC_ALL_PATHS && plugged) {
+@@ -63,11 +73,11 @@ namespace poca::fixture {
+   }
+ 
+   inline bool dedicated(const path &p) {
+-    return scenario() == "cold-slot" && p.targetInfo.id == 3;
++    return (scenario() == "cold-slot" || scenario().starts_with("slot-")) && p.targetInfo.id == 3;
+   }
+ 
+   inline std::optional<path> spare(const graph &, const graph &) {
+-    if (scenario() == "cold-slot") {
++    if (dedicated(output(3))) {
+       return output(3);
+     }
+     return {};
+@@ -80,7 +90,8 @@ namespace poca::fixture {
+   struct dynamic_monitor {
+     bool own {};
+ 
+-    std::optional<key> attach(int, int, int) {
++    std::optional<key> attach(UINT32 w, UINT32 h, UINT32 millihz) {
++      mode_trace("plug", w, h, {millihz, 1000});
+       record("plug-owned");
+       own = plugged = true;
+       return target(output(3));
+@@ -114,6 +125,16 @@ namespace poca::fixture {
+     return true;
+   }
+ 
++  /** @brief Simulate the driver's strict and fallback modes; never call the real CCD validator. */
++  inline bool validate(const graph &g, bool negotiate) {
++    const auto &p = g.paths.back();
++    auto s = topo::pixels(g, p);
++    if (negotiate) {
++      return !s && scenario() != "slot-unavailable";
++    }
++    return s && scenario() != "slot-unavailable" && scenario() != "slot-size-fallback" && (scenario() != "slot-rate-fallback" || !p.targetInfo.refreshRate.Numerator);
++  }
++
+   inline bool apply(graph g, bool = false) {
+     auto ids = targets(g);
+     bool owns = ids.contains(target(output(3)));
+@@ -128,16 +149,37 @@ namespace poca::fixture {
+         if (!owns && scenario() == "bad-layout") {
+           ++g.modes[p.sourceInfo.modeInfoIdx].sourceMode.position.x;
+         }
++        if (owns && p.targetInfo.id == 3 && scenario() == "slot-substitute") {
++          auto &s = g.modes[p.sourceInfo.modeInfoIdx].sourceMode;
++          s.width = 1280;
++          s.height = 720;
++        }
++        if (owns && p.targetInfo.id == 2 && scenario() == "slot-physical-drift") {
++          ++g.modes[p.sourceInfo.modeInfoIdx].sourceMode.position.y;
++        }
++        if (owns && p.targetInfo.id == 3 && !p.targetInfo.refreshRate.Denominator) {
++          p.targetInfo.refreshRate = {60, 1};
++        }
+         continue;
+       }
+       p.sourceInfo.modeInfoIdx = static_cast<UINT32>(g.modes.size());
+       topo::mode m {};
+       m.id = p.sourceInfo.id;
+       m.infoType = DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE;
+-      m.sourceMode.position = {static_cast<LONG>(m.id * 100), 0};
++      m.sourceMode = {800, 600, DISPLAYCONFIG_PIXELFORMAT_32BPP, {2560, 0}};
++      p.targetInfo.refreshRate = {60, 1};
+       g.modes.push_back(m);
+     }
+     current = g;
++    if (owns) {
++      const auto &v = g.paths.back();
++      const auto *s = topo::pixels(g, v);
++      if (s) {
++        mode_trace(ids.size() == 1 ? "private" : "extend", s->width, s->height, v.targetInfo.refreshRate);
++      }
++    } else if (auto d = topo::primary_desktop(g)) {
++      mode_trace("restore", d->width, d->height, d->rate);
++    }
+     record(owns ? (ids.size() == 1 ? "only-virtual" : "extended") : "physical-original");
+     return true;
+   }
+diff --git a/tests/unit/test_poca_displays.cpp b/tests/unit/test_poca_displays.cpp
+index 3208f308f790cdf1957338b00482cdceeab7da8d..014a39093a73c47b0fceb4ad2b9589bf34609834 100644
+--- a/tests/unit/test_poca_displays.cpp
++++ b/tests/unit/test_poca_displays.cpp
+@@ -21,7 +21,7 @@
+ #include "src/video.h"
+ #ifdef _WIN32
+   #include "src/nvenc/nvenc_dynamic_factory.h"
+-  #include "src/poca/virtual_guard_topology.h"
++  #include "src/poca/virtual_guard_mode.h"
+ #endif
+ 
+ namespace {
+@@ -310,4 +310,153 @@ TEST(PocaDisplays, PrivateTopologyKeepsOnlyTheOwnedTargetAtDesktopOrigin) {
+   EXPECT_FALSE(t::only(original, t::target(v)));
+   EXPECT_FALSE(t::only(original, t::key {0, 0, 99}));
+ }
++
++namespace {
++  namespace t = poca::topo;
++
++  /** @brief CCD fixture with an unrelated monitor to the right and a rotated primary on another adapter. */
++  t::graph original_monitors() {
++    t::graph g;
++    for (UINT32 i = 0; i < 2; ++i) {
++      t::path p {};
++      p.sourceInfo.adapterId.LowPart = p.targetInfo.adapterId.LowPart = 12 + i;
++      p.sourceInfo.id = 0;  // Same numeric source ID, different LUIDs.
++      p.targetInfo.id = 7;
++      p.sourceInfo.modeInfoIdx = i;
++      p.targetInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
++      p.targetInfo.rotation = i ? DISPLAYCONFIG_ROTATION_ROTATE90 : DISPLAYCONFIG_ROTATION_IDENTITY;
++      p.targetInfo.refreshRate = i ? DISPLAYCONFIG_RATIONAL {60000, 1001} : DISPLAYCONFIG_RATIONAL {144, 1};
++      p.targetInfo.targetAvailable = TRUE;
++      t::mode m {};
++      m.infoType = DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE;
++      m.adapterId = p.sourceInfo.adapterId;
++      m.id = p.sourceInfo.id;
++      m.sourceMode = i ? DISPLAYCONFIG_SOURCE_MODE {1440, 2560, DISPLAYCONFIG_PIXELFORMAT_32BPP, {0, 0}} : DISPLAYCONFIG_SOURCE_MODE {1920, 1080, DISPLAYCONFIG_PIXELFORMAT_32BPP, {1440, -80}};
++      g.paths.push_back(p);
++      g.modes.push_back(m);
++    }
++    return g;
++  }
++
++  /** @brief Detached independent target with deliberately stale indices from QDC_ALL_PATHS. */
++  t::path detached_monitor() {
++    t::path v {};
++    v.sourceInfo.adapterId.LowPart = v.targetInfo.adapterId.LowPart = 77;
++    v.sourceInfo.modeInfoIdx = 88;
++    v.targetInfo.modeInfoIdx = 99;
++    v.targetInfo.targetAvailable = TRUE;
++    return v;
++  }
++}  // namespace
++
++TEST(PocaDisplays, PreAttachPrimaryUsesOrientedDesktopPixelsAndFractionalHzNotFirstPathOrStream) {
++  auto g = original_monitors();
++  auto primary = t::primary_desktop(g);
++  ASSERT_TRUE(primary);
++  EXPECT_EQ(primary->width, 1440u);
++  EXPECT_EQ(primary->height, 2560u);
++  auto plug = t::plug_desktop(primary, 1280, 720, 30);
++  ASSERT_TRUE(plug);
++  EXPECT_EQ(plug->width, 2560u);
++  EXPECT_EQ(plug->height, 1440u);
++  EXPECT_EQ(plug->millihz, 59940u);
++  auto clone = g.paths.back();
++  clone.targetInfo.id++;
++  g.paths.push_back(clone);
++  EXPECT_TRUE(t::primary_desktop(g));
++  g.modes[0].sourceMode.position = {0, 0};
++  EXPECT_FALSE(t::primary_desktop(g));  // Unrelated source at the same origin.
++  g = original_monitors();
++  g.modes[1].adapterId = g.modes[0].adapterId;
++  EXPECT_FALSE(t::primary_desktop(g));
++  g.paths.back().sourceInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
++  EXPECT_EQ(t::pixels(g, g.paths.back()), nullptr);
++  EXPECT_FALSE(t::plug_desktop({}, 0, 720, 60));
++  auto fallback = t::plug_desktop({}, 1280, 720, 30);
++  ASSERT_TRUE(fallback);
++  EXPECT_EQ(fallback->width, 1280u);
++  EXPECT_EQ(fallback->millihz, 30000u);
++  primary->rate = {};
++  auto no_rate = t::plug_desktop(primary, 1280, 720, 30);
++  ASSERT_TRUE(no_rate);
++  EXPECT_EQ(no_rate->width, 2560u);
++  EXPECT_EQ(no_rate->millihz, 30000u);
++}
++
++TEST(PocaDisplays, ExtensionPlansOnlyOwnedSourceModeAndLeavesOriginalTimingAndStreamAlone) {
++  auto before = original_monitors();
++  auto extra = detached_monitor();
++  auto plan = t::plan_extension(before, extra, t::primary_desktop(before), [](const t::graph &, bool) {
++    return true;
++  });
++  ASSERT_TRUE(plan);
++  EXPECT_FALSE(plan->negotiate);
++  auto &p = plan->layout.paths.back();
++  auto *s = t::extended_pixels(before, t::target(extra), plan->layout);
++  ASSERT_NE(s, nullptr);
++  EXPECT_EQ(s->width, 1440u);
++  EXPECT_EQ(s->height, 2560u);
++  EXPECT_EQ(s->position.x, 3360);
++  EXPECT_EQ(s->position.y, -80);
++  EXPECT_EQ(p.targetInfo.modeInfoIdx, DISPLAYCONFIG_PATH_MODE_IDX_INVALID);
++  EXPECT_EQ(p.targetInfo.rotation, DISPLAYCONFIG_ROTATION_ROTATE90);
++  EXPECT_EQ(p.targetInfo.refreshRate.Numerator, 60000u);
++  EXPECT_EQ(p.targetInfo.refreshRate.Denominator, 1001u);
++  EXPECT_EQ(p.targetInfo.scanLineOrdering, DISPLAYCONFIG_SCANLINE_ORDERING_PROGRESSIVE);
++  EXPECT_EQ(before.paths.size(), 2u);
++  EXPECT_EQ(before.modes.size(), 2u);
++  EXPECT_EQ(before.modes.back().sourceMode.position.x, 0);
++  auto later = plan->layout;
++  later.modes.back().sourceMode.position.x = 3300;  // Overlaps the non-primary physical screen.
++  EXPECT_EQ(t::extended_pixels(before, t::target(extra), later), nullptr);
++  later = plan->layout;
++  later.modes.front().sourceMode.height--;
++  EXPECT_EQ(t::extended_pixels(before, t::target(extra), later), nullptr);
++  later = plan->layout;
++  later.paths.back().sourceInfo.modeInfoIdx = 0;
++  EXPECT_EQ(t::extended_pixels(before, t::target(extra), later), nullptr);
++  EXPECT_EQ(t::extended_pixels(before, t::target(extra), before), nullptr);
++}
++
++TEST(PocaDisplays, ValidatePrefersSamePixelsBeforeNegotiatingAndNeverStealsAnActiveSource) {
++  auto g = original_monitors();
++  auto p = t::primary_desktop(g);
++  auto v = detached_monitor();
++  std::vector<int> attempts;
++  auto ask = [&](int allowed) {
++    attempts.clear();
++    return t::plan_extension(g, v, p, [&](const t::graph &cfg, bool negotiate) {
++      const auto &x = cfg.paths.back();
++      int rank = negotiate ? 3 : x.targetInfo.refreshRate.Numerator ? 1 :
++                                                                      2;
++      attempts.push_back(rank);
++      if (rank == 2) {
++        EXPECT_EQ(x.targetInfo.refreshRate.Denominator, 0u);
++        EXPECT_EQ(x.targetInfo.scanLineOrdering, DISPLAYCONFIG_SCANLINE_ORDERING_UNSPECIFIED);
++        EXPECT_EQ(t::pixels(cfg, x)->width, 1440u);
++      } else if (rank == 3) {
++        EXPECT_EQ(t::pixels(cfg, x), nullptr);
++      }
++      return rank == allowed;
++    });
++  };
++  ASSERT_TRUE(ask(2));
++  EXPECT_EQ(attempts, (std::vector<int> {1, 2}));
++  auto legacy = ask(3);
++  ASSERT_TRUE(legacy);
++  EXPECT_TRUE(legacy->negotiate);
++  EXPECT_EQ(attempts, (std::vector<int> {1, 2, 3}));
++  p->rate = {};
++  EXPECT_FALSE(ask(0));
++  EXPECT_EQ(attempts, (std::vector<int> {2, 3}));
++  p.reset();
++  EXPECT_TRUE(ask(3));
++  EXPECT_EQ(attempts, (std::vector<int> {3}));
++  v.sourceInfo = g.paths.front().sourceInfo;
++  EXPECT_FALSE(ask(3));
++  EXPECT_TRUE(attempts.empty());
++  v = detached_monitor();
++  v.targetInfo.targetAvailable = FALSE;
++  EXPECT_FALSE(ask(3));
++}
+ #endif
+diff --git a/tools/poca_display_guard.cpp b/tools/poca_display_guard.cpp
+index 2340969e396474e29d265d86690fde0a3a62f3d8..a1add78ded8286ccf1fa6e8f09fb1841fcc491ca 100644
+--- a/tools/poca_display_guard.cpp
++++ b/tools/poca_display_guard.cpp
+@@ -1,6 +1,7 @@
+ /** @file tools/poca_display_guard.cpp
+  * @brief Non-elevated, interactive-user display watchdog; no network, shell commands, or driver installation. */
+ #include "../src/poca/virtual_guard_driver.h"
++#include "../src/poca/virtual_guard_mode.h"
+ #include "../src/poca/virtual_guard_wire.h"
+ 
+ #include <filesystem>
+@@ -113,6 +114,63 @@ namespace {
+     return 0;
+   }
+ 
++  /** @brief Read-only local diagnostic using the same CCD candidates as the live transaction. Never plugs even a dynamic monitor. */
++  int probe_mode() {
++    const auto before = surface::query(QDC_ONLY_ACTIVE_PATHS), all = surface::query(QDC_ALL_PATHS);
++    const auto pending = marker();
++    // During an existing session report the actual dedicated desktop (including in privacy), not a prediction.
++    if (before) {
++      for (const auto &p : before->paths) {
++        const auto *s = topo::pixels(*before, p);
++        if (s && surface::dedicated(p)) {
++          std::wcout << L"Active dedicated desktop: " << s->width << L"x" << s->height;
++          if (p.targetInfo.refreshRate.Denominator) {
++            std::wcout << L" @ " << double(p.targetInfo.refreshRate.Numerator) / p.targetInfo.refreshRate.Denominator << L" Hz";
++          }
++          std::wcout << L". No displays changed.\n";
++          return 0;
++        }
++      }
++    }
++    if (!before || !all || !has_local(*before) || (!pending.empty() && std::filesystem::exists(pending))) {
++      std::wcout << L"No idle local display transaction available. No displays changed.\n";
++      return 3;
++    }
++    const auto primary = topo::primary_desktop(*before);
++    if (primary) {
++      std::wcout << L"Primary desktop: " << primary->width << L"x" << primary->height;
++      if (primary->rate.Denominator) {
++        std::wcout << L" @ " << double(primary->rate.Numerator) / primary->rate.Denominator << L" Hz";
++      }
++      std::wcout << L"\n";
++    }
++    auto spare = surface::spare(*before, *all);
++    if (!spare) {
++      bool dynamic = surface::idle_dynamic(*all);
++      std::wcout << (dynamic ? L"Dynamic monitor: mode validation requires an actual session." : L"No dedicated spare.") << L" No displays changed.\n";
++      return dynamic ? 0 : 3;
++    }
++    auto plan = topo::plan_extension(*before, *spare, primary, surface::validate);
++    if (!plan) {
++      std::wcout << L"No valid extension. No displays changed.\n";
++      return 5;
++    }
++    const auto &path = plan->layout.paths.back();
++    if (auto mode = topo::pixels(plan->layout, path)) {
++      std::wcout << L"Validated virtual desktop: " << mode->width << L"x" << mode->height;
++      auto rate = path.targetInfo.refreshRate;
++      if (rate.Denominator) {
++        std::wcout << L" @ " << double(rate.Numerator) / rate.Denominator << L" Hz";
++      } else {
++        std::wcout << L" @ driver-selected refresh";
++      }
++    } else {
++      std::wcout << L"Validated driver-default fallback (primary size unavailable)";
++    }
++    std::wcout << L". No displays changed.\n";
++    return 0;
++  }
++
+   int guard(wire::block &b, HANDLE parent) {
+     WCHAR consent[16] {};
+     GetEnvironmentVariableW(L"POCA_DISPLAY_TOOLS", consent, 16);
+@@ -131,6 +189,7 @@ namespace {
+     if (!original || !all || !has_local(*original) || !topo::same_layout(*original, *original)) {
+       return 3;
+     }
++    const auto primary = topo::primary_desktop(*original);  // Before even plugging a dynamic monitor.
+     auto candidate = surface::spare(*original, *all);
+     if (!candidate && !surface::idle_dynamic(*all)) {
+       return 3;
+@@ -152,11 +211,11 @@ namespace {
+ 
+     const bool created = !candidate;
+     if (created) {
+-      int w = wire::get(b.width), h = wire::get(b.height), fps = wire::get(b.fps);
+-      if (w < 320 || w > 4096 || h < 240 || h > 4096 || fps < 1 || fps > 240) {
++      const auto spec = topo::plug_desktop(primary, wire::get(b.width), wire::get(b.height), wire::get(b.fps));
++      if (!spec) {
+         return 3;
+       }
+-      auto bound = ephemeral.attach(w, h, fps);
++      auto bound = ephemeral.attach(spec->width, spec->height, spec->millihz);
+       if (!bound) {
+         return 3;
+       }
+@@ -190,18 +249,36 @@ namespace {
+     auto identity = surface::monitor(*candidate);
+     auto extKeys = surface::targets(*original);
+     extKeys.insert(own);
+-    if (!surface::apply(surface::extend(*original, *candidate), true)) {
++    const auto plan = topo::plan_extension(*original, *candidate, primary, surface::validate);
++    if (!plan || !surface::apply(plan->layout, plan->negotiate)) {
+       return 5;
+     }
+     std::optional<surface::graph> extended;
+     int number = 0;
++    const auto *wanted = topo::pixels(plan->layout, plan->layout.paths.back());
++    std::pair<UINT32, UINT32> substitute {};
++    timer substitute_since = 0;
+     const auto until = GetTickCount64() + 3500;
+     do {
+       if (!ephemeral.keep()) {
+         return 5;
+       }
+       auto g = surface::query(QDC_ONLY_ACTIVE_PATHS);
+-      if (g && surface::targets(*g) == extKeys) {
++      const auto *pixels = g ? topo::extended_pixels(*original, own, *g) : nullptr;
++      bool settled = pixels && (!wanted || (pixels->width == wanted->width && pixels->height == wanted->height));
++      if (pixels && !settled) {
++        // Some IDDs acknowledge a mode then report a substitute. Allow a short modeset to settle;
++        // prefer a verified usable virtual surface to dropping an otherwise healthy session.
++        const auto size = std::pair {pixels->width, pixels->height};
++        if (size != substitute) {
++          substitute = size;
++          substitute_since = GetTickCount64();
++        }
++        settled = GetTickCount64() - substitute_since >= 450;
++      } else {
++        substitute = {};
++      }
++      if (settled) {
+         // Disconnected targets can lack a PnP monitor path until activated. Bind
+         // it exactly once while *all original outputs are still active*. The key
+         // is either the new driver-returned target or the single dedicated slot.
+@@ -300,6 +377,13 @@ int wmain(int argc, wchar_t **argv) {
+   }
+ #endif
+   try {
++    if (argc == 2 && !wcscmp(argv[1], L"--version")) {
++      std::wcout << L"PocaRemote Display Guard 326 (wire 324)\n";
++      return 0;
++    }
++    if (argc == 2 && !wcscmp(argv[1], L"--probe-mode")) {
++      return probe_mode();
++    }
+     if (argc == 2 && !wcscmp(argv[1], L"--restore")) {
+       return rescue();
+     }

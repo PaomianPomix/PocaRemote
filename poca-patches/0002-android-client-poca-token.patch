@@ -1,0 +1,359 @@
+From 4fff4a5039c4af6a29b179254b9567654aaacb23 Mon Sep 17 00:00:00 2001
+From: PocaRemote Maintainers <maintainers@pocaremote.example>
+Date: Sat, 21 Nov 2026 08:36:00 +0800
+Subject: [PATCH] poca: control-plane session ticket on every GameStream
+ request
+
+- PocaClient: static REST client for pocad (login -> session request ->
+  cached ticket with expiry margin); trust-all TLS for self-signed
+  servers; single-flight refresh; silently disabled when unconfigured
+- PocaApp: application entry binding default prefs at process start
+- NvHTTP.openHttpConnection: attaches X-Poca-Token to every NVHTTP call
+  (serverinfo/pair/applist/launch/resume/cancel) when PocaRemote is set
+- settings: new PocaRemote category (server URL/user/password/host id)
+- build: tencent gradle mirror + aliyun maven mirrors for CN networks
+---
+ app/src/main/AndroidManifest.xml              |   1 +
+ app/src/main/java/com/limelight/PocaApp.java  |  16 ++
+ .../com/limelight/nvstream/http/NvHTTP.java   |  11 +-
+ .../java/com/limelight/poca/PocaClient.java   | 200 ++++++++++++++++++
+ app/src/main/res/xml/preferences.xml          |  24 +++
+ build.gradle                                  |   5 +
+ gradle/wrapper/gradle-wrapper.properties      |   2 +-
+ 7 files changed, 257 insertions(+), 2 deletions(-)
+ create mode 100644 app/src/main/java/com/limelight/PocaApp.java
+ create mode 100644 app/src/main/java/com/limelight/poca/PocaClient.java
+
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index d916899..614eb59 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -43,6 +43,7 @@
+         android:required="false"/>
+ 
+     <application
++        android:name=".PocaApp"
+         android:allowBackup="true"
+         android:fullBackupContent="@xml/backup_rules"
+         android:dataExtractionRules="@xml/backup_rules_s"
+diff --git a/app/src/main/java/com/limelight/PocaApp.java b/app/src/main/java/com/limelight/PocaApp.java
+new file mode 100644
+index 0000000..e994478
+--- /dev/null
++++ b/app/src/main/java/com/limelight/PocaApp.java
+@@ -0,0 +1,16 @@
++package com.limelight;
++
++import android.app.Application;
++
++import com.limelight.poca.PocaClient;
++
++/**
++ * Application entry point binding process-wide singletons at startup.
++ */
++public class PocaApp extends Application {
++    @Override
++    public void onCreate() {
++        super.onCreate();
++        PocaClient.init(this);
++    }
++}
+diff --git a/app/src/main/java/com/limelight/nvstream/http/NvHTTP.java b/app/src/main/java/com/limelight/nvstream/http/NvHTTP.java
+index ccf1921..c009b41 100644
+--- a/app/src/main/java/com/limelight/nvstream/http/NvHTTP.java
++++ b/app/src/main/java/com/limelight/nvstream/http/NvHTTP.java
+@@ -429,7 +429,16 @@ public class NvHTTP {
+     // queries do not.
+     private ResponseBody openHttpConnection(OkHttpClient client, HttpUrl baseUrl, String path, String query) throws IOException {
+         HttpUrl completeUrl = getCompleteUrl(baseUrl, path, query);
+-        Request request = new Request.Builder().url(completeUrl).get().build();
++        Request.Builder requestBuilder = new Request.Builder().url(completeUrl).get();
++
++        // Attach the PocaRemote session ticket when the control plane is
++        // configured; a gate-armed Sunshine host requires it on every call.
++        String pocaToken = com.limelight.poca.PocaClient.obtainToken();
++        if (pocaToken != null) {
++            requestBuilder.header("X-Poca-Token", pocaToken);
++        }
++
++        Request request = requestBuilder.build();
+         Response response = performAndroidTlsHack(client).newCall(request).execute();
+ 
+         ResponseBody body = response.body();
+diff --git a/app/src/main/java/com/limelight/poca/PocaClient.java b/app/src/main/java/com/limelight/poca/PocaClient.java
+new file mode 100644
+index 0000000..29b29ba
+--- /dev/null
++++ b/app/src/main/java/com/limelight/poca/PocaClient.java
+@@ -0,0 +1,200 @@
++package com.limelight.poca;
++
++import android.content.Context;
++import android.content.SharedPreferences;
++
++import com.limelight.LimeLog;
++
++import org.json.JSONObject;
++
++import java.io.IOException;
++import java.security.cert.X509Certificate;
++import java.util.concurrent.TimeUnit;
++
++import javax.net.ssl.SSLContext;
++import javax.net.ssl.TrustManager;
++import javax.net.ssl.X509TrustManager;
++
++import okhttp3.MediaType;
++import okhttp3.OkHttpClient;
++import okhttp3.Request;
++import okhttp3.RequestBody;
++import okhttp3.Response;
++import okhttp3.ResponseBody;
++
++/**
++ * Client for the PocaRemote control plane (pocad).
++ *
++ * When the user configures a PocaRemote server in the settings, every
++ * GameStream request carries the session ticket issued by that server in
++ * the {@code X-Poca-Token} header, so a gate-armed Sunshine host accepts
++ * the connection (or enforces the session's capability scope).
++ */
++public final class PocaClient {
++    private static final String PREF_SERVER_URL = "poca_server_url";
++    private static final String PREF_USERNAME = "poca_username";
++    private static final String PREF_PASSWORD = "poca_password";
++    private static final String PREF_HOST_DEVICE_ID = "poca_host_device_id";
++
++    /**提前让票据失效的时间（秒），以避免在接近过期时通过校验。*/
++    private static final long EXPIRY_MARGIN_SECS = 60;
++
++    private static SharedPreferences prefs;
++    private static final Object LOCK = new Object();
++    private static String cachedToken;
++    private static long cachedTokenExpiresAtSecs;
++
++    private static OkHttpClient client;
++
++    private PocaClient() {}
++
++    /**
++     * Bind the default shared preferences. Called once from the
++     * application object at process start.
++     *
++     * @param context Application context.
++     */
++    public static void init(Context context) {
++        prefs = android.preference.PreferenceManager
++                .getDefaultSharedPreferences(context);
++    }
++
++    private static synchronized OkHttpClient httpClient() {
++        if (client == null) {
++            X509TrustManager trustAll = new X509TrustManager() {
++                public void checkClientTrusted(X509Certificate[] chain, String authType) {}
++                public void checkServerTrusted(X509Certificate[] chain, String authType) {}
++                public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
++            };
++            try {
++                SSLContext sslContext = SSLContext.getInstance("TLS");
++                sslContext.init(null, new TrustManager[] { trustAll }, null);
++                client = new OkHttpClient.Builder()
++                        .sslSocketFactory(sslContext.getSocketFactory(), trustAll)
++                        .hostnameVerifier((hostname, session) -> true)
++                        .connectTimeout(5, TimeUnit.SECONDS)
++                        .readTimeout(10, TimeUnit.SECONDS)
++                        .build();
++            } catch (Exception e) {
++                LimeLog.severe("PocaClient: TLS init failed: " + e.getMessage());
++                client = new OkHttpClient();
++            }
++        }
++        return client;
++    }
++
++    private static boolean isConfigured() {
++        return prefs != null
++                && !prefs.getString(PREF_SERVER_URL, "").trim().isEmpty()
++                && !prefs.getString(PREF_USERNAME, "").trim().isEmpty()
++                && !prefs.getString(PREF_PASSWORD, "").isEmpty()
++                && !prefs.getString(PREF_HOST_DEVICE_ID, "0").trim().isEmpty();
++    }
++
++    /**
++     * Fetch a fresh session ticket from the PocaRemote server.
++     *
++     * @return The session token, or {@code null} when PocaRemote is not
++     *         configured or the server rejected the request.
++     */
++    private static String fetchToken() throws IOException {
++        String base = prefs.getString(PREF_SERVER_URL, "").trim();
++        if (base.endsWith("/")) {
++            base = base.substring(0, base.length() - 1);
++        }
++
++        // panel login
++        JSONObject loginBody = new JSONObject();
++        try {
++            loginBody.put("name", prefs.getString(PREF_USERNAME, "").trim());
++            loginBody.put("password", prefs.getString(PREF_PASSWORD, ""));
++        } catch (Exception ignored) {}
++        JSONObject loginResp = postJson(base + "/api/auth/login", loginBody, null);
++        String bearer = loginResp.optString("token", "");
++        if (bearer.isEmpty()) {
++            throw new IOException("PocaRemote login rejected");
++        }
++
++        // session request for the configured host device
++        JSONObject sessionBody = new JSONObject();
++        try {
++            sessionBody.put("host_device_id", Integer.parseInt(
++                    prefs.getString(PREF_HOST_DEVICE_ID, "0").trim()));
++        } catch (Exception e) {
++            throw new IOException("PocaRemote host_device_id invalid");
++        }
++        JSONObject sessionResp = postJson(base + "/api/session/request", sessionBody, bearer);
++
++        synchronized (LOCK) {
++            cachedToken = sessionResp.optString("token", "");
++            cachedTokenExpiresAtSecs = sessionResp.optLong("expires_at", 0) - EXPIRY_MARGIN_SECS;
++        }
++        if (cachedToken.isEmpty()) {
++            throw new IOException("PocaRemote session request rejected");
++        }
++        LimeLog.info("PocaClient: obtained session ticket for host device " +
++                sessionBody.optString("host_device_id"));
++        return cachedToken;
++    }
++
++    /**
++     * Return a valid session ticket, refreshing it when expired. Safe to
++     * call on every GameStream request; returns {@code null} (and stays
++     * out of the way) when PocaRemote is not configured.
++     *
++     * @return The session token, or {@code null} when disabled/failed.
++     */
++    public static String obtainToken() {
++        if (!isConfigured()) {
++            return null;
++        }
++
++        synchronized (LOCK) {
++            long now = System.currentTimeMillis() / 1000;
++            if (cachedToken != null && now < cachedTokenExpiresAtSecs) {
++                return cachedToken;
++            }
++        }
++
++        // One flight at a time; concurrent NvHTTP requests share the result.
++        synchronized (LOCK) {
++            try {
++                return fetchToken();
++            } catch (Exception e) {
++                LimeLog.warning("PocaClient: ticket fetch failed: " + e.getMessage());
++                return null;
++            }
++        }
++    }
++
++    /**清除缓存的票据，例如在设置更改后。*/
++    public static void invalidate() {
++        synchronized (LOCK) {
++            cachedToken = null;
++            cachedTokenExpiresAtSecs = 0;
++        }
++    }
++
++    private static JSONObject postJson(String url, JSONObject body, String bearer) throws IOException {
++        Request.Builder builder = new Request.Builder()
++                .url(url)
++                .post(RequestBody.create(body.toString(),
++                        MediaType.parse("application/json; charset=utf-8")));
++        if (bearer != null) {
++            builder.header("Authorization", "Bearer " + bearer);
++        }
++        try (Response response = httpClient().newCall(builder.build()).execute()) {
++            ResponseBody respBody = response.body();
++            String text = respBody != null ? respBody.string() : "{}";
++            if (!response.isSuccessful()) {
++                throw new IOException("HTTP " + response.code() + ": " +
++                        (text.length() > 120 ? text.substring(0, 120) : text));
++            }
++            try {
++                return new JSONObject(text);
++            } catch (Exception e) {
++                throw new IOException("bad JSON from PocaRemote server");
++            }
++        }
++    }
++}
+diff --git a/app/src/main/res/xml/preferences.xml b/app/src/main/res/xml/preferences.xml
+index 5b09082..296b9f8 100644
+--- a/app/src/main/res/xml/preferences.xml
++++ b/app/src/main/res/xml/preferences.xml
+@@ -284,4 +284,28 @@
+             android:summary="@string/summary_privacy_policy"
+             url="https://moonlight-stream.org/privacy.html"/>
+     </PreferenceCategory-->
++
++    <PreferenceCategory android:title="PocaRemote">
++        <EditTextPreference
++            android:key="poca_server_url"
++            android:title="PocaRemote 服务器"
++            android:summary="例如 https://poca.example.org:8443（自部署 pocad，TLS）"
++            android:defaultValue="" />
++        <EditTextPreference
++            android:key="poca_username"
++            android:title="用户名"
++            android:summary="PocaRemote 控制面账号"
++            android:defaultValue="" />
++        <EditTextPreference
++            android:key="poca_password"
++            android:title="密码"
++            android:summary="PocaRemote 控制面密码"
++            android:inputType="textPassword"
++            android:defaultValue="" />
++        <EditTextPreference
++            android:key="poca_host_device_id"
++            android:title="被控设备 ID"
++            android:summary="面板『设备』列表中的数字 ID"
++            android:defaultValue="" />
++    </PreferenceCategory>
+ </PreferenceScreen>
+diff --git a/build.gradle b/build.gradle
+index bf469e1..cec00db 100644
+--- a/build.gradle
++++ b/build.gradle
+@@ -1,6 +1,9 @@
+ // Top-level build file where you can add configuration options common to all sub-projects/modules.
+ buildscript {
+     repositories {
++        maven { url 'https://maven.aliyun.com/repository/gradle-plugin' }
++        maven { url 'https://maven.aliyun.com/repository/google' }
++        maven { url 'https://maven.aliyun.com/repository/public' }
+         mavenCentral()
+         google()
+     }
+@@ -11,6 +14,8 @@ buildscript {
+ 
+ allprojects {
+     repositories {
++        maven { url 'https://maven.aliyun.com/repository/google' }
++        maven { url 'https://maven.aliyun.com/repository/public' }
+         mavenCentral()
+         google()
+         maven { url 'https://jitpack.io' }
+diff --git a/gradle/wrapper/gradle-wrapper.properties b/gradle/wrapper/gradle-wrapper.properties
+index 53ec1ec..bd55a1f 100644
+--- a/gradle/wrapper/gradle-wrapper.properties
++++ b/gradle/wrapper/gradle-wrapper.properties
+@@ -1,6 +1,6 @@
+ #Mon Aug 31 22:51:27 CDT 2026
+ distributionBase=GRADLE_USER_HOME
+ distributionPath=wrapper/dists
+-distributionUrl=https\://services.gradle.org/distributions/gradle-9.7.1-bin.zip
++distributionUrl=https\://mirrors.cloud.tencent.com/gradle/gradle-9.7.1-bin.zip
+ zipStoreBase=GRADLE_USER_HOME
+ zipStorePath=wrapper/dists
+-- 
+2.53.0.windows.1
+

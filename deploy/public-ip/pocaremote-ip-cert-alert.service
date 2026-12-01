@@ -1,0 +1,7 @@
+[Unit]
+Description=Flag PocaRemote IP certificate renewal or availability failure
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/bin/sh -ec 'date -u -Iseconds > /var/lib/pocaremote-ip-acme/ALERT; logger -p daemon.err -t pocaremote-ip-cert "IP TLS renewal or verification failed; inspect systemctl status pocaremote-ip-cert.service"; if test -x /etc/pocaremote/ip-entry/alert-hook; then /etc/pocaremote/ip-entry/alert-hook; fi'

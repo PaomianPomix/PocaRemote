@@ -1,0 +1,116 @@
+{
+  "id": "mttvdd",
+  "name": "Virtual Display Driver",
+  "project": "VirtualDrivers/Virtual-Display-Driver",
+  "projectUrl": "https://github.com/VirtualDrivers/Virtual-Display-Driver",
+  "license": "MIT",
+  "licenseUrl": "https://github.com/VirtualDrivers/Virtual-Display-Driver/blob/master/LICENSE",
+  "release": "25.7.23",
+  "publishedAt": "2025-07-23T15:50:20Z",
+  "reference": "Community Scripts/silent-install.ps1 @ a660c72e7c155050bbb0e79971ca291a1c9b824c",
+  "description": "MttVDD（MikeTheTech Virtual Display Driver）：IddCx 间接显示驱动；本控制台只下载官方 Driver.Only 包并复用其社区静默安装路径。",
+  "device": {
+    "hardwareId": "Root\\MttVDD",
+    "className": "Display",
+    "classGuid": "{4d36e968-e325-11ce-bfc1-08002be10318}",
+    "description": "Virtual Display Driver",
+    "provider": "MikeTheTech",
+    "infDriverVer": "12/24/2024,11.30.4.434",
+    "infDriverVersion": "11.30.4.434"
+  },
+  "assets": {
+    "x64": {
+      "name": "VirtualDisplayDriver-x86.Driver.Only.zip",
+      "sizeBytes": 132118,
+      "sha256": "e24210692b442b39af763536330ce78b423f19342b7a7792c26de3944e418b3a",
+      "url": "https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/download/25.7.23/VirtualDisplayDriver-x86.Driver.Only.zip",
+      "packageDir": "VirtualDisplayDriver",
+      "files": {
+        "inf": "MttVDD.inf",
+        "dll": "MttVDD.dll",
+        "cat": "mttvdd.cat",
+        "hashes": {
+          "MttVDD.inf": "550d211fe481e74dfe3f9d724ed78be48b3a9113405965d683d9373e8d672f5d",
+          "MttVDD.dll": "c9ca837f57a98fbd43bc416a7f535a95843626e7759eaf85cf0cd7ce334dbb05",
+          "mttvdd.cat": "08a0093fc9b2e32b287a6f8a77ca4de0a31830d29fc33d2b13a918dc859468f6"
+        }
+      },
+      "signer": {
+        "subject": "CN=SignPath Foundation",
+        "thumbprint": "3CF8CF26D8BA266C3A483AB7D26D4A818E317D76",
+        "trustStore": "TrustedPublisher"
+      }
+    },
+    "arm64": {
+      "name": "VirtualDisplayDriver-ARM64.Driver.Only.zip",
+      "sizeBytes": 129547,
+      "sha256": "dcd487161469c726bab60f174a7e7f70ee02afd437cad0d5c0e6755953de5a25",
+      "url": "https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/download/25.7.23/VirtualDisplayDriver-ARM64.Driver.Only.zip",
+      "packageDir": "VirtualDisplayDriver",
+      "files": {
+        "inf": "MttVDD.inf",
+        "dll": "MttVDD.dll",
+        "cat": "mttvdd.cat",
+        "hashes": {
+          "MttVDD.inf": "a8b8d1c939ee49bb44b4cc3ef9a820b9943b1dbfa456d5b6880b6f106b51011b",
+          "MttVDD.dll": "9bd5429a71f2103309b291c18d97daa5e2d8e1a35794f375ae718f1f1eb27c4f",
+          "mttvdd.cat": "9e62dd01de5d80773819e6c92c76dacb175b4632e0d551026975da5f815b5a97"
+        }
+      },
+      "signer": {
+        "subject": "CN=SignPath Foundation",
+        "thumbprint": "3CF8CF26D8BA266C3A483AB7D26D4A818E317D76",
+        "trustStore": "TrustedPublisher"
+      }
+    }
+  },
+  "tool": {
+    "name": "nefcon",
+    "project": "nefarius/nefcon",
+    "projectUrl": "https://github.com/nefarius/nefcon",
+    "license": "MIT",
+    "version": "1.14.0",
+    "sizeBytes": 2085480,
+    "sha256": "a15557da24a9efca203158de3b43b0eaf982db231f0194031f1ed428bc13e669",
+    "url": "https://github.com/nefarius/nefcon/releases/download/v1.14.0/nefcon_v1.14.0.zip",
+    "exe": {
+      "x64": {
+        "path": "x64/nefconc.exe",
+        "sizeBytes": 852448,
+        "sha256": "99ed0d588a1eb7c4306ac59aa5bc47f7458fb70d2870957829962203c7fb989d"
+      },
+      "arm64": {
+        "path": "ARM64/nefconc.exe",
+        "sizeBytes": 830944,
+        "sha256": "d7f3732f97cbe94d2c0189af4ce6b903b8a0fde4c0ab3a5995ed707c94de0648"
+      }
+    },
+    "signer": {
+      "subject": "CN=Nefarius Software Solutions e.U.",
+      "thumbprint": "FF0CCF318FD8C14775023A0B52C28FFCCA59D7F7"
+    }
+  },
+  "mirrors": [
+    {
+      "id": "gh-proxy.com",
+      "name": "gh-proxy.com",
+      "template": "https://gh-proxy.com/{url}"
+    },
+    {
+      "id": "ghfast.top",
+      "name": "ghfast.top",
+      "template": "https://ghfast.top/{url}"
+    },
+    {
+      "id": "ghproxy.net",
+      "name": "ghproxy.net",
+      "template": "https://ghproxy.net/{url}"
+    }
+  ],
+  "timeouts": {
+    "downloadMs": 120000,
+    "installMs": 240000,
+    "deviceMs": 60000,
+    "detectCacheMs": 5000
+  }
+}

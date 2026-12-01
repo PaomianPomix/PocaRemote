@@ -1,0 +1,90 @@
+#!/bin/sh
+# Single IP/account service. Staging is isolated and cannot be activated.
+set -eu
+umask 077
+base=/etc/pocaremote/ip-entry
+state=/var/lib/pocaremote-ip-acme
+site=/etc/nginx/conf.d/pocaremote-ip-https.conf
+web=/var/www/pocaremote-ip-acme
+ca=/etc/ssl/certs/ca-certificates.crt
+acme=/usr/bin/acme.sh
+ip=$(python3 -c 'import ipaddress,sys; v=ipaddress.IPv4Address(open(sys.argv[1]).read().strip()); assert v.is_global; print(v)' "$base/address")
+action=${1:-check}
+exec 9>/run/lock/pocaremote-ip-cert.lock
+flock -w 30 9
+case "$action" in
+ staging) lane=staging; server=https://acme-staging-v02.api.letsencrypt.org/directory ;;
+ issue|maintain|check) lane=production; server=https://acme-v02.api.letsencrypt.org/directory ;;
+ *) echo 'usage: pocaremote-ip-cert staging|issue|maintain|check' >&2; exit 2 ;;
+esac
+# Never infer the identity or issuance endpoint from an incoming request.
+d=$state/$lane
+src=$d/certs/${ip}_ecc
+leaf=$src/$ip.cer
+idof() { openssl x509 -in "$1" -noout -fingerprint -sha256 | cut -d= -f2 | tr -d ':' | tr 'A-F' 'a-f'; }
+probe() {
+    # Validate the actual TLS identity, served leaf and response. No credentials or proxies.
+    python3 - "$ip" "$1" <<'PY'
+import hashlib,http.client,json,socket,ssl,sys
+ip,fingerprint=sys.argv[1:]
+try:
+    with socket.create_connection(('127.0.0.1',443),timeout=5) as raw, ssl.create_default_context().wrap_socket(raw,server_hostname=ip) as tls:
+        if hashlib.sha256(tls.getpeercert(binary_form=True)).hexdigest()!=fingerprint: raise ValueError('served fingerprint differs')
+        tls.sendall(('GET /api/healthz HTTP/1.1\r\nHost: '+ip+'\r\nConnection: close\r\n\r\n').encode('ascii'))
+        with http.client.HTTPResponse(tls) as r:
+            r.begin()
+            if r.status!=200: raise ValueError('HTTP status')
+            j=json.loads(r.read(8192)); assert j.get('status')=='ok' and isinstance(j.get('version'),str) and j['version']
+except Exception as exc:
+    print('Authenticated local IP health probe failed:', type(exc).__name__,file=sys.stderr);sys.exit(1)
+PY
+}
+check_live() {
+    openssl x509 -in "$base/current/fullchain.pem" -noout -checkend 172800 >/dev/null || { echo 'IP cert expires in less than 48 hours.' >&2; return 1; }
+    probe "$(idof "$base/current/fullchain.pem")"
+}
+if [ "$action" = check ]; then check_live; echo 'Serving the expected verified IP certificate and healthy API.'; exit 0; fi
+if [ "$action" = maintain ]; then test -s "$site"; fi
+install -d -m 0700 "$d" "$d/certs"
+if [ ! -s "$leaf" ] || ! openssl x509 -in "$leaf" -noout -checkend 259200 >/dev/null; then
+    code=0
+    if [ -s "$leaf" ]; then set -- --renew --force --ecc; else set -- --issue --keylength ec-256 --days 4 -w "$web"; fi
+    "$acme" "$@" --home "$d" --config-home "$d" --cert-home "$d/certs" --server "$server" --cert-profile shortlived -d "$ip" >>"$d/order.log" 2>&1 || code=$?
+    case "$code" in 0|2) : ;; *) echo "$lane IP certificate order failed (rc=$code); see root-only $d/order.log." >&2; exit 1 ;; esac
+fi
+# Ignore acme.sh's skip code only if its resulting files pass our own validation.
+openssl x509 -in "$leaf" -noout -checkend 259200 >/dev/null
+openssl x509 -in "$leaf" -noout -checkip "$ip" | grep -Fqx "IP $ip does match certificate"
+if [ "$action" = staging ]; then echo 'Staging IP certificate verified; not installed.'; exit 0; fi
+openssl verify -purpose sslserver -verify_ip "$ip" -CAfile "$ca" -untrusted "$src/ca.cer" "$leaf" >/dev/null
+fingerprint=$(idof "$leaf"); [ "${#fingerprint}" = 64 ]; case "$fingerprint" in *[!0-9a-f]*) exit 1;; esac
+install -d -m 0700 "$base/versions"
+tmp=$(mktemp -d "$base/.publish.XXXXXXXX"); trap 'rm -rf -- "$tmp"' EXIT
+openssl x509 -in "$leaf" -pubkey -noout > "$tmp/leaf.pub"
+openssl pkey -in "$src/$ip.key" -pubout > "$tmp/key.pub"
+cmp -s "$tmp/leaf.pub" "$tmp/key.pub" || { echo 'Certificate/key mismatch' >&2; exit 1; }
+new="versions/$fingerprint"
+if [ ! -d "$base/$new" ]; then
+    mkdir "$tmp/version"; cat "$leaf" "$src/ca.cer" > "$tmp/version/fullchain.pem"
+    install -m 0600 "$src/$ip.key" "$tmp/version/privkey.pem"
+    mv -T "$tmp/version" "$base/$new"
+fi
+old=$(readlink "$base/current" || :)
+if [ -e "$site" ] && [ -z "$old" ]; then echo 'Active IP site has no managed current certificate; refusing unsafe replacement.' >&2; exit 1; fi
+if [ "$old" != "$new" ]; then
+    if [ -e "$base/current" ] && [ ! -L "$base/current" ]; then echo 'Not replacing unmanaged TLS files.' >&2; exit 1; fi
+    ln -s "$new" "$tmp/link"; mv -Tf "$tmp/link" "$base/current"
+    if [ -e "$site" ]; then
+        ok=0
+        if nginx -t && systemctl reload nginx; then
+            for wait in 1 2 3 4 5; do if check_live; then ok=1; break; fi; sleep 1; done
+        fi
+        if [ "$ok" != 1 ]; then
+            if [ -n "$old" ]; then ln -s "$old" "$tmp/prev"; mv -Tf "$tmp/prev" "$base/current"; nginx -t && systemctl reload nginx; fi
+            echo 'Verified activation failed; previous configured pair restored when available.' >&2; exit 1
+        fi
+    fi
+    echo 'Published verified certificate and matching key as a single generation.'
+fi
+if [ -e "$site" ]; then check_live; rm -f -- "$state/ALERT"; fi
+openssl x509 -in "$leaf" -noout -enddate

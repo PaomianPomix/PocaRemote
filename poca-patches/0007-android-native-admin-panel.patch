@@ -1,0 +1,329 @@
+diff --git a/app/build.gradle b/app/build.gradle
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -11,8 +11,8 @@
+         minSdk 21
+         targetSdk 36
+ 
+-        versionName "12.2-poca.m1"
+-        versionCode = 315
++        versionName "12.2-poca.m1.1"
++        versionCode = 316
+ 
+         // Generate native debug symbols to allow Google Play to symbolicate our native crashes
+         ndk.debugSymbolLevel = 'FULL'
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -107,6 +107,7 @@
+                 <category android:name="tv.ouya.intent.category.APP" />
+             </intent-filter>
+         </activity>
++        <activity android:name=".poca.AdminPanelActivity" android:label="服务管理" android:exported="false" />
+         <activity android:name=".PcView" android:exported="false" />
+         <!-- Small hack to support launcher shortcuts without relaunching over and over again when the back button is pressed -->
+         <activity
+diff --git a/app/src/main/java/com/limelight/poca/AccountActivity.java b/app/src/main/java/com/limelight/poca/AccountActivity.java
+--- a/app/src/main/java/com/limelight/poca/AccountActivity.java
++++ b/app/src/main/java/com/limelight/poca/AccountActivity.java
+@@ -93,7 +93,7 @@
+     private void loginForm() {
+         managing = false;
+         page("登录 PocaRemote");
+-        EditText server = field("自部署服务地址（https://…）",account.getString("server",""),InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
++        EditText server = field("自部署服务地址（https://…）",account.getString("server",PocaClient.DEFAULT_SERVICE),InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+         EditText user = field("账号",account.getString("user",""),InputType.TYPE_CLASS_TEXT);
+         EditText password = field("密码","",InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+         password.setSaveEnabled(false);
+@@ -115,7 +115,12 @@
+             worker.execute(() -> { try { new PocaClient(service).logout(token); } catch (IOException ignored) { /* expires server-side */ } });
+             loginForm();
+         });
+-        run("正在获取本账号设备…", () -> new PocaClient(service).devices(token), rows -> {
++        run("正在获取本账号设备…", () -> {
++            PocaClient api = new PocaClient(service);
++            return new Directory(api.devices(token), "admin".equals(api.me(token).getString("role")));
++        }, result -> {
++            if (result.admin) button("服务管理", () -> startActivity(new Intent(this, AdminPanelActivity.class)));
++            JSONArray rows = result.devices;
+             status.setText(rows.length()==0 ? "没有设备。请在 Windows 被控端登录同一账号。" : managing ? "选择要从账号移除的设备。" : "点选在线的 Windows 设备开始连接。");
+             for (int i=0;i<rows.length();i++) {
+                 JSONObject d=rows.optJSONObject(i); if (d==null) continue;
+@@ -136,6 +141,12 @@
+                 })).setEnabled(online && approved && supported);
+             }
+         });
++    }
++
++    private static final class Directory {
++        final JSONArray devices;
++        final boolean admin;
++        Directory(JSONArray devices, boolean admin) { this.devices = devices; this.admin = admin; }
+     }
+ 
+     private Intent startIntent(String service, String bearer, long id) throws Exception {
+diff --git a/app/src/main/java/com/limelight/poca/PocaClient.java b/app/src/main/java/com/limelight/poca/PocaClient.java
+--- a/app/src/main/java/com/limelight/poca/PocaClient.java
++++ b/app/src/main/java/com/limelight/poca/PocaClient.java
+@@ -14,6 +14,7 @@
+ 
+ /** Request-scoped account API. Uses the platform CA and hostname checks, including on LAN. */
+ final class PocaClient {
++    static final String DEFAULT_SERVICE = "https://poca.example.org";
+     final String base;
+     PocaClient(String service) throws IOException {
+         URL url = new URL(service.trim());
+@@ -27,7 +28,10 @@
+         ApiError(int code, String message) { super(message); this.code = code; }
+     }
+ 
+-    private String request(String method, String path, JSONObject body, String bearer) throws IOException {
++    // Only package-owned API paths use this method; redirects never receive the bearer.
++    String request(String method, String path, JSONObject body, String bearer) throws IOException {
++        if (!path.startsWith("/api/") || path.contains("..") || path.indexOf('#') >= 0 || path.indexOf('\\') >= 0)
++            throw new IOException("无效的 API 路径");
+         HttpsURLConnection conn = (HttpsURLConnection) new URL(base + path).openConnection();
+         try {
+             conn.setRequestMethod(method);
+@@ -44,7 +48,8 @@
+             int status = conn.getResponseCode();
+             if (status / 100 != 2) {
+                 String reason = status == 401 ? "账号或登录凭据无效" : status == 403 || status == 404 ? "没有访问权限或设备已移除" :
+-                        status == 409 ? "设备离线或被控端未能接受连接，请刷新后重试" : "账号服务请求失败";
++                        status == 409 ? (path.equals("/api/session/request") ? "设备离线或被控端未能接受连接，请刷新后重试" : "当前状态不允许该修改，请刷新后确认") :
++                        status / 100 == 3 ? "服务返回重定向；请检查 HTTPS 地址和网络接入" : "账号服务请求失败";
+                 throw new ApiError(status, reason + " (" + status + ")");
+             }
+             try (InputStream in = conn.getInputStream(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+@@ -61,6 +66,9 @@
+     String login(String user, String password) throws IOException, JSONException {
+         return new JSONObject(request("POST", "/api/auth/login", new JSONObject().put("name",user).put("password",password), null)).getString("token");
+     }
++    JSONObject me(String bearer) throws IOException, JSONException {
++        return new JSONObject(request("GET", "/api/me", null, bearer));
++    }
+     JSONArray devices(String bearer) throws IOException, JSONException {
+         return new JSONArray(request("GET", "/api/me/devices", null, bearer));
+     }
+diff --git a/app/src/main/java/com/limelight/poca/AdminPanelActivity.java b/app/src/main/java/com/limelight/poca/AdminPanelActivity.java
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/java/com/limelight/poca/AdminPanelActivity.java
+@@ -0,0 +1,217 @@
++package com.limelight.poca;
++
++import android.app.Activity;
++import android.app.AlertDialog;
++import android.content.SharedPreferences;
++import android.os.Bundle;
++import android.text.InputType;
++import android.view.View;
++import android.view.WindowManager;
++import android.widget.ArrayAdapter;
++import android.widget.Button;
++import android.widget.EditText;
++import android.widget.LinearLayout;
++import android.widget.ListView;
++import android.widget.Spinner;
++import android.widget.TextView;
++import android.widget.Toast;
++
++import org.json.JSONArray;
++import org.json.JSONException;
++import org.json.JSONObject;
++
++import java.io.IOException;
++import java.text.DateFormat;
++import java.util.ArrayList;
++import java.util.Date;
++import java.util.concurrent.Callable;
++import java.util.concurrent.ExecutorService;
++import java.util.concurrent.Executors;
++
++/** Local management UI. Only typed data crosses the authenticated HTTPS connection. */
++public final class AdminPanelActivity extends Activity {
++    private interface Result<T> { void use(T result); }
++    private interface Label { String text(JSONObject row); }
++    private final ExecutorService worker = Executors.newSingleThreadExecutor();
++    private SharedPreferences account;
++    private PocaClient api;
++    private String bearer, service;
++    private TextView status;
++    private LinearLayout body;
++    private ListView list;
++    private Runnable back;
++    private int generation;
++    private boolean busy;
++
++    @Override public void onCreate(Bundle saved) {
++        super.onCreate(saved);
++        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
++        account = getSharedPreferences("poca_account", MODE_PRIVATE);
++        service = account.getString("server", "");
++        bearer = account.getString("bearer", "");
++        try { api = new PocaClient(service); }
++        catch (IOException ex) { finish(); }
++    }
++    @Override protected void onStart() {
++        super.onStart();
++        if (isFinishing() || bearer.isEmpty() || !bearer.equals(account.getString("bearer", "")) ||
++                !service.equals(account.getString("server", ""))) { finish(); return; }
++        home();
++    }
++    @Override protected void onStop() { generation++; busy = false; super.onStop(); }
++    @Override protected void onDestroy() { worker.shutdownNow(); super.onDestroy(); }
++    @Override public void onBackPressed() { if (back != null) back.run(); else super.onBackPressed(); }
++
++    private int dp(int n) { return (int)(n * getResources().getDisplayMetrics().density + .5f); }
++    private Button button(LinearLayout row, String text, Runnable action) {
++        Button b = new Button(this); b.setText(text); b.setAllCaps(false); row.addView(b);
++        b.setOnClickListener(v -> { if (!busy) action.run(); }); return b;
++    }
++    private void page(String title, Runnable parent, Runnable refresh) {
++        generation++; busy = false; back = parent;
++        body = new LinearLayout(this); body.setOrientation(LinearLayout.VERTICAL);
++        body.setPadding(dp(16),dp(12),dp(16),dp(8)); setContentView(body);
++        TextView heading = new TextView(this); heading.setText(title); heading.setTextSize(24); body.addView(heading);
++        LinearLayout nav = new LinearLayout(this); body.addView(nav);
++        button(nav,"返回",parent); button(nav,"刷新",refresh);
++        status = new TextView(this); status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE); body.addView(status);
++        list = new ListView(this); body.addView(list,new LinearLayout.LayoutParams(-1,0,1));
++    }
++    private void extra(String title, Runnable action) {
++        Button b = button(body,title,action); body.removeView(b); body.addView(b,body.indexOfChild(list));
++    }
++    private <T> void run(String message, Callable<T> request, Result<T> done) {
++        if (busy) return;
++        busy = true; final int epoch = generation; final String session = bearer; status.setText(message);
++        worker.execute(() -> {
++            try {
++                T result = request.call(); runOnUiThread(() -> {
++                    if (generation != epoch || isFinishing() || isDestroyed()) return;
++                    busy = false; done.use(result);
++                });
++            } catch (Exception e) { runOnUiThread(() -> {
++                if (generation != epoch || isFinishing() || isDestroyed()) return;
++                busy = false;
++                if (e instanceof PocaClient.ApiError) {
++                    int code = ((PocaClient.ApiError)e).code;
++                    if (code == 401 || code == 403) {
++                        if (code == 401 && session.equals(account.getString("bearer", ""))) account.edit().remove("bearer").apply();
++                        Toast.makeText(this,code == 401 ? "请重新登录" : "需要有效的管理员权限",Toast.LENGTH_LONG).show(); finish(); return;
++                    }
++                }
++                status.setText(e instanceof JSONException ? "服务没有返回预期的数据，请检查服务地址。" :
++                        e.getMessage() == null ? "请求失败，请刷新后重试。" : e.getMessage());
++            }); }
++        });
++    }
++    private void choices(String[] names, Result<Integer> select) {
++        list.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_list_item_1,names));
++        list.setOnItemClickListener((p,v,i,id) -> { if (!busy && select != null) select.use(i); });
++    }
++    private void rows(JSONArray values, Label label, Result<JSONObject> select) {
++        ArrayList<JSONObject> items = new ArrayList<>(); ArrayList<String> names = new ArrayList<>();
++        for (int i=0;i<values.length();i++) { JSONObject row=values.optJSONObject(i); if (row!=null) { items.add(row); names.add(label.text(row)); } }
++        choices(names.toArray(new String[0]),select==null ? null : i -> select.use(items.get(i)));
++        status.setText(items.isEmpty() ? "暂无记录" : "共 " + items.size() + " 条" + (select == null ? "" : " · 点选查看或管理"));
++    }
++    private JSONArray getList(String path) throws Exception { return new JSONArray(api.request("GET","/api/"+path,null,bearer)); }
++    private JSONObject getObject(String path) throws Exception { return new JSONObject(api.request("GET","/api/"+path,null,bearer)); }
++    private static JSONObject fields(Object... pairs) throws JSONException {
++        JSONObject b=new JSONObject(); for(int i=0;i<pairs.length;i+=2)b.put((String)pairs[i],pairs[i+1]); return b;
++    }
++    private void write(String verb, String path, Runnable after, Object... pairs) {
++        run("正在保存…", () -> api.request(verb,"/api/"+path,pairs.length==0 ? null : fields(pairs),bearer), ignored -> after.run());
++    }
++    private void confirm(String title, String message, Runnable yes) {
++        new AlertDialog.Builder(this).setTitle(title).setMessage(message).setNegativeButton("取消",null)
++                .setPositiveButton("确认",(d,w) -> yes.run()).show();
++    }
++    private EditText field(LinearLayout form,String label,boolean secret) {
++        EditText e=new EditText(this);e.setSingleLine();e.setHint(label);e.setInputType(InputType.TYPE_CLASS_TEXT |
++                (secret ? InputType.TYPE_TEXT_VARIATION_PASSWORD : InputType.TYPE_TEXT_VARIATION_NORMAL));e.setSaveEnabled(false);form.addView(e);return e;
++    }
++    private LinearLayout form() {
++        LinearLayout f=new LinearLayout(this);f.setOrientation(LinearLayout.VERTICAL);f.setPadding(dp(20),dp(4),dp(20),0);return f;
++    }
++    private static String date(long seconds) { return seconds<=0 ? "—" : DateFormat.getDateTimeInstance().format(new Date(seconds*1000)); }
++
++    private void home() {
++        page("服务管理",this::finish,this::home);
++        run("正在验证管理员身份…", () -> {
++            if (!"admin".equals(api.me(bearer).getString("role"))) throw new PocaClient.ApiError(403,"需要管理员权限");
++            return getObject("meta");
++        }, meta -> {
++            JSONObject turn=meta.optJSONObject("turn");
++            status.setText(api.base+"\n版本 "+meta.optString("version")+" · 在线设备 "+meta.optInt("online_devices")+" · TURN "+(turn!=null&&turn.optBoolean("enabled")?"开启":"关闭"));
++            Runnable[] links={this::users,this::groups,this::devices,this::capabilities,this::sessions,this::audit};
++            choices(new String[]{"用户","用户组","被控设备","能力权限","活跃会话","审计记录"},i -> links[i].run());
++        });
++    }
++    private void users() {
++        page("用户",this::home,this::users); extra("创建用户",this::newUser);
++        run("正在读取用户…",() -> getList("users"),a -> rows(a,u -> u.optString("name")+" · "+("admin".equals(u.optString("role"))?"管理员":"成员")+
++                (u.optBoolean("disabled")?" · 已禁用":"")+"\n用户组："+u.optString("group_name","—"),this::userActions));
++    }
++    private void newUser() {
++        LinearLayout f=form(); EditText name=field(f,"用户名",false), pass=field(f,"初始密码",true);
++        Spinner role=new Spinner(this); role.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"普通成员","管理员"})); f.addView(role);
++        AlertDialog d=new AlertDialog.Builder(this).setTitle("创建用户").setView(f).setNegativeButton("取消",null).setPositiveButton("创建",null).create();
++        d.setOnShowListener(event -> d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
++            String n=name.getText().toString().trim(),p=pass.getText().toString(); if(n.isEmpty()){name.setError("请输入用户名");return;}if(p.isEmpty()){pass.setError("请输入密码");return;}
++            boolean admin=role.getSelectedItemPosition()==1;pass.setText("");d.dismiss();Runnable save=() -> write("POST","users",this::users,"name",n,"password",p,"role",admin?"admin":"member");
++            if(admin)confirm("创建管理员？",n+" 将能够管理整个服务。",save);else save.run();
++        })); d.show();
++    }
++    private void userActions(JSONObject u) {
++        String path="users/"+u.optLong("id"),name=u.optString("name");boolean disabled=u.optBoolean("disabled");
++        new AlertDialog.Builder(this).setTitle(name).setItems(new String[]{"分配用户组","重置密码",disabled?"启用账号":"禁用账号"},(d,i) -> {
++            if(i==0)selectGroup(path);else if(i==1){
++                LinearLayout f=form();EditText p=field(f,"新密码",true);
++                new AlertDialog.Builder(this).setTitle("重置 "+name+" 的密码").setView(f).setNegativeButton("取消",null).setPositiveButton("重置",(dlg,w)->{
++                    String value=p.getText().toString();p.setText("");if(!value.isEmpty())write("PATCH",path,this::users,"password",value);
++                }).show();
++            }else confirm(disabled?"启用账号？":"禁用账号？",name,()->write("PATCH",path,this::users,"disabled",!disabled));
++        }).show();
++    }
++    private void selectGroup(String userPath) {
++        run("正在读取用户组…",()->getList("groups"),gs->{
++            ArrayList<String> names=new ArrayList<>();ArrayList<Long> ids=new ArrayList<>();names.add("无组");ids.add(0L);
++            for(int i=0;i<gs.length();i++){JSONObject g=gs.optJSONObject(i);if(g!=null&&g.optLong("id")>0){names.add(g.optString("name"));ids.add(g.optLong("id"));}}
++            status.setText("选择要分配的用户组");new AlertDialog.Builder(this).setTitle("分配用户组").setItems(names.toArray(new String[0]),(d,i)->write("PATCH",userPath,this::users,"group_id",ids.get(i))).show();});
++    }
++    private void groups() {
++        page("用户组",this::home,this::groups);extra("创建用户组",()->{LinearLayout f=form();EditText n=field(f,"组名",false);
++            new AlertDialog.Builder(this).setTitle("创建用户组").setView(f).setNegativeButton("取消",null).setPositiveButton("创建",(d,w)->{String name=n.getText().toString().trim();if(!name.isEmpty())write("POST","groups",this::groups,"name",name);}).show();});
++        run("正在读取用户组…",()->getList("groups"),a->rows(a,g->g.optString("name")+" · "+g.optInt("user_count")+" 位成员",g->confirm("删除用户组？",g.optString("name"),()->write("DELETE","groups/"+g.optLong("id"),this::groups))));
++    }
++    private void devices() {
++        page("被控设备",this::home,this::devices);
++        run("正在读取设备…",()->getList("devices"),a->rows(a,d->d.optString("name")+" · "+(d.optBoolean("online")?"在线":"离线")+"\n"+d.optString("owner_name")+" · "+d.optString("platform")+" · "+(d.optBoolean("approved")?"已授权":"已撤销"),d->{
++            String path="devices/"+d.optLong("id"),name=d.optString("name");boolean approved=d.optBoolean("approved");
++            new AlertDialog.Builder(this).setTitle(name).setItems(new String[]{approved?"撤销授权":"恢复授权","移除设备"},(dlg,i)->{
++                String action=i==1?"移除设备":approved?"撤销授权":"恢复授权";confirm(action+"？",name,()->{if(i==1)write("DELETE",path,this::devices);else write("POST",path+(approved?"/revoke":"/approve"),this::devices);});}).show();
++        }));
++    }
++    private void capabilities() {
++        page("能力权限",this::home,this::capabilities);status.setText("选择要管理的对象类型");
++        String[] kinds={"user","group","device"};choices(new String[]{"用户","用户组","设备"},i->subjects(kinds[i]));
++    }
++    private void subjects(String kind) {
++        page("选择对象",this::capabilities,()->subjects(kind));
++        String resource="user".equals(kind)?"users":"group".equals(kind)?"groups":"devices";
++        run("正在读取对象…",()->getList(resource),a->rows(a,o->o.optString("name")+" · #"+o.optLong("id"),o->permissions(kind,o)));
++    }
++    private void permissions(String kind,JSONObject obj) {
++        long id=obj.optLong("id");Runnable reload=()->permissions(kind,obj);page("权限 · "+obj.optString("name"),()->subjects(kind),reload);
++        run("正在读取有效权限…",()->getObject("capabilities?kind="+kind+"&id="+id).getJSONArray("entries"),a->rows(a,e->e.optString("desc")+"\n"+e.optString("key")+" · "+(e.optBoolean("effective")?"允许":"拒绝")+" · "+e.optString("source","默认"),e->{
++            String k=e.optString("key");if(!k.matches("[a-z0-9_]+"))return;
++            new AlertDialog.Builder(this).setTitle(e.optString("desc")).setItems(new String[]{"继承上级或默认","明确允许","明确拒绝"},(d,i)->write("PUT","capabilities/"+kind+"/"+id+"/"+k,reload,"allow",i==0?JSONObject.NULL:i==1)).show();
++        }));
++    }
++    private void sessions() {
++        page("活跃会话",this::home,this::sessions);run("正在读取会话…",()->getList("sessions/active"),a->rows(a,r->"#"+r.optLong("id")+" · "+r.optString("user_name")+" → 设备 #"+r.optLong("host_device_id")+"\n到期："+date(r.optLong("expires_at")),null));
++    }
++    private void audit() {
++        page("最近 100 条审计记录",this::home,this::audit);run("正在读取审计记录…",()->getList("audit?limit=100"),a->rows(a,r->date(r.optLong("ts"))+" · "+r.optString("actor_name","系统")+"\n"+r.optString("action")+" · "+r.optString("target"),null));
++    }
++}

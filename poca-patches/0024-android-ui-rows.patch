@@ -1,0 +1,603 @@
+From: PocaRemote 332 work tree
+Subject: [PATCH 0024] android: device rows, status dots, countdown (UI-M2b)
+
+Android 332（UI-M2b）：把列表从「整页按钮堆叠」改成状态行，删掉解释型文案，
+并让管理面板的会话列表带票据倒计时。
+
+- PocaTokens 新增 dot/row/chip/text/textMedium：8dp 状态点、48dp 白底行（8dp 圆角
+  + ripple）、36dp 行内 chip。
+- 账号页：动作条换成横向 chip（刷新/管理/串流设置/测试服务/退出）；设备改为
+  「状态点 + 名称 + 状态词」行，在线 ok、离线 idle、撤销 danger、需更新 warn；
+  管理态行尾是红色「移除」；空列表是虚线底「—」；管理身份未确认改成 warn 点行。
+- 管理面板：导航与「创建」改 chip；列表项前缀状态点；计数只显示「N 条」，空态
+  「—」；活跃会话显示「剩 mm:ss」并每秒刷新最近到期的倒计时。
+- 工具栏：切屏/隐私相关长句改成状态词（旧版被控端 / 虚拟屏 · 未授权 · 不可用 /
+  隐私屏 · 已开启），删除「画质设置仅用于本次会话…」等说明；刷新按钮改名「刷新」。
+- 同步 4 处 Robolectric 文本断言；47 项单测全绿。
+- 版本 12.2-poca.p2p.6 / 332。
+
+diff --git a/app/build.gradle b/app/build.gradle
+index 3081bc4..9b2e8e8 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -11,8 +11,8 @@ android {
+         minSdk 21
+         targetSdk 36
+ 
+-        versionName "12.2-poca.p2p.5"
+-        versionCode = 331
++        versionName "12.2-poca.p2p.6"
++        versionCode = 332
+ 
+         // Generate native debug symbols to allow Google Play to symbolicate our native crashes
+         ndk.debugSymbolLevel = 'FULL'
+diff --git a/app/src/main/java/com/limelight/poca/AccountActivity.java b/app/src/main/java/com/limelight/poca/AccountActivity.java
+index b3edcf6..39f2d3f 100644
+--- a/app/src/main/java/com/limelight/poca/AccountActivity.java
++++ b/app/src/main/java/com/limelight/poca/AccountActivity.java
+@@ -10,6 +10,7 @@ import android.text.InputType;
+ import android.view.View;
+ import android.widget.Button;
+ import android.widget.EditText;
++import android.widget.HorizontalScrollView;
+ import android.widget.LinearLayout;
+ import android.widget.ScrollView;
+ import android.widget.TextView;
+@@ -72,6 +73,73 @@ public final class AccountActivity extends Activity {
+         Button b = new Button(this); b.setText(label); PocaTokens.button(b, PocaTokens.SECONDARY); box.addView(b);
+         b.setOnClickListener(v -> { if (!busy) action.run(); }); return b;
+     }
++    /** 动作条：横向 chip，替代整页纵向按钮堆叠。 */
++    private LinearLayout actionBar() {
++        HorizontalScrollView scroll = new HorizontalScrollView(this);
++        scroll.setHorizontalScrollBarEnabled(false);
++        LinearLayout bar = new LinearLayout(this);
++        bar.setOrientation(LinearLayout.HORIZONTAL);
++        scroll.addView(bar);
++        box.addView(scroll);
++        return bar;
++    }
++    private Button chip(LinearLayout bar, String label, Runnable action) {
++        Button b = new Button(this); b.setText(label); PocaTokens.chip(b);
++        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++        lp.setMargins(0, 0, PocaTokens.px(this, PocaTokens.SPACE_2), 0);
++        bar.addView(b, lp);
++        b.setOnClickListener(v -> { if (!busy) action.run(); });
++        return b;
++    }
++    private void spacer(int dp) {
++        View gap = new View(this);
++        box.addView(gap, new LinearLayout.LayoutParams(1, PocaTokens.px(this, dp)));
++    }
++
++    /** 设备行：状态点 + 名称 + 状态词；可点时整行有按压反馈，管理态右边是「移除」。 */
++    private LinearLayout deviceRow(String name, String state, int tone, boolean reachable,
++                                   Runnable open, Runnable remove) {
++        LinearLayout row = PocaTokens.row(this);
++        View dot = PocaTokens.dot(this, tone);
++        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(
++                PocaTokens.px(this, 8), PocaTokens.px(this, 8));
++        dotLp.setMargins(0, 0, PocaTokens.px(this, PocaTokens.SPACE_3), 0);
++        row.addView(dot, dotLp);
++
++        LinearLayout texts = new LinearLayout(this);
++        texts.setOrientation(LinearLayout.VERTICAL);
++        TextView title = new TextView(this); title.setText(name);
++        PocaTokens.textMedium(title, PocaTokens.TYPE_BODY,
++                reachable ? PocaTokens.TEXT_PRIMARY : PocaTokens.TEXT_MUTED);
++        texts.addView(title);
++        TextView sub = new TextView(this); sub.setText(state);
++        PocaTokens.text(sub, PocaTokens.TYPE_CAPTION, PocaTokens.toneColor(tone));
++        texts.addView(sub);
++        row.addView(texts, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
++
++        if (remove != null) {
++            row.setClickable(false);
++            row.setFocusable(false);
++            Button action = new Button(this); action.setText("移除");
++            PocaTokens.button(action, PocaTokens.DANGER);
++            row.addView(action, new LinearLayout.LayoutParams(
++                    LinearLayout.LayoutParams.WRAP_CONTENT, PocaTokens.px(this, 36)));
++            action.setOnClickListener(v -> remove.run());
++        } else if (open != null) {
++            row.setOnClickListener(v -> { if (!busy) open.run(); });
++            if (!reachable) {
++                row.setEnabled(false);
++                row.setAlpha(0.55f);
++            }
++        }
++        LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++        rowLp.setMargins(0, 0, 0, PocaTokens.px(this, PocaTokens.SPACE_2));
++        box.addView(row, rowLp);
++        return row;
++    }
++
+     private interface Result<T> { void show(T value); }
+     private <T> void run(String message, Callable<T> op, Result<T> success) {
+         if (busy) return;
+@@ -107,19 +175,21 @@ public final class AccountActivity extends Activity {
+                 password.setText(""); directory(session.adminHint);
+             });
+         }), PocaTokens.PRIMARY);
+-        button("测试账号服务（不登录）", () -> testService(server.getText().toString().trim()));
+-        button("使用测试服 IPv4 地址", () -> {
++        LinearLayout bar = actionBar();
++        chip(bar, "测试服务", () -> testService(server.getText().toString().trim()));
++        chip(bar, "公网 IPv4", () -> {
+             if (!PocaClient.PUBLIC_IPV4_SERVICE.equals(server.getText().toString().trim())) password.setText("");
+             server.setText(PocaClient.PUBLIC_IPV4_SERVICE);
+-            status.setText("已选择公网 IPv4，未发送请求。可先点「测试账号服务（不登录）」。");
++            PocaTokens.statusTone(status, PocaTokens.TONE_INFO);
++            status.setText("公网 IPv4");
+         });
+     }
+     private void testService(String service) {
+-        run("正在检查 /api/healthz（不发送账号、密码或令牌）…", () -> {
++        run("检查账号服务…", () -> {
+             String at = new SimpleDateFormat("HH:mm:ss Z", Locale.ROOT).format(new Date());
+             long start = SystemClock.elapsedRealtime();
+             String result;
+-            try { result = "匿名自检：HTTP 200，PocaRemote " + new PocaClient(service).healthVersion(); }
++            try { result = "HTTP 200 · PocaRemote " + new PocaClient(service).healthVersion(); }
+             catch (IOException e) { result = e.getMessage(); } // Anonymous 401 must not clear a signed-in session.
+             return at + " · " + (SystemClock.elapsedRealtime() - start) + " ms\n" + result;
+         }, text -> status.setText(text));
+@@ -128,37 +198,69 @@ public final class AccountActivity extends Activity {
+     private void directory(Boolean adminFromLogin) {
+         final String service=account.getString("server",""), token=account.getString("bearer","");
+         page("我的设备 · " + account.getString("user",""));
+-        button("刷新设备", this::directory);
+-        button("测试账号服务（不登录）", () -> testService(service));
+-        button(managing ? "完成管理" : "管理设备", () -> { managing = !managing; directory(); });
+-        button("串流设置", () -> startActivity(new Intent(this, StreamSettings.class)));
+-        button("退出账号", () -> {
++        LinearLayout bar = actionBar();
++        chip(bar, "刷新", this::directory);
++        chip(bar, managing ? "完成" : "管理", () -> { managing = !managing; directory(); });
++        chip(bar, "串流设置", () -> startActivity(new Intent(this, StreamSettings.class)));
++        chip(bar, "测试服务", () -> testService(service));
++        chip(bar, "退出", () -> {
+             account.edit().remove("bearer").apply();
+             worker.execute(() -> { try { new PocaClient(service).logout(token); } catch (IOException ignored) { /* expires server-side */ } });
+             loginForm();
+         });
++        spacer(PocaTokens.SPACE_3);
+         run("正在获取本账号设备…", () -> new PocaClient(service).devices(token), rows -> {
+             if (Boolean.TRUE.equals(adminFromLogin)) adminButton();
+-            status.setText(rows.length()==0 ? "没有设备。请在 Windows 被控端登录同一账号。" : managing ? "选择要从账号移除的设备。" : "点选在线的 Windows 设备开始连接。");
++            int online = 0;
++            for (int i=0;i<rows.length();i++) {
++                JSONObject d=rows.optJSONObject(i); if (d==null) continue;
++                if (d.optBoolean("online") && d.optBoolean("approved")) online++;
++            }
++            PocaTokens.statusTone(status, rows.length()==0 ? PocaTokens.TONE_IDLE
++                    : online>0 ? PocaTokens.TONE_OK : PocaTokens.TONE_BODY);
++            status.setText(rows.length()==0 ? "0 台" : online + " / " + rows.length() + " 在线");
++
++            if (rows.length()==0) {
++                LinearLayout empty = new LinearLayout(this);
++                empty.setOrientation(LinearLayout.HORIZONTAL);
++                empty.setGravity(android.view.Gravity.CENTER_VERTICAL);
++                empty.setMinimumHeight(PocaTokens.px(this, PocaTokens.ROW_H));
++                empty.setPadding(PocaTokens.px(this, PocaTokens.SPACE_3), 0, PocaTokens.px(this, PocaTokens.SPACE_3), 0);
++                empty.setBackground(PocaTokens.outlined(this, PocaTokens.SURFACE_SUBTLE,
++                        PocaTokens.LINE_HAIRLINE, PocaTokens.RADIUS_CARD, 1));
++                TextView hint = new TextView(this);
++                hint.setText("—");
++                PocaTokens.text(hint, PocaTokens.TYPE_BODY, PocaTokens.TEXT_MUTED);
++                empty.addView(hint);
++                LinearLayout.LayoutParams emptyLp = new LinearLayout.LayoutParams(
++                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++                emptyLp.setMargins(0, 0, 0, PocaTokens.px(this, PocaTokens.SPACE_2));
++                box.addView(empty, emptyLp);
++            }
++
+             for (int i=0;i<rows.length();i++) {
+                 JSONObject d=rows.optJSONObject(i); if (d==null) continue;
+-                boolean online=d.optBoolean("online"), approved=d.optBoolean("approved");
++                boolean isOnline=d.optBoolean("online"), approved=d.optBoolean("approved");
+                 JSONObject cap=d.optJSONObject("capabilities");
+                 boolean supported="windows".equalsIgnoreCase(d.optString("platform")) && cap!=null && !cap.optString("server_cert_der").isEmpty();
+-                String state=!approved?"已撤销":!online?"离线":supported?"在线":"需更新被控端";
++                int tone = !approved ? PocaTokens.TONE_DANGER : !isOnline ? PocaTokens.TONE_IDLE
++                        : supported ? PocaTokens.TONE_OK : PocaTokens.TONE_WARN;
++                String state = !approved ? "已撤销" : !isOnline ? "离线" : supported ? "在线" : "需更新被控端";
++                final String name = d.optString("name");
+                 if (managing) {
+-                    button("移除 · " + d.optString("name") + " · " + state, () -> new AlertDialog.Builder(this)
+-                            .setTitle("从账号移除此设备？").setMessage(d.optString("name") + " 将无法再连接。再次使用时需在 Windows 上重新登录。")
++                    deviceRow(name, state, tone, false, null, () -> new AlertDialog.Builder(this)
++                            .setTitle("移除此设备？").setMessage(name)
+                             .setNegativeButton("取消",null).setPositiveButton("移除", (dialog,which) -> run("正在移除…", () -> {
+                                 new PocaClient(service).remove(d.getLong("id"),token); return true;
+                             }, ok -> directory())).show());
+                     continue;
+                 }
+-                button(d.optString("name")+" · "+state, () -> {
++                boolean reachable = isOnline && approved && supported;
++                deviceRow(name, state, tone, reachable, () -> {
+                     if (openingStream) return;
+                     openingStream = true;
+-                    startActivity(AccountStreamActivity.open(this, d.optLong("id"), service, account.getString("user", ""), d.optString("name")));
+-                }).setEnabled(online && approved && supported);
++                    startActivity(AccountStreamActivity.open(this, d.optLong("id"), service, account.getString("user", ""), name));
++                }, null);
+             }
+             if (adminFromLogin == null) checkRole(service, token);
+         });
+@@ -178,9 +280,26 @@ public final class AccountActivity extends Activity {
+                 if (isFinishing() || isDestroyed() || box != target || !token.equals(account.getString("bearer", ""))) return;
+                 if (Boolean.TRUE.equals(result)) adminButton();
+                 else if (result == null) {
++                    LinearLayout row = new LinearLayout(this);
++                    row.setOrientation(LinearLayout.HORIZONTAL);
++                    row.setGravity(android.view.Gravity.CENTER_VERTICAL);
++                    row.setBackground(PocaTokens.outlined(this, PocaTokens.SURFACE_CARD,
++                            PocaTokens.LINE_HAIRLINE, PocaTokens.RADIUS_CARD, 1));
++                    row.setPadding(PocaTokens.px(this, PocaTokens.SPACE_3), PocaTokens.px(this, PocaTokens.SPACE_2),
++                            PocaTokens.px(this, PocaTokens.SPACE_3), PocaTokens.px(this, PocaTokens.SPACE_2));
++                    View dot = PocaTokens.dot(this, PocaTokens.TONE_WARN);
++                    LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(
++                            PocaTokens.px(this, 8), PocaTokens.px(this, 8));
++                    dotLp.setMargins(0, 0, PocaTokens.px(this, PocaTokens.SPACE_2), 0);
++                    row.addView(dot, dotLp);
+                     TextView note = new TextView(this);
+-                    note.setText("设备列表已加载，管理身份暂未确认；可点「刷新设备」重试。");
+-                    box.addView(note);
++                    note.setText("管理身份 · 未确认");
++                    PocaTokens.text(note, PocaTokens.TYPE_CAPTION, PocaTokens.SIGNAL_WARN);
++                    row.addView(note);
++                    LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
++                            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++                    rowLp.setMargins(0, PocaTokens.px(this, PocaTokens.SPACE_1), 0, 0);
++                    box.addView(row, rowLp);
+                 }
+             });
+         });
+diff --git a/app/src/main/java/com/limelight/poca/AdminPanelActivity.java b/app/src/main/java/com/limelight/poca/AdminPanelActivity.java
+index 475cb92..ead44dd 100644
+--- a/app/src/main/java/com/limelight/poca/AdminPanelActivity.java
++++ b/app/src/main/java/com/limelight/poca/AdminPanelActivity.java
+@@ -5,6 +5,9 @@ import android.app.AlertDialog;
+ import android.content.SharedPreferences;
+ import android.os.Bundle;
+ import android.text.InputType;
++import android.text.SpannableString;
++import android.text.Spanned;
++import android.text.style.ForegroundColorSpan;
+ import android.view.View;
+ import android.view.WindowManager;
+ import android.widget.ArrayAdapter;
+@@ -68,6 +71,26 @@ public final class AdminPanelActivity extends Activity {
+         Button b = new Button(this); b.setText(text); PocaTokens.button(b, PocaTokens.SECONDARY); row.addView(b);
+         b.setOnClickListener(v -> { if (!busy) action.run(); }); return b;
+     }
++    private Button chip(LinearLayout bar, String text, Runnable action) {
++        Button b = new Button(this); b.setText(text); PocaTokens.chip(b);
++        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++        lp.setMargins(0, 0, dp(8), 0);
++        bar.addView(b, lp);
++        b.setOnClickListener(v -> { if (!busy) action.run(); });
++        return b;
++    }
++    /** 列表项前缀状态点：● 用语义色，比一行解释文字更快读出状态。 */
++    private static CharSequence tinted(String label, int tone) {
++        SpannableString text = new SpannableString("● " + label);
++        text.setSpan(new ForegroundColorSpan(PocaTokens.toneColor(tone)), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
++        return text;
++    }
++    private static String remaining(long expiresAtSeconds) {
++        long left = expiresAtSeconds - System.currentTimeMillis() / 1000L;
++        if (left <= 0) return "已过期";
++        return String.format(java.util.Locale.ROOT, "剩 %02d:%02d", left / 60, left % 60);
++    }
+     private void page(String title, Runnable parent, Runnable refresh) {
+         generation++; busy = false; back = parent;
+         body = new LinearLayout(this); body.setOrientation(LinearLayout.VERTICAL);
+@@ -76,13 +99,16 @@ public final class AdminPanelActivity extends Activity {
+         TextView heading = new TextView(this); heading.setText(title);
+         PocaTokens.title(heading); body.addView(heading);
+         LinearLayout nav = new LinearLayout(this); body.addView(nav);
+-        button(nav,"返回",parent); button(nav,"刷新",refresh);
++        chip(nav,"返回",parent); chip(nav,"刷新",refresh);
+         status = new TextView(this); status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+         PocaTokens.status(status); body.addView(status);
+         list = new ListView(this); body.addView(list,new LinearLayout.LayoutParams(-1,0,1));
+     }
+     private void extra(String title, Runnable action) {
+-        Button b = button(body,title,action); body.removeView(b); body.addView(b,body.indexOfChild(list));
++        LinearLayout bar = new LinearLayout(this);
++        bar.setPadding(0, dp(4), 0, dp(4));
++        chip(bar, title, action);
++        body.addView(bar, body.indexOfChild(list));
+     }
+     private <T> void run(String message, Callable<T> request, Result<T> done) {
+         if (busy) return;
+@@ -115,10 +141,20 @@ public final class AdminPanelActivity extends Activity {
+         list.setOnItemClickListener((p,v,i,id) -> { if (!busy && select != null) select.use(i); });
+     }
+     private void rows(JSONArray values, Label label, Result<JSONObject> select) {
++        rows(values, label, select, PocaTokens.TONE_IDLE);
++    }
++    private void rows(JSONArray values, Label label, Result<JSONObject> select, int tone) {
+         ArrayList<JSONObject> items = new ArrayList<>(); ArrayList<String> names = new ArrayList<>();
+-        for (int i=0;i<values.length();i++) { JSONObject row=values.optJSONObject(i); if (row!=null) { items.add(row); names.add(label.text(row)); } }
+-        choices(names.toArray(new String[0]),select==null ? null : i -> select.use(items.get(i)));
+-        status.setText(items.isEmpty() ? "暂无记录" : "共 " + items.size() + " 条" + (select == null ? "" : " · 点选查看或管理"));
++        for (int i=0;i<values.length();i++) {
++            JSONObject row=values.optJSONObject(i); if (row==null) continue;
++            items.add(row); names.add(label.text(row));
++        }
++        ArrayList<CharSequence> tinted = new ArrayList<>();
++        for (String name : names) tinted.add(tinted(name, tone));
++        list.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_list_item_1,tinted));
++        list.setOnItemClickListener((p,v,i,id) -> { if (!busy && select != null) select.use(items.get(i)); });
++        status.setText(items.isEmpty() ? "—" : items.size() + " 条");
++        PocaTokens.statusTone(status, items.isEmpty() ? PocaTokens.TONE_IDLE : PocaTokens.TONE_BODY);
+     }
+     private JSONArray getList(String path) throws Exception { return new JSONArray(api.request("GET","/api/"+path,null,bearer)); }
+     private JSONObject getObject(String path) throws Exception { return new JSONObject(api.request("GET","/api/"+path,null,bearer)); }
+@@ -148,7 +184,8 @@ public final class AdminPanelActivity extends Activity {
+             return getObject("meta");
+         }, meta -> {
+             JSONObject turn=meta.optJSONObject("turn");
+-            status.setText(api.base+"\n版本 "+meta.optString("version")+" · 在线设备 "+meta.optInt("online_devices")+" · TURN "+(turn!=null&&turn.optBoolean("enabled")?"开启":"关闭"));
++            status.setText("v"+meta.optString("version")+" · 在线 "+meta.optInt("online_devices")+" · TURN "+(turn!=null&&turn.optBoolean("enabled")?"开":"关"));
++            PocaTokens.statusTone(status, PocaTokens.TONE_BODY);
+             Runnable[] links={this::users,this::groups,this::devices,this::capabilities,this::sessions,this::audit};
+             choices(new String[]{"用户","用户组","被控设备","能力权限","活跃会话","审计记录"},i -> links[i].run());
+         });
+@@ -156,7 +193,8 @@ public final class AdminPanelActivity extends Activity {
+     private void users() {
+         page("用户",this::home,this::users); extra("创建用户",this::newUser);
+         run("正在读取用户…",() -> getList("users"),a -> rows(a,u -> u.optString("name")+" · "+("admin".equals(u.optString("role"))?"管理员":"成员")+
+-                (u.optBoolean("disabled")?" · 已禁用":"")+"\n用户组："+u.optString("group_name","—"),this::userActions));
++                (u.optBoolean("disabled")?" · 已禁用":"")+"\n用户组："+u.optString("group_name","—"),this::userActions,
++                PocaTokens.TONE_OK));
+     }
+     private void newUser() {
+         LinearLayout f=form(); EditText name=field(f,"用户名",false), pass=field(f,"初始密码",true);
+@@ -183,7 +221,7 @@ public final class AdminPanelActivity extends Activity {
+         run("正在读取用户组…",()->getList("groups"),gs->{
+             ArrayList<String> names=new ArrayList<>();ArrayList<Long> ids=new ArrayList<>();names.add("无组");ids.add(0L);
+             for(int i=0;i<gs.length();i++){JSONObject g=gs.optJSONObject(i);if(g!=null&&g.optLong("id")>0){names.add(g.optString("name"));ids.add(g.optLong("id"));}}
+-            status.setText("选择要分配的用户组");new AlertDialog.Builder(this).setTitle("分配用户组").setItems(names.toArray(new String[0]),(d,i)->write("PATCH",userPath,this::users,"group_id",ids.get(i))).show();});
++            new AlertDialog.Builder(this).setTitle("分配用户组").setItems(names.toArray(new String[0]),(d,i)->write("PATCH",userPath,this::users,"group_id",ids.get(i))).show();});
+     }
+     private void groups() {
+         page("用户组",this::home,this::groups);extra("创建用户组",()->{LinearLayout f=form();EditText n=field(f,"组名",false);
+@@ -199,7 +237,7 @@ public final class AdminPanelActivity extends Activity {
+         }));
+     }
+     private void capabilities() {
+-        page("能力权限",this::home,this::capabilities);status.setText("选择要管理的对象类型");
++        page("能力权限",this::home,this::capabilities);
+         String[] kinds={"user","group","device"};choices(new String[]{"用户","用户组","设备"},i->subjects(kinds[i]));
+     }
+     private void subjects(String kind) {
+@@ -215,7 +253,27 @@ public final class AdminPanelActivity extends Activity {
+         }));
+     }
+     private void sessions() {
+-        page("活跃会话",this::home,this::sessions);run("正在读取会话…",()->getList("sessions/active"),a->rows(a,r->"#"+r.optLong("id")+" · "+r.optString("user_name")+" → 设备 #"+r.optLong("host_device_id")+"\n到期："+date(r.optLong("expires_at")),null));
++        page("活跃会话",this::home,this::sessions);
++        final int epoch = generation;
++        run("正在读取会话…",()->getList("sessions/active"),a->{
++            rows(a,r->"#"+r.optLong("id")+" · "+r.optString("user_name")+" → 设备 #"+r.optLong("host_device_id")+"\n"+remaining(r.optLong("expires_at")),null,PocaTokens.TONE_INFO);
++            // 每秒刷新一次最近的票据倒计时；离开页面（generation 变化）自动停。
++            long[] expiries = new long[a.length()];
++            for (int i=0;i<a.length();i++) expiries[i] = a.optJSONObject(i)==null ? 0 : a.optJSONObject(i).optLong("expires_at");
++            tick(epoch, expiries, 0);
++        });
++    }
++    private void tick(int epoch, long[] expiries, int attempt) {
++        if (epoch != generation || isFinishing() || isDestroyed() || expiries.length == 0) return;
++        long nearest = Long.MAX_VALUE;
++        for (long value : expiries) if (value > 0 && value < nearest) nearest = value;
++        if (nearest != Long.MAX_VALUE) {
++            if (attempt % 5 == 0) {
++                status.setText("最近到期 " + remaining(nearest));
++                PocaTokens.statusTone(status, PocaTokens.TONE_INFO);
++            }
++            status.postDelayed(() -> tick(epoch, expiries, attempt + 1), 1000);
++        }
+     }
+     private void audit() {
+         page("最近 100 条审计记录",this::home,this::audit);run("正在读取审计记录…",()->getList("audit?limit=100"),a->rows(a,r->date(r.optLong("ts"))+" · "+r.optString("actor_name","系统")+"\n"+r.optString("action")+" · "+r.optString("target"),null));
+diff --git a/app/src/main/java/com/limelight/poca/PocaTokens.java b/app/src/main/java/com/limelight/poca/PocaTokens.java
+index 26baf58..a4b98d0 100644
+--- a/app/src/main/java/com/limelight/poca/PocaTokens.java
++++ b/app/src/main/java/com/limelight/poca/PocaTokens.java
+@@ -9,10 +9,12 @@ import android.graphics.drawable.Drawable;
+ import android.graphics.drawable.GradientDrawable;
+ import android.graphics.drawable.RippleDrawable;
+ import android.os.Build;
++import android.view.Gravity;
+ import android.view.View;
+ import android.view.Window;
+ import android.widget.Button;
+ import android.widget.EditText;
++import android.widget.LinearLayout;
+ import android.widget.TextView;
+ 
+ /**
+@@ -178,6 +180,65 @@ public final class PocaTokens {
+         b.setTextColor(text);
+     }
+ 
++    /** 8dp 状态点；调用方决定尺寸与边距。 */
++    public static View dot(Context c, int tone) {
++        View v = new View(c);
++        GradientDrawable shape = new GradientDrawable();
++        shape.setShape(GradientDrawable.OVAL);
++        shape.setColor(toneColor(tone));
++        v.setBackground(shape);
++        return v;
++    }
++
++    /** 列表行：白底 + hairline + 8dp 圆角 + 按压反馈，最小高 48dp。 */
++    public static LinearLayout row(Context c) {
++        LinearLayout row = new LinearLayout(c);
++        row.setOrientation(LinearLayout.HORIZONTAL);
++        row.setGravity(Gravity.CENTER_VERTICAL);
++        row.setMinimumHeight(px(c, ROW_H));
++        row.setPadding(px(c, SPACE_3), px(c, SPACE_2), px(c, SPACE_3), px(c, SPACE_2));
++        GradientDrawable shape = outlined(c, SURFACE_CARD, LINE_HAIRLINE, RADIUS_CARD, 1);
++        Drawable background = Build.VERSION.SDK_INT >= 21
++                ? new RippleDrawable(ColorStateList.valueOf(0x1F357F91), shape, null)
++                : shape;
++        row.setBackground(background);
++        row.setClickable(true);
++        row.setFocusable(true);
++        return row;
++    }
++
++    /** 行内 chip 按钮：36dp 高、hairline 描边，用于动作条而不是整页按钮堆叠。 */
++    public static Button chip(Button b) {
++        Context c = b.getContext();
++        b.setAllCaps(false);
++        b.setTextSize(TYPE_SMALL);
++        b.setMinHeight(px(c, 36));
++        b.setMinimumHeight(px(c, 36));
++        b.setMinimumWidth(0);
++        b.setMinWidth(0);
++        b.setPadding(px(c, SPACE_3), 0, px(c, SPACE_3), 0);
++        if (Build.VERSION.SDK_INT >= 21) {
++            b.setStateListAnimator(null);
++        }
++        GradientDrawable shape = outlined(c, SURFACE_CARD, LINE_HAIRLINE, RADIUS_CONTROL, 1);
++        Drawable background = Build.VERSION.SDK_INT >= 21
++                ? new RippleDrawable(ColorStateList.valueOf(0x1F357F91), shape, null)
++                : shape;
++        b.setBackground(background);
++        b.setTextColor(TEXT_BODY);
++        return b;
++    }
++
++    public static void text(TextView v, float sp, int color) {
++        type(v, sp, FONT_SANS);
++        v.setTextColor(color);
++    }
++
++    public static void textMedium(TextView v, float sp, int color) {
++        type(v, sp, FONT_SANS_MEDIUM);
++        v.setTextColor(color);
++    }
++
+     /** 输入框：凹陷底 + hairline + 6dp 圆角，正文 14sp。 */
+     public static void input(EditText v) {
+         Context c = v.getContext();
+diff --git a/app/src/main/java/com/limelight/poca/SessionToolbar.java b/app/src/main/java/com/limelight/poca/SessionToolbar.java
+index c90ec15..e4bf532 100644
+--- a/app/src/main/java/com/limelight/poca/SessionToolbar.java
++++ b/app/src/main/java/com/limelight/poca/SessionToolbar.java
+@@ -159,10 +159,10 @@ final class SessionToolbar {
+     // A POST ack is not the state: read the observed topology again after the transition.
+     private void setPrivacy(Dialog dialog, LinearLayout section, boolean enable) {
+         cancelDisplays();final int serial=displayGeneration;section.removeAllViews();
+-        TextView status=label(section,"正在等待 Windows 确认…",14,PocaTokens.TEXT_BODY);
++        TextView status=label(section,"等待确认…",14,PocaTokens.TEXT_BODY);
+         displayQuery=displayIO.submit(()->{
+             try { actions.setSessionPrivacy(enable);main.postDelayed(()->{if(viewing(dialog,serial)) showDisplays(dialog,section);},800); }
+-            catch (IOException e) { main.post(()->{if(viewing(dialog,serial)){status.setText("未能确认更改，请刷新查看实际状态。");button(section,"刷新屏幕状态",()->showDisplays(dialog,section));}}); }
++            catch (IOException e) { main.post(()->{if(viewing(dialog,serial)){status.setText("未确认");status.setTextColor(PocaTokens.SIGNAL_DANGER);button(section,"刷新",()->showDisplays(dialog,section));}}); }
+         });
+     }
+     private void showDisplays(Dialog dialog, LinearLayout section) {
+@@ -170,37 +170,38 @@ final class SessionToolbar {
+         cancelDisplays();
+         final int request=displayGeneration;
+         section.removeAllViews();
+-        TextView message=label(section,"正在读取被控端的采集状态…",14,PocaTokens.TEXT_BODY);
++        TextView message=label(section,"读取采集中…",14,PocaTokens.TEXT_BODY);
+         message.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+         displayQuery=displayIO.submit(() -> {
+             CaptureDisplays result=null; String error=null;
+             try { result=actions.readSessionDisplays(); }
+             catch (CaptureDisplays.Failure e) { error=e.getMessage(); }
+-            catch (IOException e) { error="无法读取屏幕清单。当前串流不受影响，可稍后刷新。"; }
++            catch (IOException e) { error="读取失败"; }
+             final CaptureDisplays observed=result; final String failure=error;
+             main.post(() -> {
+                 if (!viewing(dialog,request)) return;
+                 displayQuery=null;
+                 if (failure != null) message.setText(failure);
+                 else if (observed == null) {
+-                    message.setText("当前被控端不支持切屏，请更新 Windows 被控端。其他工具仍可使用。");
++                    message.setText("旧版被控端");
++                    message.setTextColor(PocaTokens.SIGNAL_WARN);
+                     return;
+                 } else {
+                     String current="当前采集：显示器 "+observed.current+" · "+observed.width+" × "+observed.height;
+-                    message.setText(observed.outputs.size()==1 ? current+"\n仅一块可采集屏幕，无需切换。" : current);
++                    message.setText(current);
+                     if (observed.managed()) {
+                         boolean hidden="private".equals(observed.virtualState);
+-                        message.setText(current+(hidden?"\n隐私屏已开启：Windows 当前仅输出到虚拟屏。":"\n虚拟屏已连接，物理桌面仍可见。"));
+-                        if (hidden) button(section,"关闭隐私屏 · 恢复物理输出",()->setPrivacy(dialog,section,false));
++                        message.setText(current+(hidden?"\n隐私屏 · 已开启":"\n虚拟屏 · 已连接"));
++                        if (hidden) button(section,"关闭隐私屏",()->setPrivacy(dialog,section,false));
+                         else if(observed.privacyAllowed) button(section,"开启隐私屏",()->new android.app.AlertDialog.Builder(frame.getContext())
+-                            .setMessage("确认手机上已看到虚拟桌面？开启后电脑的物理显示器将无画面。本机可按 Ctrl+Alt+Shift+F11 恢复。")
++                            .setMessage("开启后电脑的物理显示器将无画面。本机可按 Ctrl+Alt+Shift+F11 恢复。")
+                             .setNegativeButton("取消",null).setPositiveButton("确认开启",(d,w)->{if(viewing(dialog,request))setPrivacy(dialog,section,true);}).show());
+-                        else label(section,"本机未开放隐私屏，或紧急恢复快捷键不可用。",13,PocaTokens.TEXT_SECONDARY);
+-                        button(section,"退出虚拟屏 · 恢复原桌面",()->{close();actions.selectDisplay(0,0);});
++                        else label(section,"隐私屏 · 未开放",13,PocaTokens.TEXT_SECONDARY);
++                        button(section,"退出虚拟屏",()->{close();actions.selectDisplay(0,0);});
+                     } else if ("ready".equals(observed.virtualState)) {
+                         button(section,"连接虚拟屏 · 短暂重连",()->{close();actions.selectDisplay(observed.current,StreamProfile.VIRTUAL);});
+-                    } else if ("unavailable".equals(observed.virtualState)) label(section,"虚拟屏不可用：请在 Windows 本机检查专用显示驱动和启动选项。",13,PocaTokens.TEXT_SECONDARY);
+-                    else if("denied".equals(observed.virtualState)) label(section,"当前账号授权不允许虚拟屏或隐私屏。",13,PocaTokens.TEXT_SECONDARY);
++                    } else if ("unavailable".equals(observed.virtualState)) label(section,"虚拟屏 · 不可用",13,PocaTokens.SIGNAL_WARN);
++                    else if("denied".equals(observed.virtualState)) label(section,"虚拟屏 · 未授权",13,PocaTokens.TEXT_SECONDARY);
+                     for (int target : observed.outputs) if (!observed.managed() && target != observed.current) {
+                         button(section,"切到显示器 "+target+" · 短暂重连",() -> {
+                             if (!viewing(dialog,request)) return;
+@@ -208,7 +209,7 @@ final class SessionToolbar {
+                         });
+                     }
+                 }
+-                button(section,"刷新屏幕状态",() -> showDisplays(dialog,section));
++                button(section,"刷新",() -> showDisplays(dialog,section));
+             });
+         });
+     }
+@@ -262,7 +263,6 @@ final class SessionToolbar {
+         Runnable changed=() -> apply.setEnabled(size != actions.profile().size || rate != actions.profile().rate);
+         picker(box,"分辨率",sizes,size,i->{size=i;changed.run();}); picker(box,"目标码率",rates,rate,i->{rate=i;changed.run();});
+         box.addView(apply); apply.setOnClickListener(v -> { StreamProfile next=actions.profile().withQuality(size,rate); close(); actions.apply(next); });
+-        label(box,"画质设置仅用于本次会话；应用后短暂重连。虚拟屏和隐私屏在「切换屏幕」中。",13,PocaTokens.TEXT_SECONDARY);
+         button(box,"收起工具栏",this::close);
+         dialog.setContentView(scroll); dialog.setCanceledOnTouchOutside(true);
+         Window w=dialog.getWindow(); w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT)); w.setDimAmount(.20f);
+diff --git a/app/src/test/java/com/limelight/poca/SessionToolbarTest.java b/app/src/test/java/com/limelight/poca/SessionToolbarTest.java
+index 0160822..2dc0f98 100644
+--- a/app/src/test/java/com/limelight/poca/SessionToolbarTest.java
++++ b/app/src/test/java/com/limelight/poca/SessionToolbarTest.java
+@@ -62,7 +62,7 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+     @Test public void unknownOrDeniedStateNeverOffersPrivacyAndRevertNeverUsesAnExpiredNumber() throws Exception {
+         assertFalse(CaptureDisplays.parse("1","800","600","1","future","1").privacyAllowed);
+         screens=CaptureDisplays.parse("1","800","600","1","denied","1");View card=open();find(card,"切换屏幕").performClick();
+-        awaitLabel(card,"当前账号授权不允许虚拟屏或隐私屏。");assertNull(find(card,"开启隐私屏"));assertNull(find(card,"连接虚拟屏 · 短暂重连"));
++        awaitLabel(card,"虚拟屏 · 未授权");assertNull(find(card,"开启隐私屏"));assertNull(find(card,"连接虚拟屏 · 短暂重连"));
+         StreamProfile.Trial t=new StreamProfile.Trial();assertTrue(t.change(new StreamProfile(1,1,StreamProfile.VIRTUAL),4));
+         assertTrue(t.change(new StreamProfile(1,1,0),7));assertTrue(t.restore());assertEquals(StreamProfile.VIRTUAL,t.current.output);
+     }
+@@ -132,10 +132,10 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+         assertEquals(1,applies); assertEquals(4,prior); assertTrue(applied.matches(new StreamProfile(2,4,1)));
+     }
+     @Test public void oldHostSingleScreenAndPermissionDenialDoNotChangeTheStream() throws Exception {
+-        View card=open(); find(card,"切换屏幕").performClick(); awaitLabel(card,"当前被控端不支持切屏，请更新 Windows 被控端。其他工具仍可使用。");
++        View card=open(); find(card,"切换屏幕").performClick(); awaitLabel(card,"旧版被控端");
+         screens=CaptureDisplays.parse("9","1366","768","9"); find(card,"切换屏幕").performClick();
+-        awaitLabel(card,"当前采集：显示器 9 · 1366 × 768\n仅一块可采集屏幕，无需切换。"); assertNull(find(card,"切到显示器 9 · 短暂重连"));
+-        readError=CaptureDisplays.unavailable(403); find(card,"刷新屏幕状态").performClick(); awaitLabel(card,readError.getMessage());
++        awaitLabel(card,"当前采集：显示器 9 · 1366 × 768"); assertNull(find(card,"切到显示器 9 · 短暂重连"));
++        readError=CaptureDisplays.unavailable(403); find(card,"刷新").performClick(); awaitLabel(card,readError.getMessage());
+         assertNull(applied); assertNotNull(find(card,"键盘"));
+     }
+     @Test public void staleReplyAfterHidingCannotOfferAnOldOutputOnReopen() throws Exception {

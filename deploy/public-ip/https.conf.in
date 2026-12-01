@@ -1,0 +1,29 @@
+# PocaRemote IP entry. IP-literal clients do not need a DNS name for TLS.
+# The original named 443 vhost and its certificate stay in place.
+server {
+    listen 443 ssl default_server;
+    server_name @IP@;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_certificate /etc/pocaremote/ip-entry/current/fullchain.pem;
+    ssl_certificate_key /etc/pocaremote/ip-entry/current/privkey.pem;
+    server_tokens off;
+    access_log off;
+    error_log /var/log/nginx/pocaremote-ip-error.log crit;
+    if ($host != @IP@) { return 404; }
+    location /api/ {
+        proxy_pass https://127.0.0.1:48080;
+        proxy_ssl_trusted_certificate /etc/pocaremote/poca.crt;
+        proxy_ssl_verify on;
+        # Verifies the existing backend certificate; the connection is to loopback, not DNS.
+        proxy_ssl_server_name on;
+        # example: must match the backend certificate's DNS name (set to your own).
+        proxy_ssl_name poca-backend.example.org;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $poca_connection;
+        proxy_read_timeout 120s;
+        proxy_buffering off;
+    }
+    location / { return 404; }
+}

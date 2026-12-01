@@ -1,0 +1,3590 @@
+diff --git a/app/build.gradle b/app/build.gradle
+index b9f974b..b7dbe6f 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -11,8 +11,8 @@ android {
+         minSdk 21
+         targetSdk 36
+ 
+-        versionName "12.2-poca.p2p.8"
+-        versionCode = 334
++        versionName "12.2-poca.p2p.9"
++        versionCode = 335
+ 
+         // Generate native debug symbols to allow Google Play to symbolicate our native crashes
+         ndk.debugSymbolLevel = 'FULL'
+diff --git a/app/src/main/java/com/limelight/Game.java b/app/src/main/java/com/limelight/Game.java
+index 4234e15..ec0437a 100644
+--- a/app/src/main/java/com/limelight/Game.java
++++ b/app/src/main/java/com/limelight/Game.java
+@@ -28,6 +28,8 @@ import com.limelight.nvstream.input.KeyboardPacket;
+ import com.limelight.nvstream.input.MouseButtonPacket;
+ import com.limelight.nvstream.jni.MoonBridge;
+ import com.limelight.poca.InputPassthrough;
++import com.limelight.poca.VirtualMouse;
++import com.limelight.poca.VirtualMouseLayer;
+ import com.limelight.preferences.GlPreferences;
+ import com.limelight.preferences.PreferenceConfiguration;
+ import com.limelight.ui.GameGestures;
+@@ -113,6 +115,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+     private ControllerHandler controllerHandler;
+     private KeyboardTranslator keyboardTranslator;
+     private InputPassthrough inputPassthrough;
++    private VirtualMouseLayer virtualMouse;
++    private boolean virtualMouseHintShown;
++    /** 开启指针模式前物理鼠标是否被捕获；关闭时原样还回去。 */
++    private boolean virtualMouseRestoreCapture;
+     private int lastInputDevices;
+     private VirtualController virtualController;
+ 
+@@ -518,7 +524,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+                 });
+             }
+             // 直通关掉时，新插入的鼠标也不应被输入层自动捕获。
+-            if (connected && !inputPassthrough() && mice > 0) {
++            if (connected && (!inputPassthrough() || virtualMouse()) && mice > 0) {
+                 runOnUiThread(() -> {
+                     if (connected && !isFinishing() && !isDestroyed()) setMouseCaptured(false);
+                 });
+@@ -1103,6 +1109,14 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+         // Destroy the capture provider
+         if (inputCaptureProvider != null) inputCaptureProvider.destroy();
+         if (inputPassthrough != null) inputPassthrough.destroy();
++        if (virtualMouse != null) {
++            streamView.removeOnLayoutChangeListener(virtualMouseBounds);
++            endVirtualMouse();
++            if (virtualMouse.getParent() instanceof FrameLayout) {
++                ((FrameLayout) virtualMouse.getParent()).removeView(virtualMouse);
++            }
++            virtualMouse = null;
++        }
+     }
+ 
+     @Override
+@@ -1118,10 +1132,20 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+             setInputPassthroughSession(false);
+         }
+         if (inputPassthrough != null) inputPassthrough.releaseHeldKeys();
++        pauseVirtualMouse();
+ 
+         super.onPause();
+     }
+ 
++    @Override
++    protected void onResume() {
++        super.onResume();
++        if (virtualMouseActiveForOverlays()) {
++            syncVirtualMouseBounds();
++            if (virtualMouse != null) virtualMouse.resyncPointer();
++        }
++    }
++
+     @Override
+     protected void onStop() {
+         super.onStop();
+@@ -1197,7 +1221,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+     private void setInputGrabState(boolean grab) {
+         // Grab/ungrab the mouse cursor
+         if (grab) {
+-            inputCaptureProvider.enableCapture();
++            // 指针模式下物理鼠标必须让位，否则它的相对移动会把被控端光标挪离客户端指针。
++            if (!virtualMouse()) {
++                inputCaptureProvider.enableCapture();
++            }
+ 
+             // Enabling capture may hide the cursor again, so
+             // we will need to show it again.
+@@ -2379,10 +2406,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+         return inputCaptureProvider != null && inputCaptureProvider.isCapturingEnabled();
+     }
+ 
+-    /** 只释放/重新捕获物理鼠标，不改变触控与会话键盘。 */
++    /** 只释放/重新捕获物理鼠标，不改变触控与会话键盘。指针模式期间禁止重新捕获。 */
+     protected final void setMouseCaptured(boolean capture) {
+         if (inputCaptureProvider == null || !connected) return;
+         if (capture) {
++            if (virtualMouse()) return;
+             if (inputCaptureProvider.isCapturingEnabled()) return;
+             cursorVisible = false;
+             inputCaptureProvider.enableCapture();
+@@ -2397,6 +2425,132 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+         setMouseCaptured(!mouseCaptured());
+     }
+ 
++    // ---- 虚拟鼠标（指针模式）----
++
++    /**
++     * 会话工具层就绪后创建虚拟鼠标浮层。浮层默认关闭（GONE），开关在「工具 → 虚拟鼠标」。
++     * 由账号会话在创建 SessionToolbar 之后调用，并把工具栏手柄重新提到最上层。
++     */
++    protected final void attachVirtualMouseLayer() {
++        if (virtualMouse != null || streamView == null || !(streamView.getParent() instanceof FrameLayout)) return;
++        final FrameLayout frame = (FrameLayout) streamView.getParent();
++        virtualMouse = new VirtualMouseLayer(this, new VirtualMouse.Sink() {
++            @Override public void move(int x, int y, int width, int height) {
++                if (!connected || conn == null) return;
++                conn.sendMousePosition((short) x, (short) y, (short) width, (short) height);
++            }
++
++            @Override public void button(int button, boolean down) {
++                if (!connected || conn == null) return;
++                byte index;
++                if (button == VirtualMouse.BUTTON_LEFT) index = MouseButtonPacket.BUTTON_LEFT;
++                else if (button == VirtualMouse.BUTTON_RIGHT) index = MouseButtonPacket.BUTTON_RIGHT;
++                else index = MouseButtonPacket.BUTTON_MIDDLE;
++                if (down) conn.sendMouseButtonDown(index);
++                else conn.sendMouseButtonUp(index);
++            }
++
++            @Override public void scroll(int vertical, int horizontal) {
++                if (!connected || conn == null) return;
++                if (vertical != 0) conn.sendMouseHighResScroll(clampShort(vertical));
++                if (horizontal != 0) conn.sendMouseHighResHScroll(clampShort(horizontal));
++            }
++
++            @Override public void keyboard() {
++                toggleKeyboard();
++            }
++        });
++        frame.addView(virtualMouse, new FrameLayout.LayoutParams(
++                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
++        virtualMouse.setVisibility(View.GONE);
++        virtualMouse.enableUnbufferedDispatch();
++        virtualMouseHintShown = false;
++        streamView.addOnLayoutChangeListener(virtualMouseBounds);
++        syncVirtualMouseBounds();
++    }
++
++    private static short clampShort(int value) {
++        return (short) Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, value));
++    }
++
++    private final View.OnLayoutChangeListener virtualMouseBounds =
++            (v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> syncVirtualMouseBounds();
++
++    /** 虚拟鼠标浮层铺满整个内容区，指针坐标要换算成 StreamView（画面）内的坐标。 */
++    private void syncVirtualMouseBounds() {
++        if (virtualMouse == null || streamView == null) return;
++        virtualMouse.setVideoBounds(streamView.getLeft(), streamView.getTop(),
++                streamView.getWidth(), streamView.getHeight());
++    }
++
++    public final boolean virtualMouse() {
++        return virtualMouse != null && virtualMouse.mouseEnabled();
++    }
++
++    public final int virtualMouseSensitivity() {
++        return virtualMouse == null ? VirtualMouse.SENSITIVITY_STANDARD : virtualMouse.sensitivity();
++    }
++
++    public final void setVirtualMouseSensitivity(int level) {
++        if (virtualMouse != null) virtualMouse.setSensitivity(level);
++    }
++
++    public final String virtualMouseStatus() {
++        if (virtualMouse == null) return "指针模式不可用";
++        String text = virtualMouse.status();
++        if (inputMice() > 0 && virtualMouse()) text += " · 物理鼠标已让位";
++        return text;
++    }
++
++    public final void toggleVirtualMouse() {
++        setVirtualMouseEnabled(!virtualMouse());
++    }
++
++    public final void centerVirtualMouse() {
++        if (virtualMouse != null) virtualMouse.centerPointer();
++    }
++
++    /** 关掉指针模式后，如果开着直通且有物理鼠标，把捕获还给物理鼠标。 */
++    protected final void setVirtualMouseEnabled(boolean on) {
++        if (virtualMouse == null) return;
++        if (virtualMouse.mouseEnabled() == on) return;
++        if (on) {
++            syncVirtualMouseBounds();
++            // 物理鼠标的相对移动不经过客户端指针，会让两边位置分叉；先记住捕获状态再释放。
++            virtualMouseRestoreCapture = inputCaptureProvider != null && inputCaptureProvider.isCapturingEnabled();
++            if (inputCaptureProvider != null && inputCaptureProvider.isCapturingEnabled()) setMouseCaptured(false);
++            virtualMouse.setMouseEnabled(true);
++            if (!virtualMouseHintShown) {
++                virtualMouseHintShown = true;
++                Toast.makeText(this, "虚拟鼠标：滑动移动指针，轻点左键，长按右键；按键条可拖动窗口", Toast.LENGTH_LONG).show();
++            }
++        } else {
++            virtualMouse.setMouseEnabled(false);
++            // 指针模式期间 setMouseCaptured(true) 被拦下；这里把关闭前的物理鼠标状态还回去。
++            if (virtualMouseRestoreCapture) setMouseCaptured(true);
++            virtualMouseRestoreCapture = false;
++        }
++    }
++
++    /** 会话断开/销毁：松开虚拟鼠标按键并关闭，避免远端留下按住的左键。 */
++    protected final void endVirtualMouse() {
++        if (virtualMouse != null) virtualMouse.endSession();
++    }
++
++    /** 暂停/切后台：只松开按住的键，保留开关与指针位置。 */
++    protected final void pauseVirtualMouse() {
++        if (virtualMouse != null) virtualMouse.releaseButtons();
++    }
++
++    /** PiP 或工具栏隐藏时一起藏浮层；恢复时按开关状态重新显示。 */
++    protected final void setVirtualMouseOverlayVisible(boolean visible) {
++        if (virtualMouse != null) virtualMouse.setOverlayVisible(visible);
++    }
++
++    private boolean virtualMouseActiveForOverlays() {
++        return virtualMouse != null && virtualMouse.mouseEnabled();
++    }
++
+     /** Submit a draft only through this already-connected stream; never queue it for reconnect. */
+     public final boolean sendKeyboardText(String text) {
+         if (!acceptsPanelInput() || text.isEmpty()) return false;
+@@ -2421,6 +2575,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+     protected final void stopConnection(Runnable afterStopped) {
+         streamClosing();
+         setInputPassthroughSession(false);
++        endVirtualMouse();
+         if (connecting || connected) {
+             // A late termination callback must not finish the Activity before the change result is delivered.
+             if (afterStopped != null) displayedFailureDialog = true;
+diff --git a/app/src/main/java/com/limelight/poca/AccountGame.java b/app/src/main/java/com/limelight/poca/AccountGame.java
+index d4f4d33..a2e1837 100644
+--- a/app/src/main/java/com/limelight/poca/AccountGame.java
++++ b/app/src/main/java/com/limelight/poca/AccountGame.java
+@@ -46,11 +46,14 @@ public final class AccountGame extends Game implements SessionToolbar.Actions {
+         if (isFinishing() || isDestroyed()) return;
+         if (toolbar == null) {
+             toolbar = new SessionToolbar((FrameLayout)findViewById(R.id.surfaceView).getParent(),this);
++            attachVirtualMouseLayer();
++            toolbar.bringHandleToFront();
+             if(profile.output==StreamProfile.VIRTUAL) privacyTimer.scheduleWithFixedDelay(()->{
+                 if(foreground && privacyRenewal.enabled() && hasRecentSessionFrame()) try { requestDisplayPrivacy("keep"); } catch(java.io.IOException ignored) { /* guard restores on timeout; keep never enables privacy */ }
+             },3,3,java.util.concurrent.TimeUnit.SECONDS);
+         }
+         toolbar.visible(!pip());
++        setVirtualMouseOverlayVisible(!pip());
+     }
+     @Override protected void streamError(boolean accessDenied) {
+         if (!switching && accessDenied) setResult(AccountStreamActivity.DENIED);
+@@ -59,6 +62,7 @@ public final class AccountGame extends Game implements SessionToolbar.Actions {
+     }
+     private void setToolsVisible(boolean visible) {
+         if (toolbar != null) toolbar.visible(visible);
++        setVirtualMouseOverlayVisible(visible);
+     }
+     private boolean pip() { return Build.VERSION.SDK_INT >= 26 && isInPictureInPictureMode(); }
+     @Override public void onConfigurationChanged(Configuration c) {
+diff --git a/app/src/main/java/com/limelight/poca/SessionToolbar.java b/app/src/main/java/com/limelight/poca/SessionToolbar.java
+index 5990172..c74d8fb 100644
+--- a/app/src/main/java/com/limelight/poca/SessionToolbar.java
++++ b/app/src/main/java/com/limelight/poca/SessionToolbar.java
+@@ -28,6 +28,8 @@ import android.widget.Spinner;
+ import android.widget.TextView;
+ 
+ import java.io.IOException;
++import java.util.ArrayList;
++import java.util.List;
+ import java.util.concurrent.ExecutorService;
+ import java.util.concurrent.Executors;
+ import java.util.concurrent.Future;
+@@ -56,6 +58,13 @@ final class SessionToolbar {
+         default void toggleKeySubstitutions() {}
+         default boolean mouseCaptured() { return false; }
+         default void toggleMouseCapture() {}
++        // 虚拟鼠标（指针模式）：非账号会话没有浮层时保持默认值。
++        default boolean virtualMouse() { return false; }
++        default void toggleVirtualMouse() {}
++        default int virtualMouseSensitivity() { return VirtualMouse.SENSITIVITY_STANDARD; }
++        default void setVirtualMouseSensitivity(int level) {}
++        default String virtualMouseStatus() { return "指针模式不可用"; }
++        default void centerVirtualMouse() {}
+     }
+     private final FrameLayout frame;
+     private final Actions actions;
+@@ -64,6 +73,8 @@ final class SessionToolbar {
+     private SessionKeyboard keyboard;
+     private TextView stats;
+     private TextView inputState;
++    private TextView virtualState;
++    private final List<Button> virtualSensitivity = new ArrayList<>();
+     private final ExecutorService displayIO = Executors.newSingleThreadExecutor();
+     private final Handler main = new Handler(Looper.getMainLooper());
+     private Future<?> displayQuery;
+@@ -79,6 +90,7 @@ final class SessionToolbar {
+             String text = actions.metrics();
+             if (!text.contentEquals(stats.getText())) stats.setText(text);
+             refreshInput();
++            refreshVirtualMouse();
+             stats.postDelayed(this, 1000);
+         }
+     };
+@@ -202,7 +214,7 @@ final class SessionToolbar {
+             b.setMinWidth(0); b.setMinimumWidth(0); b.setPadding(dp(6),0,dp(6),0);
+         };
+         update.run();
+-        b.setOnClickListener(v -> { action.run(); update.run(); refreshInput(); });
++        b.setOnClickListener(v -> { action.run(); update.run(); refreshInput(); refreshVirtualMouse(); });
+         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,dp(PocaTokens.CONTROL_H),1);
+         if (row.getChildCount() > 0) lp.setMargins(dp(PocaTokens.SPACE_1),0,0,0);
+         row.addView(b,lp);
+@@ -213,6 +225,36 @@ final class SessionToolbar {
+         String text = actions.inputStatus();
+         if (!text.contentEquals(inputState.getText())) inputState.setText(text);
+     }
++    /** 虚拟鼠标状态行与灵敏度选中态；面板关闭后不再写视图。 */
++    private void refreshVirtualMouse() {
++        if (virtualState == null) return;
++        String text = actions.virtualMouseStatus();
++        if (!text.contentEquals(virtualState.getText())) virtualState.setText(text);
++        int current = actions.virtualMouseSensitivity();
++        for (int i = 0; i < virtualSensitivity.size(); i++) {
++            Button button = virtualSensitivity.get(i);
++            boolean selected = i == current;
++            if ((button.getTag() instanceof Boolean) && ((Boolean) button.getTag()) == selected) continue;
++            button.setTag(selected);
++            PocaTokens.button(button, selected ? PocaTokens.CHIP_ON : PocaTokens.CHIP_OFF);
++            button.setTextSize(PocaTokens.TYPE_SMALL);
++            button.setMinHeight(0); button.setMinimumHeight(0); button.setPadding(dp(6), 0, dp(6), 0);
++        }
++    }
++    /** 灵敏度三选一：只改下一次滑动的手感，不重连。 */
++    private Button virtualSensitivityChip(LinearLayout row, int level) {
++        Button button = new Button(row.getContext());
++        button.setText(VirtualMouse.sensitivityLabel(level));
++        button.setTag(null);
++        button.setOnClickListener(v -> { actions.setVirtualMouseSensitivity(level); refreshVirtualMouse(); });
++        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(40), 1);
++        if (row.getChildCount() > 0) lp.setMargins(dp(PocaTokens.SPACE_1), 0, 0, 0);
++        row.addView(button, lp);
++        virtualSensitivity.add(button);
++        return button;
++    }
++    /** 浮层插入会话视图后，把工具栏手柄提到最上层，保证手柄始终可点。 */
++    void bringHandleToFront() { handle.bringToFront(); }
+     private void cancelDisplays() {
+         ++displayGeneration;
+         if (displayQuery != null) { displayQuery.cancel(true); displayQuery=null; }
+@@ -334,6 +376,17 @@ final class SessionToolbar {
+         toggle(keys,"全键盘",actions::fullKeyboardControl,actions::toggleFullKeyboardControl);
+         toggle(keys,"按键替代",actions::keySubstitutions,actions::toggleKeySubstitutions);
+         inputState=statusRow(box,actions.inputStatus(),PocaTokens.TONE_INFO);
++        section(box,"虚拟鼠标");
++        LinearLayout mouseRow = new LinearLayout(themed); mouseRow.setGravity(Gravity.CENTER_VERTICAL); box.addView(mouseRow);
++        toggle(mouseRow,"虚拟鼠标",actions::virtualMouse,actions::toggleVirtualMouse);
++        LinearLayout sensitivityRow = new LinearLayout(themed); box.addView(sensitivityRow);
++        virtualSensitivity.clear();
++        for (int level = 0; level < 3; level++) virtualSensitivityChip(sensitivityRow, level);
++        TextView hint = label(box,"轻点=左键，长按不动=右键，长按后滑动=拖动；双指滑动=滚轮，三指轻点=键盘。按键条「拖」=拖动锁。",
++                (int)PocaTokens.TYPE_CAPTION,PocaTokens.TEXT_MUTED);
++        hint.setLineSpacing(dp(2),1f);
++        virtualState=statusRow(box,actions.virtualMouseStatus(),PocaTokens.TONE_INFO);
++        button(box,"指针居中",actions::centerVirtualMouse);
+         section(box,"屏幕");
+         LinearLayout screens=new LinearLayout(themed); screens.setOrientation(LinearLayout.VERTICAL);
+         button(box,"切换屏幕",() -> showDisplays(dialog,screens)); box.addView(screens);
+@@ -350,7 +403,7 @@ final class SessionToolbar {
+         button(box,"收起工具栏",this::close);
+         dialog.setContentView(scroll); dialog.setCanceledOnTouchOutside(true);
+         Window w=dialog.getWindow(); w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT)); w.setDimAmount(.20f);
+-        dialog.setOnDismissListener(d -> { if (panel == dialog) { cancelDisplays(); if (stats!=null) stats.removeCallbacks(refresh); stats=null; inputState=null; panel=null; } });
++        dialog.setOnDismissListener(d -> { if (panel == dialog) { cancelDisplays(); if (stats!=null) stats.removeCallbacks(refresh); stats=null; inputState=null; virtualState=null; virtualSensitivity.clear(); panel=null; } });
+         dialog.show(); resizePanel(); refresh.run();
+     }
+ }
+diff --git a/app/src/main/java/com/limelight/poca/VirtualMouse.java b/app/src/main/java/com/limelight/poca/VirtualMouse.java
+new file mode 100644
+index 0000000..72b183f
+--- /dev/null
++++ b/app/src/main/java/com/limelight/poca/VirtualMouse.java
+@@ -0,0 +1,646 @@
++package com.limelight.poca;
++
++import android.content.Context;
++import android.content.SharedPreferences;
++import android.view.MotionEvent;
++
++/**
++ * 会话内「虚拟鼠标」的纯逻辑状态机（指针模式）。
++ *
++ * <p>行为对照本机 UU远程 4.48.1 的手机端指针模式：屏幕上常驻一个可控指针，手指滑动
++ * 相对移动指针，轻点左键、长按右键，并通过界面上的左键/右键/中键/滚轮虚拟按键完成
++ * 办公里常用的精确点击与滚动（UU 的 gv_pb 用 {@code VirtualMouseSwitchRequest} 在
++ * Windows 侧切换虚拟鼠标设备；本仓库不改 GameStream 协议，改用协议已有的
++ * {@code MOUSE_MOVE_ABS} 绝对位置包 + 客户端指针，旧版被控端同样可用）。
++ *
++ * <p>本类不依赖 View，也不直接发送网络包：位置/按键/滚轮通过 {@link Sink} 交给
++ * {@code Game} 转成 {@code NvConnection} 的鼠标消息。手势时序全部由事件时间戳驱动，
++ * 不注册定时器，便于单元测试逐事件断言。
++ *
++ * <p>指针坐标以「视频画面像素」为单位，由 {@link #setViewport(int, int)} 给出画面尺寸；
++ * 发送绝对位置时带上该尺寸，Sunshine 会按归一化坐标把 Windows 光标放到同一处，因此
++ * 客户端画的指针与被控端光标重合，不需要宿主回传光标位置。
++ */
++public final class VirtualMouse {
++
++    /** 接收鼠标动作的出口；实现方负责会话存活判断与网络发送。 */
++    public interface Sink {
++        /** 绝对移动：把被控端光标放到 (x, y)，画面尺寸为 (width, height)。 */
++        void move(int x, int y, int width, int height);
++
++        /** 按键按下/抬起；button 取 {@link #BUTTON_LEFT} 等常量。 */
++        void button(int button, boolean down);
++
++        /** 滚轮：vertical/horizontal 为高精度单位，120 = Windows 一格。 */
++        void scroll(int vertical, int horizontal);
++
++        /** 三指轻点：打开会话键盘（由宿主决定打开哪个键盘面板）。 */
++        void keyboard();
++    }
++
++    /** 视觉状态变化（指针位置、滚轮、拖动锁）；界面据此重绘。 */
++    public interface Listener {
++        /** 指针位置或拖动锁状态变化。 */
++        void onVirtualMouseChanged();
++
++        /** 收到滚轮增量，界面显示放大的滚轮指示。 */
++        void onVirtualMouseScroll(int vertical, int horizontal);
++    }
++
++    public static final int BUTTON_LEFT = 0;
++    public static final int BUTTON_MIDDLE = 1;
++    public static final int BUTTON_RIGHT = 2;
++
++    public static final int SENSITIVITY_SLOW = 0;
++    public static final int SENSITIVITY_STANDARD = 1;
++    public static final int SENSITIVITY_FAST = 2;
++
++    static final String PREFS = "poca_virtual_mouse";
++    static final String KEY_SENSITIVITY = "sensitivity";
++
++    /** 轻点判定：按下后位移不超过这个距离才算点击（同时是滑动死区）。 */
++    private static final int TAP_SLOP_DP = 4;
++    /** 双指/三指轻点的位移上限；超过就按滚动/忽略处理。 */
++    private static final int MULTI_TAP_SLOP_DP = 10;
++    /** 双指/三指轻点的时间上限。 */
++    private static final long MULTI_TAP_MS = 650;
++    /** 长按阈值：不动松手=右键，长按后滑动=左键拖动。 */
++    private static final long LONG_PRESS_MS = 500;
++    /** 每个画面像素对应的滚轮高精度单位（沿用触屏双指滚动的 3×）。 */
++    private static final float SCROLL_PER_PX = 3f;
++
++    private static final int MODE_IDLE = 0;
++    private static final int MODE_PENDING = 1;
++    private static final int MODE_MOVE = 2;
++    private static final int MODE_DRAG = 3;
++    private static final int MODE_SCROLL = 4;
++    private static final int MODE_MULTI = 5;
++
++    private final Sink sink;
++    private final SharedPreferences prefs;
++    private final int slopPx;
++    private final int multiSlopPx;
++
++    private Listener listener;
++    private boolean enabled;
++    private int sensitivity;
++
++    private int viewportWidth;
++    private int viewportHeight;
++    /** 指针在画面内的浮点坐标，保留亚像素余量以实现慢速精调。 */
++    private float pointerX;
++    private float pointerY;
++
++    private boolean leftHeld;
++    private boolean middleHeld;
++    private boolean rightHeld;
++    /** 拖动锁：锁住左键，单指也能拖选文字/拖动窗口，再点一次释放。 */
++    private boolean dragLocked;
++
++    private int mode = MODE_IDLE;
++    private int gesturePointers;
++    private int maxPointers;
++    private long downTime;
++    private long lastTime;
++    private float lastX;
++    private float lastY;
++    private float moveX;
++    private float moveY;
++    private float scrollTravel;
++    private boolean scrollStarted;
++    private float scrollRemainderV;
++    private float scrollRemainderH;
++    private float lastCentroidX;
++    private float lastCentroidY;
++
++    public VirtualMouse(Context context, Sink sink) {
++        this(sink, context.getSharedPreferences(PREFS, Context.MODE_PRIVATE), dp(context, TAP_SLOP_DP),
++                dp(context, MULTI_TAP_SLOP_DP));
++    }
++
++    VirtualMouse(Sink sink, SharedPreferences prefs, int slopPx, int multiSlopPx) {
++        this.sink = sink;
++        this.prefs = prefs;
++        this.slopPx = Math.max(1, slopPx);
++        this.multiSlopPx = Math.max(this.slopPx, multiSlopPx);
++        this.sensitivity = prefs.getInt(KEY_SENSITIVITY, SENSITIVITY_STANDARD);
++        if (sensitivity < SENSITIVITY_SLOW || sensitivity > SENSITIVITY_FAST) sensitivity = SENSITIVITY_STANDARD;
++    }
++
++    private static int dp(Context context, int dp) {
++        return Math.round(dp * context.getResources().getDisplayMetrics().density);
++    }
++
++    public void setListener(Listener listener) {
++        this.listener = listener;
++    }
++
++    // ---- 开关与设置 ----
++
++    public boolean enabled() {
++        return enabled;
++    }
++
++    public int sensitivity() {
++        return sensitivity;
++    }
++
++    /** 灵敏度在下次滑动时生效，并写入偏好；不影响已按下的键。 */
++    public void setSensitivity(int level) {
++        if (level < SENSITIVITY_SLOW || level > SENSITIVITY_FAST) return;
++        sensitivity = level;
++        prefs.edit().putInt(KEY_SENSITIVITY, level).apply();
++        changed();
++    }
++
++    public static String sensitivityLabel(int level) {
++        switch (level) {
++            case SENSITIVITY_SLOW: return "慢";
++            case SENSITIVITY_FAST: return "快";
++            default: return "标准";
++        }
++    }
++
++    /**
++     * 开/关指针模式。开启时把指针放到画面中央并同步一次绝对位置，让被控端光标与客户
++     * 端指针从第一帧就重合；关闭时释放所有按键并清掉拖动锁，不会在远端留下按住的键。
++     */
++    public void setEnabled(boolean on) {
++        if (enabled == on) return;
++        enabled = on;
++        resetGesture();
++        if (on) {
++            dragLocked = false;
++            centerPointer();
++        } else {
++            dragLocked = false;
++            releaseAll();
++        }
++        changed();
++    }
++
++    /** 画面尺寸（视频像素）；首帧尺寸到来时把指针放到中央。 */
++    public void setViewport(int width, int height) {
++        if (width <= 0 || height <= 0) return;
++        boolean first = viewportWidth <= 0 || viewportHeight <= 0;
++        viewportWidth = width;
++        viewportHeight = height;
++        if (first) {
++            pointerX = width / 2f;
++            pointerY = height / 2f;
++            if (enabled) syncPosition();
++        } else {
++            pointerX = clamp(pointerX, 0, width);
++            pointerY = clamp(pointerY, 0, height);
++        }
++        changed();
++    }
++
++    /** 把指针放回画面中央并同步绝对位置（被控端光标被其他因素挪动时重新对齐）。 */
++    public void centerPointer() {
++        if (viewportWidth <= 0 || viewportHeight <= 0) return;
++        pointerX = viewportWidth / 2f;
++        pointerY = viewportHeight / 2f;
++        if (enabled) syncPosition();
++        changed();
++    }
++
++    /** 回到前台/被控端光标可能被挪动后，把绝对位置重新对齐到客户端指针。 */
++    public void resync() {
++        if (!enabled) return;
++        syncPosition();
++        changed();
++    }
++
++    public int pointerX() {
++        return Math.round(pointerX);
++    }
++    public int pointerY() {
++        return Math.round(pointerY);
++    }
++
++    int viewportWidth() {
++        return viewportWidth;
++    }
++
++    int viewportHeight() {
++        return viewportHeight;
++    }
++
++    public boolean dragLocked() {
++        return dragLocked;
++    }
++
++    public boolean leftHeld() {
++        return leftHeld;
++    }
++
++    public String status() {
++        if (!enabled) return "关闭 · 触控按在画面位置";
++        if (dragLocked) return "拖动锁定 · 点「拖」松开左键";
++        return "指针可见 · 轻点左键 · 长按右键";
++    }
++
++    // ---- 虚拟按键（屏幕上的鼠标按键条）----
++
++    /** 按住左键/右键/中键；重复按下不会重复发包。拖动锁生效时左键按键条让位给锁。 */
++    public void buttonDown(int button) {
++        if (!enabled) return;
++        if (button == BUTTON_LEFT && dragLocked) return;
++        syncPosition();
++        if (button == BUTTON_LEFT) {
++            if (leftHeld) return;
++            leftHeld = true;
++            sink.button(BUTTON_LEFT, true);
++        } else if (button == BUTTON_MIDDLE) {
++            if (middleHeld) return;
++            middleHeld = true;
++            sink.button(BUTTON_MIDDLE, true);
++        } else if (button == BUTTON_RIGHT) {
++            if (rightHeld) return;
++            rightHeld = true;
++            sink.button(BUTTON_RIGHT, true);
++        }
++        changed();
++    }
++
++    /** 松开按键；未按下时是空操作。 */
++    public void buttonUp(int button) {
++        if (button == BUTTON_LEFT) {
++            if (dragLocked) return;
++            if (!leftHeld) return;
++            leftHeld = false;
++            sink.button(BUTTON_LEFT, false);
++        } else if (button == BUTTON_MIDDLE) {
++            if (!middleHeld) return;
++            middleHeld = false;
++            sink.button(BUTTON_MIDDLE, false);
++        } else if (button == BUTTON_RIGHT) {
++            if (!rightHeld) return;
++            rightHeld = false;
++            sink.button(BUTTON_RIGHT, false);
++        }
++        changed();
++    }
++
++    /** 完整点击（按下再抬起），供按键条与手势复用。左键已经被按住（按键条按住/拖动锁）时不补点击。 */
++    public void click(int button) {
++        if (!enabled) return;
++        if (button == BUTTON_LEFT && (leftHeld || dragLocked)) return;
++        syncPosition();
++        sink.button(button, true);
++        sink.button(button, false);
++    }
++
++    /** 滚动；按键条上的滚轮条与双指手势共用，120 = 一格。先补位置包，保证滚在指针所在的窗口。 */
++    public void scrollBy(int vertical, int horizontal) {
++        if (!enabled) return;
++        if (vertical != 0 || horizontal != 0) {
++            syncPosition();
++            sink.scroll(vertical, horizontal);
++            if (listener != null) listener.onVirtualMouseScroll(vertical, horizontal);
++        }
++    }
++
++    /**
++     * 拖动锁：第一次点按按住左键并保持，再点一次松开。给单指拖选文字、拖动窗口和滚动条用。
++     */
++    public void toggleDragLock() {
++        if (!enabled) return;
++        if (dragLocked) {
++            dragLocked = false;
++            if (leftHeld) {
++                leftHeld = false;
++                sink.button(BUTTON_LEFT, false);
++            }
++        } else {
++            syncPosition();
++            dragLocked = true;
++            if (!leftHeld) {
++                leftHeld = true;
++                sink.button(BUTTON_LEFT, true);
++            }
++        }
++        changed();
++    }
++
++    /** 会话结束/暂停：松开所有按键并清掉拖动锁，不改变开关与指针位置。 */
++    public void releaseAll() {
++        if (leftHeld) {
++            leftHeld = false;
++            sink.button(BUTTON_LEFT, false);
++        }
++        if (middleHeld) {
++            middleHeld = false;
++            sink.button(BUTTON_MIDDLE, false);
++        }
++        if (rightHeld) {
++            rightHeld = false;
++            sink.button(BUTTON_RIGHT, false);
++        }
++        // 锁只是「本地保持左键按下」的记号；键已经松开就必须一起清掉，否则界面说锁定、
++        // 远端其实已经结束拖动，之后单指也拖不动。
++        dragLocked = false;
++        resetGesture();
++    }
++
++    // ---- 画面区域手势 ----
++
++    /**
++     * 画面区域的触摸事件。返回 true 表示已消费（指针模式下画面区域不再有触控直点）。
++     *
++     * <ul>
++     *   <li>单指滑动：相对移动指针（慢速=精确微调，快速=加速）；</li>
++     *   <li>单指轻点：左键；快速点两下=双击；</li>
++     *   <li>单指长按不动再松手：右键；</li>
++     *   <li>单指长按后滑动：左键拖动（拖选文字/窗口/滚动条）；</li>
++     *   <li>双指滑动：滚轮（竖向+横向）；双指轻点：右键；</li>
++     *   <li>三指轻点：会话键盘。</li>
++     * </ul>
++     */
++    public boolean onTouchEvent(MotionEvent event) {
++        if (!enabled || viewportWidth <= 0 || viewportHeight <= 0) return false;
++        switch (event.getActionMasked()) {
++            case MotionEvent.ACTION_DOWN:
++                return gestureDown(event);
++            case MotionEvent.ACTION_POINTER_DOWN:
++                // 手指分属不同 View（例如一根按住按键条、另一根落在画面）时，系统会把第二根
++                // 手指单独拆给画面层，第一帧只有 ACTION_POINTER_DOWN，看不到 ACTION_DOWN。
++                if (mode == MODE_IDLE) return gestureDown(event);
++                return gesturePointerDown(event);
++            case MotionEvent.ACTION_MOVE:
++                if (mode == MODE_IDLE) {
++                    // 没有合法起点的孤立移动：只更新基线，不动指针。
++                    lastX = event.getX(0);
++                    lastY = event.getY(0);
++                    lastTime = event.getEventTime();
++                    return true;
++                }
++                return gestureMove(event);
++            case MotionEvent.ACTION_POINTER_UP:
++                return gesturePointerUp(event);
++            case MotionEvent.ACTION_UP:
++                return gestureUp(event, false);
++            case MotionEvent.ACTION_CANCEL:
++                return gestureUp(event, true);
++            default:
++                return false;
++        }
++    }
++
++    private boolean gestureDown(MotionEvent event) {
++        resetGesture();
++        mode = MODE_PENDING;
++        gesturePointers = 1;
++        maxPointers = 1;
++        downTime = lastTime = event.getEventTime();
++        lastX = event.getX(0);
++        lastY = event.getY(0);
++        return true;
++    }
++
++    private boolean gesturePointerDown(MotionEvent event) {
++        int pointers = event.getPointerCount();
++        gesturePointers = pointers;
++        maxPointers = Math.max(maxPointers, pointers);
++        if (mode == MODE_DRAG) {
++            // 拖动中又落下手指（手掌/第二根手指）：保持拖动，不切滚动，避免丢按键状态。
++            return true;
++        }
++        if (pointers == 2 && mode != MODE_MULTI) {
++            mode = MODE_SCROLL;
++            scrollStarted = false;
++            lastCentroidX = centroidX(event);
++            lastCentroidY = centroidY(event);
++        } else if (pointers >= 3) {
++            mode = MODE_MULTI;
++            lastCentroidX = centroidX(event);
++            lastCentroidY = centroidY(event);
++        }
++        return true;
++    }
++
++    private boolean gestureMove(MotionEvent event) {
++        switch (mode) {
++            case MODE_SCROLL:
++            case MODE_MULTI: {
++                // 双指质心位移当滚轮：手指下滑=页面上滚，与触屏双指滚动方向一致。
++                float cx = centroidX(event), cy = centroidY(event);
++                if (event.getPointerCount() != gesturePointers) {
++                    // 落指/抬指当帧的质心会跳变，只重置基线不计位移。
++                    gesturePointers = event.getPointerCount();
++                    lastCentroidX = cx;
++                    lastCentroidY = cy;
++                    return true;
++                }
++                float dx = cx - lastCentroidX;
++                float dy = cy - lastCentroidY;
++                lastCentroidX = cx;
++                lastCentroidY = cy;
++                scrollTravel += Math.abs(dx) + Math.abs(dy);
++                if (scrollTravel <= multiSlopPx) {
++                    // 阈值内先不滚：双指轻点不能顺带滚出一点内容。
++                    return true;
++                }
++                if (mode == MODE_SCROLL && !scrollStarted) {
++                    scrollStarted = true;
++                    emitScroll(dy * SCROLL_PER_PX, dx * SCROLL_PER_PX);
++                } else if (mode == MODE_SCROLL) {
++                    emitScroll(dy * SCROLL_PER_PX, dx * SCROLL_PER_PX);
++                }
++                return true;
++            }
++            default:
++                return movePointer(event);
++        }
++    }
++
++    /** 单指移动：先走死区（保证轻点不抖动指针），越过死区后按加速度换算成指针位移。 */
++    private boolean movePointer(MotionEvent event) {
++        int history = event.getHistorySize();
++        int pointerIndex = 0;
++        float totalDx = 0, totalDy = 0;
++        boolean moved = false;
++        for (int h = 0; h <= history; h++) {
++            float x = h < history ? event.getHistoricalX(pointerIndex, h) : event.getX(pointerIndex);
++            float y = h < history ? event.getHistoricalY(pointerIndex, h) : event.getY(pointerIndex);
++            long time = h < history ? event.getHistoricalEventTime(h) : event.getEventTime();
++            long dt = Math.max(1, time - lastTime);
++            float dx = x - lastX;
++            float dy = y - lastY;
++            lastX = x;
++            lastY = y;
++            lastTime = time;
++            if (dx == 0 && dy == 0) continue;
++
++            moveX += dx;
++            moveY += dy;
++            if (mode == MODE_PENDING) {
++                if (moveX * moveX + moveY * moveY <= slopPx * slopPx) {
++                    continue;
++                }
++                if (dragLocked) {
++                    // 拖动锁已经把左键按住了，这里只负责移动。
++                    mode = MODE_MOVE;
++                } else if (time - downTime >= LONG_PRESS_MS) {
++                    // 长按后移动=拖动：先按下左键，再开始带键移动。
++                    mode = MODE_DRAG;
++                    syncPosition();
++                    if (!leftHeld) {
++                        leftHeld = true;
++                        sink.button(BUTTON_LEFT, true);
++                    }
++                } else {
++                    mode = MODE_MOVE;
++                }
++                // 死区内积累的位移一次性补上，手感与死区前一致。
++                dx = moveX;
++                dy = moveY;
++                dt = Math.max(1, time - downTime);
++                moveX = moveY = 0;
++            }
++            float speed = (float) Math.sqrt(dx * dx + dy * dy) / dt;
++            float gain = gainForSpeed(speed);
++            totalDx += dx * gain;
++            totalDy += dy * gain;
++            moved = true;
++        }
++        if (moved) {
++            // 一次事件里的历史采样合并成一次位置包 + 一次重绘，避免 120/240Hz 触摸下刷爆。
++            movePointerBy(totalDx, totalDy);
++        }
++        return true;
++    }
++
++    private void movePointerBy(float dx, float dy) {
++        pointerX = clamp(pointerX + dx, 0, viewportWidth);
++        pointerY = clamp(pointerY + dy, 0, viewportHeight);
++        syncPosition();
++        changed();
++    }
++
++    private boolean gesturePointerUp(MotionEvent event) {
++        int remaining = event.getPointerCount() - 1;
++        if (remaining == 0) {
++            // 手指分属不同 View 时，画面层收到的最后一根手指抬起可能是 ACTION_POINTER_UP
++            // （拆分派发），按正常抬手收尾，避免手势一直挂着。
++            return gestureUp(event, false);
++        }
++        gesturePointers = remaining;
++        // 抬起一指后继续用剩下的手指滚动；质心只算还在屏幕上的手指，避免基线跳变。
++        float sumX = 0, sumY = 0;
++        int count = 0;
++        for (int i = 0; i < event.getPointerCount(); i++) {
++            if (i == event.getActionIndex()) continue;
++            sumX += event.getX(i);
++            sumY += event.getY(i);
++            count++;
++        }
++        if (count > 0) {
++            lastCentroidX = sumX / count;
++            lastCentroidY = sumY / count;
++        }
++        return true;
++    }
++
++    private boolean gestureUp(MotionEvent event, boolean cancel) {
++        long duration = event.getEventTime() - downTime;
++        if (cancel) {
++            // 被系统取消（打开对话框、通知栏/手势接管、PiP、窗口失焦）时只收尾，不补点击，
++            // 否则会凭空在远端产生一次左键/右键。
++            if (mode == MODE_DRAG && leftHeld && !dragLocked) {
++                leftHeld = false;
++                sink.button(BUTTON_LEFT, false);
++            }
++            resetGesture();
++            return true;
++        }
++        switch (mode) {
++            case MODE_PENDING:
++                if (duration >= LONG_PRESS_MS) click(BUTTON_RIGHT);
++                else click(BUTTON_LEFT);
++                break;
++            case MODE_SCROLL:
++                // 双指按下后几乎没有位移就抬起=右键（触控板的两指轻点习惯）。
++                if (!scrollStarted && duration <= MULTI_TAP_MS) click(BUTTON_RIGHT);
++                break;
++            case MODE_MULTI:
++                if (maxPointers >= 3 && scrollTravel <= multiSlopPx && duration <= MULTI_TAP_MS) {
++                    sink.keyboard();
++                }
++                break;
++            case MODE_DRAG:
++                if (leftHeld && !dragLocked) {
++                    leftHeld = false;
++                    sink.button(BUTTON_LEFT, false);
++                }
++                break;
++            default:
++                break;
++        }
++        resetGesture();
++        return true;
++    }
++
++    private void resetGesture() {
++        mode = MODE_IDLE;
++        gesturePointers = 0;
++        maxPointers = 0;
++        moveX = moveY = 0;
++        scrollTravel = 0;
++        scrollStarted = false;
++        changed();
++    }
++
++    /** 慢速移动做低增益微调，快速滑动给加速；灵敏度只缩放整体比例。 */
++    private float gainForSpeed(float speedPxPerMs) {
++        float base;
++        switch (sensitivity) {
++            case SENSITIVITY_SLOW: base = 0.55f; break;
++            case SENSITIVITY_FAST: base = 1.7f; break;
++            default: base = 1f; break;
++        }
++        float boost = 1f + Math.min(speedPxPerMs, 1.8f) * 0.5f;
++        return base * boost;
++    }
++
++    private void emitScroll(float vertical, float horizontal) {
++        scrollRemainderV += vertical;
++        scrollRemainderH += horizontal;
++        int v = (int) scrollRemainderV;
++        int h = (int) scrollRemainderH;
++        scrollRemainderV -= v;
++        scrollRemainderH -= h;
++        if (v != 0 || h != 0) {
++            sink.scroll(v, h);
++            if (listener != null) listener.onVirtualMouseScroll(v, h);
++        }
++    }
++
++    private void syncPosition() {
++        if (!enabled || viewportWidth <= 0 || viewportHeight <= 0) return;
++        int x = Math.max(0, Math.min(viewportWidth, Math.round(pointerX)));
++        int y = Math.max(0, Math.min(viewportHeight, Math.round(pointerY)));
++        sink.move(x, y, viewportWidth, viewportHeight);
++    }
++
++    private void changed() {
++        if (listener != null) listener.onVirtualMouseChanged();
++    }
++
++    private static float centroidX(MotionEvent event) {
++        float sum = 0;
++        for (int i = 0; i < event.getPointerCount(); i++) sum += event.getX(i);
++        return sum / event.getPointerCount();
++    }
++
++    private static float centroidY(MotionEvent event) {
++        float sum = 0;
++        for (int i = 0; i < event.getPointerCount(); i++) sum += event.getY(i);
++        return sum / event.getPointerCount();
++    }
++
++    private static float clamp(float value, float min, float max) {
++        return value < min ? min : (value > max ? max : value);
++    }
++}
+diff --git a/app/src/main/java/com/limelight/poca/VirtualMouseCursor.java b/app/src/main/java/com/limelight/poca/VirtualMouseCursor.java
+new file mode 100644
+index 0000000..ebf8e93
+--- /dev/null
++++ b/app/src/main/java/com/limelight/poca/VirtualMouseCursor.java
+@@ -0,0 +1,236 @@
++package com.limelight.poca;
++
++import android.content.Context;
++import android.graphics.Canvas;
++import android.graphics.Paint;
++import android.graphics.Path;
++import android.graphics.RectF;
++import android.os.SystemClock;
++import android.view.View;
++
++/**
++ * 指针模式里的客户端指针与放大滚轮指示。
++ *
++ * <p>指针画在客户端，被控端光标由绝对鼠标位置同步到同一处（见 {@link VirtualMouse}），
++ * 所以拖动时没有「看到的指针」和「实际点击位置」分叉。指针比被控端自带光标更大、带
++ * 深色描边，缩放到手机上后仍然看得清小白箭头落在哪个按钮上。
++ *
++ * <p>滚轮指示只在滚动时短暂出现：滚动条里的小滚轮在手机上几乎看不见，这里按 UU 指针
++ * 模式的做法把它放大成一个大号滚轮，便于判断滚了几格。
++ */
++final class VirtualMouseCursor extends View {
++
++    /** 滚轮指示出现的总时长与开始淡出的时刻。 */
++    private static final long WHEEL_SHOW_MS = 1500;
++    private static final long WHEEL_FADE_MS = 1000;
++    /** 每格滚轮对应的指示位移（与 120 高精度单位对齐）。 */
++    private static final float WHEEL_NOTCH = 120f;
++    /** 指针画得比被控端自带光标略大，缩放到手机上仍然看得清落点。 */
++    private static final float CURSOR_SCALE = 1.3f;
++
++    private final VirtualMouse mouse;
++    private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
++    private final Path arrow = new Path();
++    private final RectF video = new RectF();
++    private float density;
++
++    private boolean hasVideo;
++    private float wheelLevel;
++    private long wheelAt;
++    private boolean wheelShown;
++    private boolean wheelHorizontal;
++
++    VirtualMouseCursor(Context context, VirtualMouse mouse) {
++        super(context);
++        this.mouse = mouse;
++        setWillNotDraw(false);
++        setClickable(false);
++        setFocusable(false);
++        setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
++        paint.setStrokeJoin(Paint.Join.ROUND);
++        paint.setStrokeCap(Paint.Cap.ROUND);
++    }
++
++    void setVideoBounds(int left, int top, int width, int height) {
++        hasVideo = width > 0 && height > 0;
++        video.set(left, top, left + width, top + height);
++        invalidate();
++    }
++
++    /** 放大滚轮指示当前是否可见（夹具用于断言滚动反馈真的出现）。 */
++    boolean wheelShowing() {
++        return wheelShown && SystemClock.uptimeMillis() - wheelAt < WHEEL_SHOW_MS;
++    }
++
++    /** 距上次滚轮事件过了多久；夹具失败时用它区分「没触发」和「截图太慢」。 */
++    long wheelAge() {
++        return wheelShown ? SystemClock.uptimeMillis() - wheelAt : Long.MAX_VALUE;
++    }
++
++    /** 收到滚轮事件：放大指示出现，并朝对应方向挪动。 */
++    void showWheel(int vertical, int horizontal) {
++        boolean horizontalDominant = Math.abs(horizontal) > Math.abs(vertical);
++        float delta = (horizontalDominant ? horizontal : vertical) / WHEEL_NOTCH;
++        if (horizontalDominant != wheelHorizontal && SystemClock.uptimeMillis() - wheelAt > WHEEL_SHOW_MS) {
++            wheelLevel = 0;
++        }
++        wheelHorizontal = horizontalDominant;
++        wheelLevel = Math.max(-3f, Math.min(3f, wheelLevel + delta));
++        wheelShown = true;
++        wheelAt = SystemClock.uptimeMillis();
++        postInvalidateOnAnimation();
++    }
++
++    @Override
++    protected void onSizeChanged(int w, int h, int oldw, int oldh) {
++        super.onSizeChanged(w, h, oldw, oldh);
++        density = getResources().getDisplayMetrics().density;
++        buildArrow();
++    }
++
++    private float dp(float value) {
++        return value * density;
++    }
++
++    private void buildArrow() {
++        // 箭头按 1x 坐标画在 1dp 网格上，落笔时再乘 density；顶点是点击热点。
++        arrow.reset();
++        arrow.moveTo(0f, 0f);
++        arrow.lineTo(0f, 17f);
++        arrow.lineTo(4.6f, 13.2f);
++        arrow.lineTo(7.3f, 19.6f);
++        arrow.lineTo(9.9f, 18.3f);
++        arrow.lineTo(7.2f, 12.3f);
++        arrow.lineTo(12.9f, 12.3f);
++        arrow.close();
++    }
++
++    @Override
++    protected void onDraw(Canvas canvas) {
++        super.onDraw(canvas);
++        if (density <= 0) buildArrow();
++        if (!hasVideo || !mouse.enabled()) return;
++        drawCursor(canvas);
++        drawWheel(canvas);
++    }
++
++    private void drawCursor(Canvas canvas) {
++        float x = video.left + mouse.pointerX();
++        float y = video.top + mouse.pointerY();
++        canvas.save();
++        canvas.translate(x, y);
++        canvas.scale(density * CURSOR_SCALE, density * CURSOR_SCALE);
++
++        boolean locked = mouse.dragLocked();
++        boolean held = mouse.leftHeld();
++
++        // 投影：白箭头落在浅色窗口/文字上时仍有轮廓。
++        paint.setStyle(Paint.Style.FILL);
++        paint.setColor(0x550F3743);
++        canvas.save();
++        canvas.translate(0.9f, 1.1f);
++        canvas.drawPath(arrow, paint);
++        canvas.restore();
++
++        paint.setStyle(Paint.Style.FILL);
++        paint.setColor(locked ? 0xFFB9E4EC : held ? 0xFFD9F2F7 : 0xFFFFFFFF);
++        canvas.drawPath(arrow, paint);
++
++        paint.setStyle(Paint.Style.STROKE);
++        paint.setStrokeWidth(1.1f);
++        paint.setColor(0xEE0F3743);
++        canvas.drawPath(arrow, paint);
++        canvas.restore();
++
++        if (locked) {
++            // 拖动锁生效：热点外画一圈提示「左键按着」，再点一次「拖」松开。
++            paint.setStyle(Paint.Style.STROKE);
++            paint.setStrokeWidth(dp(1.6f));
++            paint.setColor(PocaTokens.WATER_2);
++            canvas.drawCircle(x, y, dp(9f), paint);
++        }
++    }
++
++    private void drawWheel(Canvas canvas) {
++        if (!wheelShown) return;
++        long now = SystemClock.uptimeMillis();
++        long age = now - wheelAt;
++        if (age >= WHEEL_SHOW_MS) return;
++        float alpha = 1f;
++        if (age > WHEEL_FADE_MS) {
++            alpha = 1f - (age - WHEEL_FADE_MS) / (float) (WHEEL_SHOW_MS - WHEEL_FADE_MS);
++        }
++        alpha = Math.max(0f, Math.min(1f, alpha));
++        if (wheelHorizontal) drawHorizontalWheel(canvas, alpha);
++        else drawVerticalWheel(canvas, alpha);
++        postInvalidateOnAnimation(); // 淡出期间保持重绘
++    }
++
++    private void drawVerticalWheel(Canvas canvas, float alpha) {
++        float width = dp(58f), height = dp(210f);
++        float left = video.right - width - dp(24f);
++        float top = video.centerY() - height / 2f;
++        RectF body = new RectF(left, top, left + width, top + height);
++
++        paint.setStyle(Paint.Style.FILL);
++        paint.setColor(withAlpha(PocaTokens.SURFACE_SCRIM, alpha));
++        canvas.drawRoundRect(body, dp(12f), dp(12f), paint);
++        paint.setStyle(Paint.Style.STROKE);
++        paint.setStrokeWidth(dp(1f));
++        paint.setColor(withAlpha(0x4DFFFFFF, alpha));
++        canvas.drawRoundRect(body, dp(12f), dp(12f), paint);
++
++        // 滚轮刻度：移动的拇指块两侧各留一段行程。
++        paint.setStyle(Paint.Style.STROKE);
++        paint.setStrokeWidth(dp(1f));
++        paint.setColor(withAlpha(0x33FFFFFF, alpha));
++        float insetTop = dp(34f);
++        float insetBottom = dp(14f);
++        for (int i = 0; i < 7; i++) {
++            float y = body.top + insetTop + (body.height() - insetTop - insetBottom) * i / 6f;
++            canvas.drawLine(body.left + dp(12f), y, body.right - dp(12f), y, paint);
++        }
++
++        float travel = body.height() / 2f - dp(40f);
++        float thumbY = body.centerY() - wheelLevel / 3f * travel;
++        paint.setStyle(Paint.Style.FILL);
++        paint.setColor(withAlpha(PocaTokens.WATER_2, alpha));
++        RectF thumb = new RectF(body.left + dp(8f), thumbY - dp(10f), body.right - dp(8f), thumbY + dp(10f));
++        canvas.drawRoundRect(thumb, dp(5f), dp(5f), paint);
++
++        paint.setStyle(Paint.Style.FILL);
++        paint.setTextSize(dp(12f));
++        paint.setTextAlign(Paint.Align.CENTER);
++        paint.setColor(withAlpha(0xCCFFFFFF, alpha));
++        paint.setFakeBoldText(true);
++        canvas.drawText("滚轮", body.centerX(), body.top + dp(22f), paint);
++        paint.setFakeBoldText(false);
++    }
++
++    private void drawHorizontalWheel(Canvas canvas, float alpha) {
++        float width = dp(210f), height = dp(52f);
++        float left = video.right - width - dp(24f);
++        float top = video.bottom - height - dp(64f);
++        RectF body = new RectF(left, top, left + width, top + height);
++
++        paint.setStyle(Paint.Style.FILL);
++        paint.setColor(withAlpha(PocaTokens.SURFACE_SCRIM, alpha));
++        canvas.drawRoundRect(body, dp(12f), dp(12f), paint);
++        paint.setStyle(Paint.Style.STROKE);
++        paint.setStrokeWidth(dp(1f));
++        paint.setColor(withAlpha(0x4DFFFFFF, alpha));
++        canvas.drawRoundRect(body, dp(12f), dp(12f), paint);
++
++        float travel = body.width() / 2f - dp(26f);
++        float thumbX = body.centerX() + wheelLevel / 3f * travel;
++        paint.setStyle(Paint.Style.FILL);
++        paint.setColor(withAlpha(PocaTokens.WATER_2, alpha));
++        RectF thumb = new RectF(thumbX - dp(10f), body.top + dp(8f), thumbX + dp(10f), body.bottom - dp(8f));
++        canvas.drawRoundRect(thumb, dp(5f), dp(5f), paint);
++    }
++
++    private static int withAlpha(int color, float alpha) {
++        int a = Math.round(((color >>> 24) & 0xFF) * alpha);
++        return (a << 24) | (color & 0x00FFFFFF);
++    }
++}
+diff --git a/app/src/main/java/com/limelight/poca/VirtualMouseLayer.java b/app/src/main/java/com/limelight/poca/VirtualMouseLayer.java
+new file mode 100644
+index 0000000..4d0c181
+--- /dev/null
++++ b/app/src/main/java/com/limelight/poca/VirtualMouseLayer.java
+@@ -0,0 +1,179 @@
++package com.limelight.poca;
++
++import android.content.Context;
++import android.os.Build;
++import android.view.Gravity;
++import android.view.InputDevice;
++import android.view.MotionEvent;
++import android.view.View;
++import android.widget.FrameLayout;
++
++/**
++ * 指针模式的会话浮层：画面手势区 + 鼠标按键条 + 客户端指针。
++ *
++ * <p>整层盖在 {@code StreamView} 之上、工具栏手柄之下：开启时拦截画面触摸并把光标
++ * 位置换算成绝对鼠标位置发给被控端；关闭时整层 {@code GONE}，把触摸还给原来的触控
++ * 直点链路，不改变任何既有输入行为。三指轻点仍然打开会话键盘。
++ *
++ * <p>按键条是**有实际尺寸的子 View**（不是铺满整层的覆盖层）：条内的手指归按键条，
++ * 条外的任何手指归手势区，因此「一根手指按住左键、另一根手指拖动指针」在两种落指
++ * 顺序下都能工作。指针层铺满整层但不处理触摸，只负责绘制。
++ */
++public final class VirtualMouseLayer extends FrameLayout {
++
++    private final VirtualMouse mouse;
++    private final VirtualMouseCursor cursor;
++    private final VirtualMousePad pad;
++    private final GestureSurface gestures;
++    private int videoLeft;
++    private int videoTop;
++
++    public VirtualMouseLayer(Context context, VirtualMouse.Sink sink) {
++        super(context);
++        mouse = new VirtualMouse(context, sink);
++        gestures = new GestureSurface(context, mouse);
++        pad = new VirtualMousePad(context, mouse);
++        cursor = new VirtualMouseCursor(context, mouse);
++        float density = context.getResources().getDisplayMetrics().density;
++        addView(gestures, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
++        LayoutParams padParams = new LayoutParams(
++                Math.max(1, Math.round(VirtualMousePad.barWidthDp() * density)),
++                Math.max(1, Math.round(VirtualMousePad.barHeightDp() * density)),
++                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
++        padParams.bottomMargin = Math.round(VirtualMousePad.bottomMarginDp() * density);
++        addView(pad, padParams);
++        addView(cursor, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
++        mouse.setListener(new VirtualMouse.Listener() {
++            @Override public void onVirtualMouseChanged() {
++                cursor.invalidate();
++                pad.invalidate();
++            }
++
++            @Override public void onVirtualMouseScroll(int vertical, int horizontal) {
++                cursor.showWheel(vertical, horizontal);
++            }
++        });
++        setVisibility(GONE);
++    }
++
++    /** 画面在整层里的位置；Game 在 StreamView 布局变化时同步。 */
++    public void setVideoBounds(int left, int top, int width, int height) {
++        videoLeft = left;
++        videoTop = top;
++        cursor.setVideoBounds(left, top, width, height);
++        mouse.setViewport(width, height);
++        // 画面尺寸变了（旋转/多窗口/PiP）被控端光标会停在旧的归一化位置：重新对齐一次。
++        if (mouse.enabled()) mouse.resync();
++    }
++
++    /** 让画面手势区拿到非缓冲输入（与 StreamView 的既有设置一致，减少一帧输入延迟）。 */
++    public void enableUnbufferedDispatch() {
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return;
++        int classes = InputDevice.SOURCE_CLASS_POINTER;
++        gestures.requestUnbufferedDispatch(classes);
++        pad.requestUnbufferedDispatch(classes);
++    }
++
++    public boolean mouseEnabled() {
++        return mouse.enabled();
++    }
++
++    public void setMouseEnabled(boolean on) {
++        mouse.setEnabled(on);
++        setVisibility(on ? VISIBLE : GONE);
++        if (on) {
++            pad.invalidate();
++            cursor.invalidate();
++        }
++    }
++
++    /** PiP/后台时把浮层藏起来但保留开关状态；恢复时重新显示。 */
++    public void setOverlayVisible(boolean visible) {
++        boolean show = visible && mouse.enabled();
++        setVisibility(show ? VISIBLE : GONE);
++        if (!visible) {
++            pad.cancelGesture();
++            mouse.releaseAll();
++        } else if (show) {
++            mouse.resync();
++        }
++    }
++
++    /** 会话结束：松开所有按键并关闭模式。 */
++    public void endSession() {
++        pad.cancelGesture();
++        mouse.releaseAll();
++        mouse.setEnabled(false);
++        setVisibility(GONE);
++    }
++
++    /** 暂停时只松开按键，避免远端卡键；开关与指针位置保留（拖动锁会一起清掉）。 */
++    public void releaseButtons() {
++        pad.cancelGesture();
++        mouse.releaseAll();
++    }
++
++    public int sensitivity() {
++        return mouse.sensitivity();
++    }
++
++    public void setSensitivity(int level) {
++        mouse.setSensitivity(level);
++    }
++
++    public String status() {
++        return mouse.status();
++    }
++
++    public void centerPointer() {
++        mouse.centerPointer();
++        cursor.invalidate();
++    }
++
++    /** 回到前台后把被控端光标重新对齐到客户端指针。 */
++    public void resyncPointer() {
++        mouse.resync();
++    }
++
++    VirtualMouse controllerForTest() {
++        return mouse;
++    }
++
++    /** 夹具用：拿到按键条，按坐标注入真实触摸。 */
++    VirtualMousePad padForTest() {
++        return pad;
++    }
++
++    /** 夹具用：画面矩形（left, top, width, height），与生产里 StreamView 的 letterbox 一致。 */
++    int[] videoBoundsForTest() {
++        return new int[] {videoLeft, videoTop, mouse.viewportWidth(), mouse.viewportHeight()};
++    }
++
++    /** 夹具用：放大滚轮指示是否正在显示。 */
++    boolean wheelIndicatorShowing() {
++        return cursor.wheelShowing();
++    }
++
++    /** 夹具用：距上次滚轮事件的时间。 */
++    long wheelIndicatorAge() {
++        return cursor.wheelAge();
++    }
++
++    /** 画面手势区：铺满整层的最底层，按键条与指针层不处理触摸时就落到这里。 */
++    private static final class GestureSurface extends View {
++        private final VirtualMouse mouse;
++
++        GestureSurface(Context context, VirtualMouse mouse) {
++            super(context);
++            this.mouse = mouse;
++            setClickable(false);
++            setFocusable(false);
++            setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
++        }
++
++        @Override
++        public boolean onTouchEvent(MotionEvent event) {
++            return mouse.onTouchEvent(event);
++        }
++    }
++}
+diff --git a/app/src/main/java/com/limelight/poca/VirtualMousePad.java b/app/src/main/java/com/limelight/poca/VirtualMousePad.java
+new file mode 100644
+index 0000000..387b170
+--- /dev/null
++++ b/app/src/main/java/com/limelight/poca/VirtualMousePad.java
+@@ -0,0 +1,335 @@
++package com.limelight.poca;
++
++import android.content.Context;
++import android.graphics.Canvas;
++import android.graphics.Paint;
++import android.graphics.Path;
++import android.graphics.RectF;
++import android.view.MotionEvent;
++import android.view.View;
++
++/**
++ * 指针模式下的鼠标按键条：左键 / 右键 / 中键 / 拖动锁 / 滚轮。
++ *
++ * <p>办公场景里手指直接点画面容易点到相邻的小按钮，这里把鼠标键做成固定位置的实体
++ * 按键条：点一下=单击，按住不放=按住该键（配合另一根手指移动指针即可拖选文字、拖
++ * 窗口或滚动条）；「拖」是拖动锁，点一次按住左键、再点一次松开，单手也能连续拖动。
++ * 滚轮条上下滑滚动，轻点上半/下半各滚一格。
++ *
++ * <p>本 View 铺满整个会话层，但只有按键条区域接收触摸；条外的触摸返回 false，交给
++ * 下层的画面手势 View。
++ */
++final class VirtualMousePad extends View {
++
++    private static final int TARGET_NONE = -1;
++    private static final int TARGET_LEFT = 0;
++    private static final int TARGET_RIGHT = 1;
++    private static final int TARGET_MIDDLE = 2;
++    private static final int TARGET_DRAG = 3;
++    private static final int TARGET_WHEEL = 4;
++
++    private static final float PAD_DP = 8f;
++    private static final float BUTTON_DP = 46f;
++    private static final float GAP_DP = 6f;
++    private static final float WHEEL_W_DP = 38f;
++    private static final float WHEEL_H_DP = 66f;
++    private static final float BAR_H_DP = WHEEL_H_DP + PAD_DP * 2f;
++    private static final float BAR_W_DP = PAD_DP * 2f + BUTTON_DP * 4f + GAP_DP * 3f + GAP_DP + WHEEL_W_DP;
++    /** 按键条离画面底边的距离；由浮层在布局参数里使用。 */
++    private static final float BOTTOM_MARGIN_DP = 18f;
++    /** 滚轮条每滑 1 画面像素对应 3 个高精度滚轮单位（与画面双指滚动一致）。 */
++    private static final float WHEEL_SCROLL_PER_PX = 3f;
++
++    static float barWidthDp() {
++        return BAR_W_DP;
++    }
++
++    static float barHeightDp() {
++        return BAR_H_DP;
++    }
++
++    static float bottomMarginDp() {
++        return BOTTOM_MARGIN_DP;
++    }
++
++    private final VirtualMouse mouse;
++    private final float density;
++    private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
++    private final Path triangle = new Path();
++    private final RectF bar = new RectF();
++    private final RectF[] buttons = new RectF[4];
++    private final RectF wheel = new RectF();
++    private final String[] labels = {"左", "右", "中", "拖"};
++
++    private int activePointerId = -1;
++    private int target = TARGET_NONE;
++    private boolean pressed;
++    private float wheelLastY;
++    private boolean wheelMoved;
++    private float wheelVisual;
++    private float lastX;
++    private float lastY;
++
++    VirtualMousePad(Context context, VirtualMouse mouse) {
++        super(context);
++        this.mouse = mouse;
++        this.density = context.getResources().getDisplayMetrics().density;
++        for (int i = 0; i < buttons.length; i++) buttons[i] = new RectF();
++        setWillNotDraw(false);
++        setClickable(true);
++        setContentDescription("虚拟鼠标按键条：左键、右键、中键、拖动锁、滚轮");
++    }
++
++    private float dp(float value) {
++        return value * density;
++    }
++
++    @Override
++    protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
++        // 按键条只占自己的矩形：条外的触摸会落到下层的画面手势区（多指同时按住+拖动靠这个）。
++        int width = Math.max(1, Math.round(dp(BAR_W_DP)));
++        int height = Math.max(1, Math.round(dp(BAR_H_DP)));
++        setMeasuredDimension(resolveSize(width, widthMeasureSpec), resolveSize(height, heightMeasureSpec));
++    }
++
++    private void layoutBar() {
++        // View 尺寸就是按键条尺寸，绘制与命中都用同一块矩形。
++        bar.set(0, 0, getWidth(), getHeight());
++        float x = bar.left + dp(PAD_DP);
++        float centerY = bar.centerY();
++        for (int i = 0; i < buttons.length; i++) {
++            float r = dp(BUTTON_DP) / 2f;
++            float cx = x + r;
++            buttons[i].set(cx - r, centerY - r, cx + r, centerY + r);
++            x += dp(BUTTON_DP + GAP_DP);
++        }
++        float wheelLeft = bar.right - dp(PAD_DP + WHEEL_W_DP);
++        float wheelTop = centerY - dp(WHEEL_H_DP) / 2f;
++        wheel.set(wheelLeft, wheelTop, wheelLeft + dp(WHEEL_W_DP), wheelTop + dp(WHEEL_H_DP));
++    }
++
++    private int hitTarget(float x, float y) {
++        if (!bar.contains(x, y)) return TARGET_NONE;
++        for (int i = 0; i < buttons.length; i++) {
++            if (buttons[i].contains(x, y)) return i;
++        }
++        if (wheel.contains(x, y)) return TARGET_WHEEL;
++        return TARGET_NONE;
++    }
++
++    private static int mouseButton(int target) {
++        switch (target) {
++            case TARGET_LEFT: return VirtualMouse.BUTTON_LEFT;
++            case TARGET_RIGHT: return VirtualMouse.BUTTON_RIGHT;
++            default: return VirtualMouse.BUTTON_MIDDLE;
++        }
++    }
++
++    // ---- 绘制 ----
++
++    @Override
++    protected void onDraw(Canvas canvas) {
++        super.onDraw(canvas);
++        if (getWidth() == 0 || getHeight() == 0) return;
++        layoutBar();
++
++        paint.setStyle(Paint.Style.FILL);
++        paint.setColor(PocaTokens.SURFACE_SCRIM);
++        canvas.drawRoundRect(bar, dp(PocaTokens.RADIUS_PANEL), dp(PocaTokens.RADIUS_PANEL), paint);
++        paint.setStyle(Paint.Style.STROKE);
++        paint.setStrokeWidth(dp(1f));
++        paint.setColor(0x40FFFFFF);
++        canvas.drawRoundRect(bar, dp(PocaTokens.RADIUS_PANEL), dp(PocaTokens.RADIUS_PANEL), paint);
++
++        for (int i = 0; i < buttons.length; i++) drawButton(canvas, i);
++        drawWheel(canvas);
++    }
++
++    private void drawButton(Canvas canvas, int index) {
++        RectF bounds = buttons[index];
++        boolean isPressed = pressed && target == index;
++        boolean locked = index == TARGET_DRAG && mouse.dragLocked();
++        paint.setStyle(Paint.Style.FILL);
++        paint.setColor(locked ? PocaTokens.WATER_3 : isPressed ? PocaTokens.WATER_2 : 0x33FFFFFF);
++        canvas.drawCircle(bounds.centerX(), bounds.centerY(), bounds.width() / 2f, paint);
++        paint.setStyle(Paint.Style.STROKE);
++        paint.setStrokeWidth(dp(1f));
++        paint.setColor(locked ? PocaTokens.WATER_1 : 0x59FFFFFF);
++        canvas.drawCircle(bounds.centerX(), bounds.centerY(), bounds.width() / 2f, paint);
++
++        paint.setStyle(Paint.Style.FILL);
++        paint.setTextAlign(Paint.Align.CENTER);
++        paint.setTextSize(dp(15f));
++        paint.setFakeBoldText(true);
++        paint.setColor(0xFFFFFFFF);
++        Paint.FontMetrics metrics = paint.getFontMetrics();
++        float baseline = bounds.centerY() - (metrics.ascent + metrics.descent) / 2f;
++        canvas.drawText(index == TARGET_DRAG && locked ? "锁" : labels[index], bounds.centerX(), baseline, paint);
++        paint.setFakeBoldText(false);
++    }
++
++    private void drawWheel(Canvas canvas) {
++        boolean isPressed = pressed && target == TARGET_WHEEL;
++        paint.setStyle(Paint.Style.FILL);
++        paint.setColor(isPressed ? 0x59FFFFFF : 0x33FFFFFF);
++        canvas.drawRoundRect(wheel, dp(8f), dp(8f), paint);
++
++        paint.setStyle(Paint.Style.FILL);
++        paint.setColor(0xCCFFFFFF);
++        float cx = wheel.centerX();
++        drawArrow(canvas, cx, wheel.top + dp(12f), true);
++        drawArrow(canvas, cx, wheel.bottom - dp(12f), false);
++
++        // 中间的滚轮纹理 + 随滑动移动的高亮，让「滚了几格」在放大指示之外也有局部反馈。
++        paint.setStyle(Paint.Style.STROKE);
++        paint.setStrokeWidth(dp(1.4f));
++        paint.setColor(0x66FFFFFF);
++        for (int i = -1; i <= 1; i++) {
++            float y = wheel.centerY() + i * dp(6f);
++            canvas.drawLine(cx - dp(8f), y, cx + dp(8f), y, paint);
++        }
++        if (isPressed && wheelMoved) {
++            paint.setStyle(Paint.Style.FILL);
++            paint.setColor(PocaTokens.WATER_2);
++            float ty = wheel.centerY() - Math.max(-1f, Math.min(1f, wheelVisual)) * (wheel.height() / 2f - dp(14f));
++            RectF thumb = new RectF(cx - dp(12f), ty - dp(3f), cx + dp(12f), ty + dp(3f));
++            canvas.drawRoundRect(thumb, dp(2f), dp(2f), paint);
++        }
++    }
++
++    private void drawArrow(Canvas canvas, float cx, float cy, boolean up) {
++        triangle.reset();
++        float half = dp(5f);
++        if (up) {
++            triangle.moveTo(cx, cy - half);
++            triangle.lineTo(cx - half, cy + half);
++            triangle.lineTo(cx + half, cy + half);
++        } else {
++            triangle.moveTo(cx, cy + half);
++            triangle.lineTo(cx - half, cy - half);
++            triangle.lineTo(cx + half, cy - half);
++        }
++        triangle.close();
++        canvas.drawPath(triangle, paint);
++    }
++
++    // ---- 触摸 ----
++
++    @Override
++    public boolean onTouchEvent(MotionEvent event) {
++        if (!mouse.enabled()) return false;
++        switch (event.getActionMasked()) {
++            case MotionEvent.ACTION_DOWN: {
++                layoutBar();
++                int hit = hitTarget(event.getX(), event.getY());
++                if (hit == TARGET_NONE) return false;
++                // 上一根手指的按键还没收尾（例如分屏/事件被拆发）时先把它松开，避免卡键。
++                finishPadGesture(false);
++                activePointerId = event.getPointerId(0);
++                target = hit;
++                pressed = true;
++                wheelMoved = false;
++                wheelVisual = 0;
++                lastX = event.getX();
++                lastY = event.getY();
++                if (hit <= TARGET_MIDDLE) {
++                    mouse.buttonDown(mouseButton(hit));
++                } else if (hit == TARGET_WHEEL) {
++                    wheelLastY = event.getY();
++                }
++                invalidate();
++                return true;
++            }
++            case MotionEvent.ACTION_POINTER_DOWN:
++                return true;
++            case MotionEvent.ACTION_MOVE: {
++                int index = event.findPointerIndex(activePointerId);
++                if (index < 0) return true;
++                lastX = event.getX(index);
++                lastY = event.getY(index);
++                if (target == TARGET_WHEEL) {
++                    float y = event.getY(index);
++                    float dy = wheelLastY - y; // 手指上滑=滚轮向上
++                    wheelLastY = y;
++                    int amount = Math.round(dy * WHEEL_SCROLL_PER_PX);
++                    if (amount != 0) {
++                        mouse.scrollBy(amount, 0);
++                        wheelMoved = true;
++                        wheelVisual = Math.max(-1f, Math.min(1f, wheelVisual + amount / 120f));
++                        invalidate();
++                    }
++                }
++                return true;
++            }
++            case MotionEvent.ACTION_POINTER_UP: {
++                int index = event.findPointerIndex(activePointerId);
++                if (index >= 0) {
++                    lastX = event.getX(index);
++                    lastY = event.getY(index);
++                }
++                return true;
++            }
++            case MotionEvent.ACTION_UP:
++            case MotionEvent.ACTION_CANCEL:
++                finishPadGesture(event.getActionMasked() == MotionEvent.ACTION_UP);
++                return true;
++            default:
++                return true;
++        }
++    }
++
++    /** 浮层被隐藏/会话结束时收尾：松开按住键、清掉按压绘制，不触发「拖」开关。 */
++    void cancelGesture() {
++        finishPadGesture(false);
++    }
++
++    /** 收尾一次按键条手势；cancel 或手指已不在条上时不触发「拖」开关与滚轮轻点。 */
++    private void finishPadGesture(boolean allowTap) {
++        if (activePointerId == -1) return;
++        boolean inside = allowTap && hitTarget(lastX, lastY) == target;
++        if (target == TARGET_DRAG) {
++            if (inside) mouse.toggleDragLock();
++        } else if (target == TARGET_WHEEL) {
++            if (allowTap && !wheelMoved) {
++                mouse.scrollBy(lastY < wheel.centerY() ? 120 : -120, 0);
++            }
++        } else if (pressed) {
++            mouse.buttonUp(mouseButton(target));
++        }
++        activePointerId = -1;
++        target = TARGET_NONE;
++        pressed = false;
++        wheelMoved = false;
++        invalidate();
++    }
++
++    // ---- 供测试与调试使用 ----
++
++    /** 按键条在 View 坐标系里的外框。 */
++    RectF barBoundsForTest() {
++        layoutBar();
++        return new RectF(bar);
++    }
++
++    /** 单个按键的圆心与外框，供夹具点击。 */
++    RectF buttonBoundsForTest(int index) {
++        layoutBar();
++        return new RectF(buttons[index]);
++    }
++
++    /** 滚轮条外框。 */
++    RectF wheelBoundsForTest() {
++        layoutBar();
++        return new RectF(wheel);
++    }
++
++    /** -1=条外，0=左键，1=右键，2=中键，3=拖动锁，4=滚轮。 */
++    int targetAtForTest(float x, float y) {
++        layoutBar();
++        return hitTarget(x, y);
++    }
++
++    float wheelScrollPerPxForTest() {
++        return WHEEL_SCROLL_PER_PX;
++    }
++}
+diff --git a/app/src/test/java/com/limelight/poca/SessionToolbarTest.java b/app/src/test/java/com/limelight/poca/SessionToolbarTest.java
+index 4573f2f..123bd86 100644
+--- a/app/src/test/java/com/limelight/poca/SessionToolbarTest.java
++++ b/app/src/test/java/com/limelight/poca/SessionToolbarTest.java
+@@ -42,6 +42,15 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+     private volatile int privacyCalls;
+     private boolean through, full, subs, captured = true;
+     private int mice = 1;
++    private boolean virtualMouse;
++    private int virtualSensitivity = VirtualMouse.SENSITIVITY_STANDARD;
++    private int virtualCenters;
++    @Override public boolean virtualMouse() { return virtualMouse; }
++    @Override public void toggleVirtualMouse() { virtualMouse = !virtualMouse; }
++    @Override public int virtualMouseSensitivity() { return virtualSensitivity; }
++    @Override public void setVirtualMouseSensitivity(int level) { virtualSensitivity = level; }
++    @Override public String virtualMouseStatus() { return virtualMouse ? "指针可见 · 轻点左键 · 长按右键" : "关闭 · 触控按在画面位置"; }
++    @Override public void centerVirtualMouse() { virtualCenters++; }
+     @Override public void setSessionPrivacy(boolean on) { privacyCalls++; }
+     @Override public boolean inputPassthrough() { return through; }
+     @Override public void toggleInputPassthrough() { through = !through; }
+@@ -149,6 +158,23 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+         assertNull(applied);
+         assertTrue(ShadowDialog.getLatestDialog().isShowing());
+     }
++    @Test public void virtualMouseSectionTogglesSensitivityAndCentersWithoutReconnect() {
++        View card = open();
++        assertNotNull(find(card, "虚拟鼠标 · 关"));
++        assertNotNull(find(card, "关闭 · 触控按在画面位置"));
++        find(card, "虚拟鼠标 · 关").performClick();
++        assertTrue(virtualMouse);
++        assertNotNull(find(card, "虚拟鼠标 · 开"));
++        assertNotNull(find(card, "指针可见 · 轻点左键 · 长按右键"));
++        find(card, "快").performClick();
++        assertEquals(VirtualMouse.SENSITIVITY_FAST, virtualSensitivity);
++        find(card, "慢").performClick();
++        assertEquals(VirtualMouse.SENSITIVITY_SLOW, virtualSensitivity);
++        find(card, "指针居中").performClick();
++        assertEquals(1, virtualCenters);
++        assertNull(applied);
++        assertTrue(ShadowDialog.getLatestDialog().isShowing());
++    }
+     @Test public void chooseOnlyAnObservedAlternativeAndRetainTheWorkingQuality() throws Exception {
+         initial=new StreamProfile(2,4); screens=CaptureDisplays.parse("4","1080","1920","4,1");
+         View card=open(); assertEquals(0,reads); find(card,"切换屏幕").performClick();
+diff --git a/app/src/test/java/com/limelight/poca/VirtualMouseLayerTest.java b/app/src/test/java/com/limelight/poca/VirtualMouseLayerTest.java
+new file mode 100644
+index 0000000..f96161f
+--- /dev/null
++++ b/app/src/test/java/com/limelight/poca/VirtualMouseLayerTest.java
+@@ -0,0 +1,218 @@
++package com.limelight.poca;
++
++import android.app.Activity;
++import android.app.Application;
++import android.content.Context;
++import android.content.SharedPreferences;
++import android.graphics.RectF;
++import android.view.InputDevice;
++import android.view.MotionEvent;
++import android.view.View;
++import android.widget.FrameLayout;
++
++import org.junit.After;
++import org.junit.Before;
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.Robolectric;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.RuntimeEnvironment;
++import org.robolectric.annotation.Config;
++import org.robolectric.android.controller.ActivityController;
++
++import java.util.ArrayList;
++import java.util.List;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertTrue;
++
++/**
++ * 浮层级回归：用真实 View 分发（FrameLayout + 子 View）验证多指落点。
++ *
++ * <p>关键场景是「一根手指按住按键条，另一根手指在画面拖动」：这要求按键条有实际边界、
++ * 条外手指由画面手势区接手。单独对 {@code VirtualMouse} 或 {@code VirtualMousePad}
++ * 调方法无法覆盖这条路径，所以这里直接往根 FrameLayout 派发多点事件。
++ */
++@RunWith(RobolectricTestRunner.class)
++@Config(sdk = 28, application = Application.class)
++public class VirtualMouseLayerTest {
++    private static final int WIDTH = 800;
++    private static final int HEIGHT = 400;
++
++    static final class Recorder implements VirtualMouse.Sink {
++        final List<String> events = new ArrayList<>();
++
++        @Override public void move(int x, int y, int width, int height) {
++            events.add("move " + x + "," + y + " " + width + "x" + height);
++        }
++
++        @Override public void button(int button, boolean down) {
++            events.add("button " + button + (down ? " down" : " up"));
++        }
++
++        @Override public void scroll(int vertical, int horizontal) {
++            events.add("scroll " + vertical + "," + horizontal);
++        }
++
++        @Override public void keyboard() {
++            events.add("keyboard");
++        }
++
++        List<String> buttons() {
++            List<String> out = new ArrayList<>();
++            for (String event : events) if (event.startsWith("button ")) out.add(event);
++            return out;
++        }
++
++        int moves() {
++            int count = 0;
++            for (String event : events) if (event.startsWith("move ")) count++;
++            return count;
++        }
++    }
++
++    private ActivityController<Activity> owner;
++    private FrameLayout root;
++    private Recorder sink;
++    private VirtualMouseLayer layer;
++
++    @Before
++    public void setUp() {
++        owner = Robolectric.buildActivity(Activity.class).setup();
++        Context context = owner.get();
++        SharedPreferences prefs = context.getSharedPreferences("virtual-mouse-layer-test", Context.MODE_PRIVATE);
++        prefs.edit().clear().commit();
++        root = new FrameLayout(context);
++        owner.get().setContentView(root);
++        sink = new Recorder();
++        layer = new VirtualMouseLayer(context, sink);
++        root.addView(layer, new FrameLayout.LayoutParams(
++                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
++        layer.setMouseEnabled(true);
++        layout();
++        // 生产里画面是 StreamView 的 letterbox 矩形，不是整个内容区。
++        layer.setVideoBounds(100, 40, 600, 320);
++        layout();
++        sink.events.clear();
++    }
++
++    @After
++    public void tearDown() {
++        layer.endSession();
++        owner.pause().stop().destroy();
++    }
++
++    private void layout() {
++        root.measure(View.MeasureSpec.makeMeasureSpec(WIDTH, View.MeasureSpec.EXACTLY),
++                View.MeasureSpec.makeMeasureSpec(HEIGHT, View.MeasureSpec.EXACTLY));
++        root.layout(0, 0, WIDTH, HEIGHT);
++    }
++
++    /** 按键条第 index 个按键在根容器里的中心坐标。 */
++    private float[] padButtonCenter(int index) {
++        VirtualMousePad pad = layer.padForTest();
++        RectF bounds = pad.buttonBoundsForTest(index);
++        return new float[] {layer.getLeft() + pad.getLeft() + bounds.centerX(),
++                layer.getTop() + pad.getTop() + bounds.centerY()};
++    }
++
++    private static MotionEvent multi(long downTime, long time, int action, float[]... points) {
++        int count = points.length;
++        MotionEvent.PointerProperties[] properties = new MotionEvent.PointerProperties[count];
++        MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[count];
++        for (int i = 0; i < count; i++) {
++            properties[i] = new MotionEvent.PointerProperties();
++            properties[i].id = i;
++            properties[i].toolType = MotionEvent.TOOL_TYPE_FINGER;
++            coords[i] = new MotionEvent.PointerCoords();
++            coords[i].x = points[i][0];
++            coords[i].y = points[i][1];
++            coords[i].pressure = 1f;
++            coords[i].size = 1f;
++        }
++        MotionEvent event = MotionEvent.obtain(downTime, time, action, count, properties, coords,
++                0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
++        return event;
++    }
++
++    private void dispatch(MotionEvent event) {
++        try {
++            root.dispatchTouchEvent(event);
++        } finally {
++            event.recycle();
++        }
++    }
++
++    @Test
++    public void padButtonBoundsLeaveTheRestOfTheScreenToTheStream() {
++        VirtualMousePad pad = layer.padForTest();
++        assertTrue(pad.getWidth() > 0 && pad.getHeight() > 0);
++        assertTrue(pad.getWidth() < WIDTH);
++        assertTrue(pad.getHeight() < HEIGHT);
++        // 一根手指直接落在画面中央：按下时不该有按键事件，抬手时是一次正常左键点击。
++        dispatch(multi(1000, 1000, MotionEvent.ACTION_DOWN, new float[] {600, 200}));
++        assertTrue(sink.buttons().isEmpty());
++        dispatch(multi(1000, 1050, MotionEvent.ACTION_UP, new float[] {600, 200}));
++        List<String> buttons = sink.buttons();
++        assertEquals(2, buttons.size());
++        assertEquals("button 0 down", buttons.get(0));
++        assertEquals("button 0 up", buttons.get(1));
++    }
++
++    @Test
++    public void holdPadButtonAndDragWithSecondFingerMovesThePointer() {
++        float[] padLeft = padButtonCenter(0);
++        float[] surface = {500, 200};
++        int startX = layer.controllerForTest().pointerX();
++        int startY = layer.controllerForTest().pointerY();
++
++        dispatch(multi(1000, 1000, MotionEvent.ACTION_DOWN, padLeft));
++        assertEquals("button 0 down", sink.buttons().get(0));
++
++        // 第二根手指落在条外：系统把它拆给画面手势区，按键条继续持有第一根手指。
++        dispatch(multi(1000, 1040, MotionEvent.ACTION_POINTER_DOWN | (1 << 8), padLeft, surface));
++        dispatch(multi(1000, 1100, MotionEvent.ACTION_MOVE, padLeft,
++                new float[] {surface[0] + 90, surface[1] + 40}));
++        dispatch(multi(1000, 1140, MotionEvent.ACTION_POINTER_UP | (1 << 8), padLeft,
++                new float[] {surface[0] + 90, surface[1] + 40}));
++        dispatch(multi(1000, 1180, MotionEvent.ACTION_UP, padLeft));
++
++        assertTrue("pointer should move while the pad button is held",
++                layer.controllerForTest().pointerX() != startX
++                        || layer.controllerForTest().pointerY() != startY);
++        List<String> buttons = sink.buttons();
++        assertEquals(2, buttons.size());
++        assertEquals("button 0 down", buttons.get(0));
++        assertEquals("button 0 up", buttons.get(1));
++        assertFalse(layer.controllerForTest().leftHeld());
++    }
++
++    @Test
++    public void tappingThePadButtonWithNoMovementIsAHoldAndReleasePair() {
++        float[] padLeft = padButtonCenter(0);
++        dispatch(multi(1000, 1000, MotionEvent.ACTION_DOWN, padLeft));
++        dispatch(multi(1000, 1080, MotionEvent.ACTION_UP, padLeft));
++        List<String> buttons = sink.buttons();
++        assertEquals(2, buttons.size());
++        assertEquals("button 0 down", buttons.get(0));
++        assertEquals("button 0 up", buttons.get(1));
++    }
++
++    @Test
++    public void videoResizeResyncsTheHostCursorWithTheNewReferenceSize() {
++        sink.events.clear();
++        layer.setVideoBounds(50, 20, 700, 360);
++        assertEquals(1, sink.moves());
++        assertTrue(sink.events.get(0).contains("700x360"));
++    }
++
++    @Test
++    public void disabledLayerLeavesTouchesAlone() {
++        layer.setMouseEnabled(false);
++        sink.events.clear();
++        dispatch(multi(1000, 1000, MotionEvent.ACTION_DOWN, new float[] {600, 200}));
++        dispatch(multi(1000, 1050, MotionEvent.ACTION_UP, new float[] {600, 200}));
++        assertTrue(sink.events.isEmpty());
++    }
++}
+diff --git a/app/src/test/java/com/limelight/poca/VirtualMousePadTest.java b/app/src/test/java/com/limelight/poca/VirtualMousePadTest.java
+new file mode 100644
+index 0000000..4b8163f
+--- /dev/null
++++ b/app/src/test/java/com/limelight/poca/VirtualMousePadTest.java
+@@ -0,0 +1,204 @@
++package com.limelight.poca;
++
++import android.app.Application;
++import android.content.Context;
++import android.content.SharedPreferences;
++import android.graphics.RectF;
++import android.view.InputDevice;
++import android.view.MotionEvent;
++import android.view.View;
++
++import org.junit.Before;
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.RuntimeEnvironment;
++import org.robolectric.annotation.Config;
++
++import java.util.ArrayList;
++import java.util.List;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertTrue;
++
++/**
++ * 虚拟鼠标按键条的回归：命中区域、单击/按住、拖动锁、滚轮条拖动与轻点、条外触摸透传。
++ */
++@RunWith(RobolectricTestRunner.class)
++@Config(sdk = 28, application = Application.class)
++public class VirtualMousePadTest {
++    private static final int WIDTH = 800;
++    private static final int HEIGHT = 400;
++
++    static final class Recorder implements VirtualMouse.Sink {
++        final List<String> events = new ArrayList<>();
++
++        @Override public void move(int x, int y, int width, int height) {
++            events.add("move " + x + "," + y);
++        }
++
++        @Override public void button(int button, boolean down) {
++            events.add("button " + button + (down ? " down" : " up"));
++        }
++
++        @Override public void scroll(int vertical, int horizontal) {
++            events.add("scroll " + vertical + "," + horizontal);
++        }
++
++        @Override public void keyboard() {
++            events.add("keyboard");
++        }
++
++        List<String> buttons() {
++            List<String> out = new ArrayList<>();
++            for (String event : events) if (event.startsWith("button ")) out.add(event);
++            return out;
++        }
++
++        List<String> scrolls() {
++            List<String> out = new ArrayList<>();
++            for (String event : events) if (event.startsWith("scroll ")) out.add(event);
++            return out;
++        }
++    }
++
++    private Recorder sink;
++    private VirtualMouse mouse;
++    private VirtualMousePad pad;
++
++    @Before
++    public void setUp() {
++        Context context = RuntimeEnvironment.getApplication();
++        SharedPreferences prefs = context.getSharedPreferences("virtual-mouse-pad-test", Context.MODE_PRIVATE);
++        prefs.edit().clear().commit();
++        sink = new Recorder();
++        mouse = new VirtualMouse(sink, prefs, 10, 20);
++        mouse.setViewport(200, 100);
++        mouse.setEnabled(true);
++        sink.events.clear();
++        pad = new VirtualMousePad(context, mouse);
++        // 按键条只有自己的矩形大小；条外触摸由父容器交给画面手势区。
++        pad.measure(View.MeasureSpec.makeMeasureSpec(WIDTH, View.MeasureSpec.AT_MOST),
++                View.MeasureSpec.makeMeasureSpec(HEIGHT, View.MeasureSpec.AT_MOST));
++        pad.layout(0, 0, pad.getMeasuredWidth(), pad.getMeasuredHeight());
++    }
++
++    private static MotionEvent event(int action, float x, float y) {
++        MotionEvent event = MotionEvent.obtain(0, 0, action, x, y, 0);
++        event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
++        return event;
++    }
++
++    private void tap(float x, float y) {
++        pad.dispatchTouchEvent(event(MotionEvent.ACTION_DOWN, x, y));
++        pad.dispatchTouchEvent(event(MotionEvent.ACTION_UP, x, y));
++    }
++
++    @Test
++    public void hitTargetsCoverFourButtonsAndTheWheel() {
++        RectF bar = pad.barBoundsForTest();
++        assertEquals(0f, bar.left, 0.01f);
++        assertEquals(0f, bar.top, 0.01f);
++        assertEquals(pad.getWidth(), bar.width(), 0.01f);
++        assertEquals(pad.getHeight(), bar.height(), 0.01f);
++        for (int i = 0; i < 4; i++) {
++            RectF button = pad.buttonBoundsForTest(i);
++            assertEquals(i, pad.targetAtForTest(button.centerX(), button.centerY()));
++        }
++        RectF wheel = pad.wheelBoundsForTest();
++        assertEquals(4, pad.targetAtForTest(wheel.centerX(), wheel.centerY()));
++        assertEquals(-1, pad.targetAtForTest(1, 1)); // 条内边距不属于任何按键
++    }
++
++    @Test
++    public void touchOutsideTheBarFallsThroughToTheStream() {
++        assertFalse(pad.dispatchTouchEvent(event(MotionEvent.ACTION_DOWN, 10, 10)));
++        assertTrue(sink.events.isEmpty());
++    }
++
++    @Test
++    public void tappingTheLeftButtonIsOneClick() {
++        RectF left = pad.buttonBoundsForTest(0);
++        tap(left.centerX(), left.centerY());
++        List<String> buttons = sink.buttons();
++        assertEquals(2, buttons.size());
++        assertEquals("button 0 down", buttons.get(0));
++        assertEquals("button 0 up", buttons.get(1));
++    }
++
++    @Test
++    public void holdingARightButtonKeepsItDownUntilRelease() {
++        RectF right = pad.buttonBoundsForTest(1);
++        pad.dispatchTouchEvent(event(MotionEvent.ACTION_DOWN, right.centerX(), right.centerY()));
++        pad.dispatchTouchEvent(event(MotionEvent.ACTION_MOVE, right.centerX() + 6, right.centerY()));
++        assertEquals("button 2 down", sink.buttons().get(0));
++        assertEquals(1, sink.buttons().size());
++        pad.dispatchTouchEvent(event(MotionEvent.ACTION_UP, right.centerX() + 6, right.centerY()));
++        List<String> buttons = sink.buttons();
++        assertEquals(2, buttons.size());
++        assertEquals("button 2 up", buttons.get(1));
++    }
++
++    @Test
++    public void draggingOffAButtonStillReleasesIt() {
++        RectF middle = pad.buttonBoundsForTest(2);
++        pad.dispatchTouchEvent(event(MotionEvent.ACTION_DOWN, middle.centerX(), middle.centerY()));
++        pad.dispatchTouchEvent(event(MotionEvent.ACTION_MOVE, 10, 10));
++        pad.dispatchTouchEvent(event(MotionEvent.ACTION_UP, 10, 10));
++        assertEquals("button 1 down", sink.buttons().get(0));
++        assertEquals("button 1 up", sink.buttons().get(1));
++    }
++
++    @Test
++    public void dragLockTogglesLeftButtonAndIgnoresFurtherLeftTaps() {
++        RectF lock = pad.buttonBoundsForTest(3);
++        tap(lock.centerX(), lock.centerY());
++        assertTrue(mouse.dragLocked());
++        assertEquals("button 0 down", sink.buttons().get(0));
++        tap(lock.centerX(), lock.centerY());
++        assertFalse(mouse.dragLocked());
++        assertEquals("button 0 up", sink.buttons().get(1));
++        assertEquals(2, sink.buttons().size());
++    }
++
++    @Test
++    public void wheelStripDragScrollsAndDoesNotClickTheSameDirection() {
++        RectF wheel = pad.wheelBoundsForTest();
++        pad.dispatchTouchEvent(event(MotionEvent.ACTION_DOWN, wheel.centerX(), wheel.centerY()));
++        pad.dispatchTouchEvent(event(MotionEvent.ACTION_MOVE, wheel.centerX(), wheel.centerY() - 24));
++        pad.dispatchTouchEvent(event(MotionEvent.ACTION_UP, wheel.centerX(), wheel.centerY() - 24));
++        List<String> scrolls = sink.scrolls();
++        assertFalse(scrolls.isEmpty());
++        assertTrue(scrolls.get(0).startsWith("scroll 72,")); // 24px × 3，上滑=滚轮向上
++        assertTrue(sink.buttons().isEmpty());
++    }
++
++    @Test
++    public void tappingTheWheelTopOrBottomScrollsOneNotch() {
++        RectF wheel = pad.wheelBoundsForTest();
++        tap(wheel.centerX(), wheel.top + 8);
++        assertTrue(sink.scrolls().get(0).startsWith("scroll 120,"));
++        sink.events.clear();
++        tap(wheel.centerX(), wheel.bottom - 8);
++        assertTrue(sink.scrolls().get(0).startsWith("scroll -120,"));
++    }
++
++    @Test
++    public void draggingOffTheDragLockButtonDoesNotToggleIt() {
++        RectF lock = pad.buttonBoundsForTest(3);
++        pad.dispatchTouchEvent(event(MotionEvent.ACTION_DOWN, lock.centerX(), lock.centerY()));
++        pad.dispatchTouchEvent(event(MotionEvent.ACTION_MOVE, 10, 10));
++        pad.dispatchTouchEvent(event(MotionEvent.ACTION_UP, 10, 10));
++        assertFalse(mouse.dragLocked());
++        assertTrue(sink.buttons().isEmpty());
++    }
++
++    @Test
++    public void padDoesNothingWhenTheModeIsOff() {
++        mouse.setEnabled(false);
++        RectF left = pad.buttonBoundsForTest(0);
++        assertFalse(pad.dispatchTouchEvent(event(MotionEvent.ACTION_DOWN, left.centerX(), left.centerY())));
++        assertTrue(sink.events.isEmpty());
++    }
++}
+diff --git a/app/src/test/java/com/limelight/poca/VirtualMouseTest.java b/app/src/test/java/com/limelight/poca/VirtualMouseTest.java
+new file mode 100644
+index 0000000..cd7a94e
+--- /dev/null
++++ b/app/src/test/java/com/limelight/poca/VirtualMouseTest.java
+@@ -0,0 +1,461 @@
++package com.limelight.poca;
++
++import android.app.Application;
++import android.content.Context;
++import android.content.SharedPreferences;
++import android.view.InputDevice;
++import android.view.MotionEvent;
++
++import org.junit.Before;
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.RuntimeEnvironment;
++import org.robolectric.annotation.Config;
++
++import java.util.ArrayList;
++import java.util.List;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertTrue;
++
++/**
++ * 虚拟鼠标（指针模式）的手势回归：开关/居中、轻点、长按右键、长按拖动、双指滚动、双指/三指
++ * 轻点、拖动锁、按键条出口、边缘钳制、灵敏度与持久化。不启动会话，也不发送真实网络包。
++ */
++@RunWith(RobolectricTestRunner.class)
++@Config(sdk = 28, application = Application.class)
++public class VirtualMouseTest {
++    private static final float SLOP = 10f;
++    private static final float MULTI_SLOP = 20f;
++
++    /** 记录 Sink 收到的每个动作，断言顺序用。 */
++    static final class Recorder implements VirtualMouse.Sink {
++        final List<String> events = new ArrayList<>();
++
++        @Override public void move(int x, int y, int width, int height) {
++            events.add("move " + x + "," + y + " " + width + "x" + height);
++        }
++
++        @Override public void button(int button, boolean down) {
++            events.add("button " + button + (down ? " down" : " up"));
++        }
++
++        @Override public void scroll(int vertical, int horizontal) {
++            events.add("scroll " + vertical + "," + horizontal);
++        }
++
++        @Override public void keyboard() {
++            events.add("keyboard");
++        }
++
++        void clear() {
++            events.clear();
++        }
++
++        List<String> buttons() {
++            List<String> out = new ArrayList<>();
++            for (String event : events) if (event.startsWith("button ")) out.add(event);
++            return out;
++        }
++
++        int moves() {
++            int count = 0;
++            for (String event : events) if (event.startsWith("move ")) count++;
++            return count;
++        }
++    }
++
++    private SharedPreferences prefs;
++    private Recorder sink;
++    private VirtualMouse mouse;
++
++    @Before
++    public void setUp() {
++        Context context = RuntimeEnvironment.getApplication();
++        prefs = context.getSharedPreferences("virtual-mouse-test", Context.MODE_PRIVATE);
++        prefs.edit().clear().commit();
++        sink = new Recorder();
++        mouse = new VirtualMouse(sink, prefs, (int) SLOP, (int) MULTI_SLOP);
++        mouse.setViewport(200, 100);
++    }
++
++    private MotionEvent single(long downTime, long time, int action, float x, float y) {
++        MotionEvent event = MotionEvent.obtain(downTime, time, action, x, y, 0);
++        event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
++        return event;
++    }
++
++    private static MotionEvent multiEvent(long downTime, long time, int action, float[]... points) {
++        int count = points.length;
++        MotionEvent.PointerProperties[] properties = new MotionEvent.PointerProperties[count];
++        MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[count];
++        for (int i = 0; i < count; i++) {
++            properties[i] = new MotionEvent.PointerProperties();
++            properties[i].id = i;
++            properties[i].toolType = MotionEvent.TOOL_TYPE_FINGER;
++            coords[i] = new MotionEvent.PointerCoords();
++            coords[i].x = points[i][0];
++            coords[i].y = points[i][1];
++            coords[i].pressure = 1f;
++            coords[i].size = 1f;
++        }
++        MotionEvent event = MotionEvent.obtain(downTime, time, action, count, properties, coords,
++                0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
++        return event;
++    }
++
++    private void enable() {
++        mouse.setEnabled(true);
++        sink.clear();
++    }
++
++    @Test
++    public void disabledMouseIgnoresTouchAndSendsNothing() {
++        assertFalse(mouse.onTouchEvent(single(1000, 1000, MotionEvent.ACTION_DOWN, 100, 50)));
++        mouse.onTouchEvent(single(1000, 1080, MotionEvent.ACTION_UP, 100, 50));
++        assertTrue(sink.events.isEmpty());
++    }
++
++    @Test
++    public void enablingCentersPointerAndSyncsTheHostCursorOnce() {
++        mouse.setEnabled(true);
++        assertTrue(mouse.enabled());
++        assertEquals(100, mouse.pointerX());
++        assertEquals(50, mouse.pointerY());
++        assertEquals(1, sink.moves());
++        assertTrue(sink.events.get(0).startsWith("move 100,50 200x100"));
++        assertEquals("指针可见 · 轻点左键 · 长按右键", mouse.status());
++    }
++
++    @Test
++    public void viewportArrivingAfterEnableAlsoCentersAndSyncs() {
++        VirtualMouse fresh = new VirtualMouse(sink, prefs, (int) SLOP, (int) MULTI_SLOP);
++        fresh.setEnabled(true);
++        assertTrue(sink.events.isEmpty() || !sink.events.get(0).startsWith("move"));
++        sink.clear();
++        fresh.setViewport(300, 120);
++        assertEquals(150, fresh.pointerX());
++        assertEquals(60, fresh.pointerY());
++        assertEquals(1, sink.moves());
++    }
++
++    @Test
++    public void tapClicksLeftAtThePointerWithoutMovingIt() {
++        enable();
++        assertTrue(mouse.onTouchEvent(single(1000, 1000, MotionEvent.ACTION_DOWN, 60, 40)));
++        assertTrue(mouse.onTouchEvent(single(1000, 1090, MotionEvent.ACTION_UP, 63, 42)));
++        assertEquals(100, mouse.pointerX());
++        assertEquals(50, mouse.pointerY());
++        List<String> buttons = sink.buttons();
++        assertEquals(2, buttons.size());
++        assertEquals("button 0 down", buttons.get(0));
++        assertEquals("button 0 up", buttons.get(1));
++    }
++
++    @Test
++    public void twoQuickTapsBecomeTwoLeftClicks() {
++        enable();
++        mouse.onTouchEvent(single(1000, 1000, MotionEvent.ACTION_DOWN, 60, 40));
++        mouse.onTouchEvent(single(1000, 1060, MotionEvent.ACTION_UP, 60, 40));
++        mouse.onTouchEvent(single(1200, 1200, MotionEvent.ACTION_DOWN, 60, 40));
++        mouse.onTouchEvent(single(1200, 1260, MotionEvent.ACTION_UP, 60, 40));
++        assertEquals(4, sink.buttons().size()); // 两次 down/up，交给 Windows 判双击
++    }
++
++    @Test
++    public void longPressWithoutMovingSendsRightClickOnRelease() {
++        enable();
++        mouse.onTouchEvent(single(1000, 1000, MotionEvent.ACTION_DOWN, 60, 40));
++        mouse.onTouchEvent(single(1000, 1600, MotionEvent.ACTION_UP, 61, 41));
++        List<String> buttons = sink.buttons();
++        assertEquals(2, buttons.size());
++        assertEquals("button 2 down", buttons.get(0));
++        assertEquals("button 2 up", buttons.get(1));
++    }
++
++    @Test
++    public void longPressThenMoveStartsADragWithTheLeftButtonHeld() {
++        enable();
++        mouse.onTouchEvent(single(1000, 1000, MotionEvent.ACTION_DOWN, 60, 40));
++        mouse.onTouchEvent(single(1000, 1600, MotionEvent.ACTION_MOVE, 90, 40));
++        assertEquals("button 0 down", sink.buttons().get(0));
++        assertTrue(mouse.pointerX() > 100); // 指针跟着拖动
++        assertTrue(mouse.leftHeld());
++        mouse.onTouchEvent(single(1000, 1700, MotionEvent.ACTION_UP, 90, 40));
++        List<String> buttons = sink.buttons();
++        assertEquals(2, buttons.size());
++        assertEquals("button 0 up", buttons.get(1));
++    }
++
++    @Test
++    public void quickDragOnlyMovesThePointer() {
++        enable();
++        mouse.onTouchEvent(single(1000, 1000, MotionEvent.ACTION_DOWN, 20, 50));
++        mouse.onTouchEvent(single(1000, 1016, MotionEvent.ACTION_MOVE, 50, 50));
++        mouse.onTouchEvent(single(1000, 1032, MotionEvent.ACTION_MOVE, 80, 50));
++        mouse.onTouchEvent(single(1000, 1050, MotionEvent.ACTION_UP, 80, 50));
++        assertTrue(mouse.pointerX() > 100);
++        assertTrue(sink.buttons().isEmpty());
++        assertTrue(sink.moves() >= 2);
++    }
++
++    @Test
++    public void smallMovementInsideTheDeadZoneDoesNotJitterThePointer() {
++        enable();
++        mouse.onTouchEvent(single(1000, 1000, MotionEvent.ACTION_DOWN, 60, 40));
++        mouse.onTouchEvent(single(1000, 1020, MotionEvent.ACTION_MOVE, 65, 43));
++        mouse.onTouchEvent(single(1000, 1050, MotionEvent.ACTION_UP, 65, 43));
++        assertEquals(100, mouse.pointerX());
++        assertEquals(50, mouse.pointerY());
++        assertEquals(2, sink.buttons().size());
++    }
++
++    @Test
++    public void pointerIsClampedToTheVideoEdges() {
++        enable();
++        mouse.onTouchEvent(single(1000, 1000, MotionEvent.ACTION_DOWN, 0, 50));
++        mouse.onTouchEvent(single(1000, 1010, MotionEvent.ACTION_MOVE, 5000, 50));
++        mouse.onTouchEvent(single(1000, 1020, MotionEvent.ACTION_MOVE, 9000, 50));
++        assertEquals(200, mouse.pointerX());
++        assertEquals(50, mouse.pointerY());
++    }
++
++    @Test
++    public void twoFingerDragScrollsAndNeverClicks() {
++        enable();
++        long down = 1000;
++        mouse.onTouchEvent(multiEvent(down, down, MotionEvent.ACTION_DOWN, new float[]{100, 40}));
++        mouse.onTouchEvent(multiEvent(down, down + 10, MotionEvent.ACTION_POINTER_DOWN | (1 << 8),
++                new float[]{100, 40}, new float[]{140, 60}));
++        mouse.onTouchEvent(multiEvent(down, down + 40, MotionEvent.ACTION_MOVE,
++                new float[]{100, 80}, new float[]{140, 100}));
++        mouse.onTouchEvent(multiEvent(down, down + 60, MotionEvent.ACTION_POINTER_UP | (1 << 8),
++                new float[]{100, 80}, new float[]{140, 100}));
++        mouse.onTouchEvent(multiEvent(down, down + 80, MotionEvent.ACTION_UP, new float[]{100, 80}));
++        List<String> scrolls = new ArrayList<>();
++        for (String event : sink.events) if (event.startsWith("scroll ")) scrolls.add(event);
++        assertFalse(scrolls.isEmpty());
++        assertTrue(scrolls.get(0).startsWith("scroll "));
++        assertTrue(sink.buttons().isEmpty());
++        assertEquals(100, mouse.pointerX()); // 滚动不移动指针
++    }
++
++    @Test
++    public void twoFingerTapIsRightClick() {
++        enable();
++        long down = 1000;
++        mouse.onTouchEvent(multiEvent(down, down, MotionEvent.ACTION_DOWN, new float[]{100, 40}));
++        mouse.onTouchEvent(multiEvent(down, down + 20, MotionEvent.ACTION_POINTER_DOWN | (1 << 8),
++                new float[]{100, 40}, new float[]{140, 60}));
++        mouse.onTouchEvent(multiEvent(down, down + 40, MotionEvent.ACTION_POINTER_UP | (1 << 8),
++                new float[]{100, 40}, new float[]{140, 60}));
++        mouse.onTouchEvent(multiEvent(down, down + 60, MotionEvent.ACTION_UP, new float[]{100, 40}));
++        List<String> buttons = sink.buttons();
++        assertEquals(2, buttons.size());
++        assertEquals("button 2 down", buttons.get(0));
++        assertEquals("button 2 up", buttons.get(1));
++    }
++
++    @Test
++    public void threeFingerTapOpensTheKeyboard() {
++        enable();
++        long down = 1000;
++        mouse.onTouchEvent(multiEvent(down, down, MotionEvent.ACTION_DOWN, new float[]{100, 40}));
++        mouse.onTouchEvent(multiEvent(down, down + 10, MotionEvent.ACTION_POINTER_DOWN | (1 << 8),
++                new float[]{100, 40}, new float[]{140, 60}));
++        mouse.onTouchEvent(multiEvent(down, down + 20, MotionEvent.ACTION_POINTER_DOWN | (2 << 8),
++                new float[]{100, 40}, new float[]{140, 60}, new float[]{180, 80}));
++        mouse.onTouchEvent(multiEvent(down, down + 30, MotionEvent.ACTION_POINTER_UP | (2 << 8),
++                new float[]{100, 40}, new float[]{140, 60}, new float[]{180, 80}));
++        mouse.onTouchEvent(multiEvent(down, down + 40, MotionEvent.ACTION_POINTER_UP | (1 << 8),
++                new float[]{100, 40}, new float[]{140, 60}));
++        mouse.onTouchEvent(multiEvent(down, down + 50, MotionEvent.ACTION_UP, new float[]{100, 40}));
++        assertTrue(sink.events.contains("keyboard"));
++        assertTrue(sink.buttons().isEmpty());
++    }
++
++    @Test
++    public void sensitivityScalesPointerTravelAndPersists() {
++        moveBy(24);
++        int standard = mouse.pointerX();
++        mouse.setSensitivity(VirtualMouse.SENSITIVITY_SLOW);
++        mouse.centerPointer();
++        sink.clear();
++        moveBy(24);
++        int slow = mouse.pointerX();
++        mouse.setSensitivity(VirtualMouse.SENSITIVITY_FAST);
++        mouse.centerPointer();
++        sink.clear();
++        moveBy(24);
++        int fast = mouse.pointerX();
++        assertTrue("slow " + slow + " < standard " + standard, slow < standard);
++        assertTrue("fast " + fast + " > standard " + standard, fast > standard);
++        assertEquals(VirtualMouse.SENSITIVITY_FAST, new VirtualMouse(sink, prefs, 10, 20).sensitivity());
++        assertEquals("快", VirtualMouse.sensitivityLabel(VirtualMouse.SENSITIVITY_FAST));
++    }
++
++    private void moveBy(int distance) {
++        mouse.setEnabled(true);
++        mouse.onTouchEvent(single(1000, 1000, MotionEvent.ACTION_DOWN, 50, 50));
++        mouse.onTouchEvent(single(1000, 1016, MotionEvent.ACTION_MOVE, 50 + distance, 50));
++        mouse.onTouchEvent(single(1000, 1032, MotionEvent.ACTION_UP, 50 + distance, 50));
++    }
++
++    @Test
++    public void padButtonsHoldAndReleaseTheRealMouseButtons() {
++        enable();
++        mouse.buttonDown(VirtualMouse.BUTTON_RIGHT);
++        mouse.buttonDown(VirtualMouse.BUTTON_RIGHT); // 重复按下不重复发包
++        mouse.buttonUp(VirtualMouse.BUTTON_RIGHT);
++        mouse.buttonUp(VirtualMouse.BUTTON_RIGHT);
++        List<String> buttons = sink.buttons();
++        assertEquals(2, buttons.size());
++        assertEquals("button 2 down", buttons.get(0));
++        assertEquals("button 2 up", buttons.get(1));
++    }
++
++    @Test
++    public void dragLockHoldsLeftAcrossGesturesUntilToggledOff() {
++        enable();
++        mouse.toggleDragLock();
++        assertTrue(mouse.dragLocked());
++        assertTrue(mouse.leftHeld());
++        assertEquals("button 0 down", sink.buttons().get(0));
++        // 锁住时按键条的左键让位，不会把锁顶掉。
++        mouse.buttonDown(VirtualMouse.BUTTON_LEFT);
++        mouse.buttonUp(VirtualMouse.BUTTON_LEFT);
++        assertEquals(1, sink.buttons().size());
++        mouse.onTouchEvent(single(1000, 1000, MotionEvent.ACTION_DOWN, 20, 50));
++        mouse.onTouchEvent(single(1000, 1016, MotionEvent.ACTION_MOVE, 60, 50));
++        mouse.onTouchEvent(single(1000, 1032, MotionEvent.ACTION_UP, 60, 50));
++        assertTrue(mouse.pointerX() > 100);
++        assertTrue(mouse.leftHeld());
++        mouse.toggleDragLock();
++        assertFalse(mouse.dragLocked());
++        assertFalse(mouse.leftHeld());
++        assertEquals("button 0 up", sink.buttons().get(1));
++    }
++
++    @Test
++    public void disablingOrEndingSessionReleasesHeldButtons() {
++        enable();
++        mouse.buttonDown(VirtualMouse.BUTTON_LEFT);
++        mouse.buttonDown(VirtualMouse.BUTTON_MIDDLE);
++        mouse.setEnabled(false);
++        assertFalse(mouse.enabled());
++        List<String> buttons = sink.buttons();
++        assertEquals(4, buttons.size());
++        assertTrue(buttons.contains("button 0 up"));
++        assertTrue(buttons.contains("button 1 up"));
++        sink.clear();
++        mouse.setEnabled(true);
++        sink.clear();
++        mouse.buttonDown(VirtualMouse.BUTTON_RIGHT);
++        mouse.releaseAll();
++        assertEquals("button 2 up", sink.buttons().get(sink.buttons().size() - 1));
++    }
++
++    @Test
++    public void shrinkingTheViewportClampsThePointer() {
++        enable();
++        mouse.onTouchEvent(single(1000, 1000, MotionEvent.ACTION_DOWN, 150, 50));
++        mouse.onTouchEvent(single(1000, 1010, MotionEvent.ACTION_MOVE, 190, 90));
++        mouse.onTouchEvent(single(1000, 1020, MotionEvent.ACTION_UP, 190, 90));
++        mouse.setViewport(80, 40);
++        assertTrue(mouse.pointerX() <= 80);
++        assertTrue(mouse.pointerY() <= 40);
++    }
++
++    @Test
++    public void tappingWhileTheLeftButtonIsLockedDoesNotReleaseIt() {
++        enable();
++        mouse.toggleDragLock();
++        // 拖动锁已经把左键按住时，另一根手指轻点不能补一次「按下+抬起」，否则 Windows 会提前
++        // 松开左键，客户端的锁定状态就和远端分叉了。
++        mouse.onTouchEvent(single(1000, 1000, MotionEvent.ACTION_DOWN, 70, 40));
++        mouse.onTouchEvent(single(1000, 1080, MotionEvent.ACTION_UP, 70, 40));
++        assertEquals(1, sink.buttons().size());
++        assertEquals("button 0 down", sink.buttons().get(0));
++        assertTrue(mouse.dragLocked());
++        assertTrue(mouse.leftHeld());
++    }
++
++    @Test
++    public void cancelledTouchSendsNoClickAndReleasesADrag() {
++        enable();
++        // 轻点还没抬手就被系统取消：不能补一次左键。
++        mouse.onTouchEvent(single(1000, 1000, MotionEvent.ACTION_DOWN, 60, 40));
++        mouse.onTouchEvent(single(1000, 1080, MotionEvent.ACTION_CANCEL, 60, 40));
++        assertTrue(sink.buttons().isEmpty());
++        // 长按拖动中取消：要把已经按下的左键松开，但不补右键。
++        mouse.onTouchEvent(single(1100, 1100, MotionEvent.ACTION_DOWN, 60, 40));
++        mouse.onTouchEvent(single(1100, 1750, MotionEvent.ACTION_MOVE, 90, 40));
++        assertEquals("button 0 down", sink.buttons().get(0));
++        mouse.onTouchEvent(single(1100, 1800, MotionEvent.ACTION_CANCEL, 90, 40));
++        List<String> buttons = sink.buttons();
++        assertEquals(2, buttons.size());
++        assertEquals("button 0 up", buttons.get(1));
++        assertFalse(mouse.leftHeld());
++    }
++
++    @Test
++    public void secondFingerDuringALongPressDragDoesNotStrandTheLeftButton() {
++        enable();
++        mouse.onTouchEvent(single(1000, 1000, MotionEvent.ACTION_DOWN, 60, 40));
++        mouse.onTouchEvent(single(1000, 1600, MotionEvent.ACTION_MOVE, 90, 40));
++        assertEquals("button 0 down", sink.buttons().get(0));
++        // 拖动中又落下一根手指（或手掌）：不能切去滚动，否则松手时左键会留在远端。
++        mouse.onTouchEvent(multiEvent(1000, 1700, MotionEvent.ACTION_POINTER_DOWN | (1 << 8),
++                new float[]{90, 40}, new float[]{160, 80}));
++        mouse.onTouchEvent(multiEvent(1000, 1750, MotionEvent.ACTION_MOVE,
++                new float[]{90, 40}, new float[]{180, 100}));
++        mouse.onTouchEvent(multiEvent(1000, 1800, MotionEvent.ACTION_POINTER_UP | (1 << 8),
++                new float[]{90, 40}, new float[]{180, 100}));
++        mouse.onTouchEvent(single(1000, 1850, MotionEvent.ACTION_UP, 90, 40));
++        List<String> buttons = sink.buttons();
++        assertEquals(2, buttons.size());
++        assertEquals("button 0 up", buttons.get(1));
++        assertFalse(mouse.leftHeld());
++    }
++
++    @Test
++    public void releaseAllClearsTheDragLockAndReportsTheChange() {
++        enable();
++        final int[] changes = {0};
++        mouse.setListener(new VirtualMouse.Listener() {
++            @Override public void onVirtualMouseChanged() { changes[0]++; }
++            @Override public void onVirtualMouseScroll(int vertical, int horizontal) { }
++        });
++        mouse.toggleDragLock();
++        assertTrue(mouse.dragLocked());
++        mouse.releaseAll();
++        assertFalse(mouse.dragLocked());
++        assertFalse(mouse.leftHeld());
++        assertEquals("button 0 up", sink.buttons().get(1));
++        assertTrue(changes[0] >= 2);
++    }
++
++    @Test
++    public void scrollSendsThePositionBeforeTheWheelPacket() {
++        enable();
++        mouse.scrollBy(120, 0);
++        int moveAt = -1, scrollAt = -1;
++        for (int i = 0; i < sink.events.size(); i++) {
++            if (moveAt < 0 && sink.events.get(i).startsWith("move ")) moveAt = i;
++            if (scrollAt < 0 && sink.events.get(i).startsWith("scroll ")) scrollAt = i;
++        }
++        assertTrue(moveAt >= 0);
++        assertTrue(scrollAt > moveAt);
++    }
++
++    @Test
++    public void statusMentionsTheDragLock() {
++        enable();
++        mouse.toggleDragLock();
++        assertTrue(mouse.status().startsWith("拖动锁定"));
++        mouse.toggleDragLock();
++        assertFalse(mouse.status().startsWith("拖动锁定"));
++    }
++}
+diff --git a/settings.gradle b/settings.gradle
+index 4245c5a..3391bab 100644
+--- a/settings.gradle
++++ b/settings.gradle
+@@ -1,3 +1,5 @@
+ include ':app'
+ // Isolated, no-network IME smoke fixture (never a dependency of :app).
+ if (providers.gradleProperty('keyboardSmoke').isPresent()) include ':keyboardSmoke'
++// Isolated, no-network virtual mouse UI fixture (never a dependency of :app).
++if (providers.gradleProperty('virtualMouseSmoke').isPresent()) include ':virtualMouseSmoke'
+diff --git a/virtualMouseSmoke/build.gradle b/virtualMouseSmoke/build.gradle
+new file mode 100644
+index 0000000..5eb1aa5
+--- /dev/null
++++ b/virtualMouseSmoke/build.gradle
+@@ -0,0 +1,25 @@
++apply plugin: 'com.android.application'
++
++// AGP compiles whole Java source roots. Stage just the shipping views, not the main app or credentials.
++def fixtureViews = layout.buildDirectory.dir('generated/fixtureViews')
++def copyViews = tasks.register('copyFixtureViews', Sync) {
++    from('../app/src/main/java') {
++        include 'com/limelight/poca/VirtualMouse.java', 'com/limelight/poca/VirtualMouseLayer.java',
++                'com/limelight/poca/VirtualMouseCursor.java', 'com/limelight/poca/VirtualMousePad.java',
++                'com/limelight/poca/PocaTokens.java', 'com/limelight/poca/SessionToolbar.java',
++                'com/limelight/poca/SessionKeyboard.java', 'com/limelight/poca/CaptureDisplays.java',
++                'com/limelight/poca/StreamProfile.java', 'com/limelight/ui/StreamView.java'
++    }
++    into fixtureViews
++}
++android {
++    namespace 'io.pocaremote.fixture.virtualmouse'
++    compileSdk 37
++    defaultConfig {
++        applicationId 'io.pocaremote.fixture.virtualmouse'
++        minSdk 30
++        targetSdk 36
++    }
++    sourceSets.main.java.srcDir(fixtureViews.get().asFile)
++}
++tasks.named('preBuild').configure { dependsOn(copyViews) }
+diff --git a/virtualMouseSmoke/src/main/AndroidManifest.xml b/virtualMouseSmoke/src/main/AndroidManifest.xml
+new file mode 100644
+index 0000000..5668753
+--- /dev/null
++++ b/virtualMouseSmoke/src/main/AndroidManifest.xml
+@@ -0,0 +1,7 @@
++<manifest xmlns:android="http://schemas.android.com/apk/res/android">
++    <application android:label="Virtual mouse smoke fixture" android:allowBackup="false" android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
++        <activity android:name="com.limelight.poca.SmokeScreen" android:screenOrientation="landscape" android:exported="false" android:enableOnBackInvokedCallback="false"
++            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden" />
++    </application>
++    <instrumentation android:name="com.limelight.poca.SmokeRun" android:targetPackage="io.pocaremote.fixture.virtualmouse" />
++</manifest>
+diff --git a/virtualMouseSmoke/src/main/java/com/limelight/R.java b/virtualMouseSmoke/src/main/java/com/limelight/R.java
+new file mode 100644
+index 0000000..71c58fa
+--- /dev/null
++++ b/virtualMouseSmoke/src/main/java/com/limelight/R.java
+@@ -0,0 +1,10 @@
++package com.limelight;
++
++/** 夹具专用：主工程里由 AAPT 生成，这里只映射被复制视图用到的 theme。 */
++public final class R {
++    public static final class style {
++        public static final int PocaDialogTheme = io.pocaremote.fixture.virtualmouse.R.style.PocaDialogTheme;
++    }
++
++    private R() {}
++}
+diff --git a/virtualMouseSmoke/src/main/java/com/limelight/poca/FakeDesktop.java b/virtualMouseSmoke/src/main/java/com/limelight/poca/FakeDesktop.java
+new file mode 100644
+index 0000000..240f6da
+--- /dev/null
++++ b/virtualMouseSmoke/src/main/java/com/limelight/poca/FakeDesktop.java
+@@ -0,0 +1,110 @@
++package com.limelight.poca;
++
++import android.content.Context;
++import android.graphics.Canvas;
++import android.graphics.Paint;
++import android.graphics.RectF;
++import android.view.View;
++
++/**
++ * 夹具背景：画一块「模拟桌面」，让虚拟鼠标指针/按键条/放大滚轮在截图里对得上真实画面。
++ * 不含任何真实桌面内容，也不申请网络权限。
++ *
++ * <p>画面按 16:9 居中放在深色 letterbox 里，与真实串流里 {@code StreamView} 的布局一致。
++ */
++final class FakeDesktop extends View {
++    private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
++    private final RectF frame = new RectF();
++    private final RectF window = new RectF();
++    private final RectF target = new RectF();
++
++    FakeDesktop(Context context) {
++        super(context);
++        setBackgroundColor(0xFF0F3743);
++    }
++
++    /** 视频画面矩形（letterbox 内），由 SmokeScreen 在布局变化时同步。 */
++    void setVideoFrame(int left, int top, int right, int bottom) {
++        frame.set(left, top, right, bottom);
++        invalidate();
++    }
++
++    /** 虚拟鼠标要落到的那个小按钮在屏幕上的中心。 */
++    int[] targetCenterOnScreen() {
++        float density = getResources().getDisplayMetrics().density;
++        layoutRects(density);
++        return new int[] {Math.round(target.centerX()), Math.round(target.centerY())};
++    }
++
++    private void layoutRects(float density) {
++        if (frame.isEmpty()) return;
++        window.set(frame.left + frame.width() * 0.06f, frame.top + frame.height() * 0.10f,
++                frame.right - frame.width() * 0.06f, frame.bottom - frame.height() * 0.10f);
++        target.set(window.right - dp(density, 120), window.bottom - dp(density, 92),
++                window.right - dp(density, 76), window.bottom - dp(density, 48));
++    }
++
++    private static float dp(float density, float value) {
++        return value * density;
++    }
++
++    @Override
++    protected void onDraw(Canvas canvas) {
++        super.onDraw(canvas);
++        float density = getResources().getDisplayMetrics().density;
++        if (frame.isEmpty() || frame.width() <= 0) return;
++        layoutRects(density);
++
++        paint.setStyle(Paint.Style.FILL);
++        paint.setColor(0xFFE8F3F7);
++        canvas.drawRect(frame, paint);
++
++        paint.setColor(0xFFFFFFFF);
++        canvas.drawRoundRect(window, dp(density, 10), dp(density, 10), paint);
++        paint.setStyle(Paint.Style.STROKE);
++        paint.setStrokeWidth(dp(density, 1));
++        paint.setColor(0xFFDEEBF1);
++        canvas.drawRoundRect(window, dp(density, 10), dp(density, 10), paint);
++
++        // 标题栏 + 一行小工具栏（演示办公软件里的小按钮，正好用指针精确点）。
++        paint.setStyle(Paint.Style.FILL);
++        paint.setColor(0xFFF0FAFC);
++        canvas.drawRect(window.left, window.top, window.right, window.top + window.height() * 0.09f, paint);
++        paint.setColor(0xFFC4DEE7);
++        canvas.drawLine(window.left, window.top + window.height() * 0.09f, window.right,
++                window.top + window.height() * 0.09f, paint);
++        for (int i = 0; i < 6; i++) {
++            float left = window.left + dp(density, 24) + i * dp(density, 46);
++            RectF button = new RectF(left, window.top + dp(density, 14),
++                    left + dp(density, 34), window.top + dp(density, 40));
++            paint.setStyle(Paint.Style.FILL);
++            paint.setColor(i == 3 ? 0xFFB9E4EC : 0xFFF7FBFD);
++            canvas.drawRoundRect(button, dp(density, 4), dp(density, 4), paint);
++            paint.setStyle(Paint.Style.STROKE);
++            paint.setColor(i == 3 ? 0xFF357F91 : 0xFFC4DEE7);
++            canvas.drawRoundRect(button, dp(density, 4), dp(density, 4), paint);
++        }
++
++        // 正文占位行；右下角放一个很小的高亮目标，截图里能看出指针落点。
++        float lineLeft = window.left + dp(density, 28);
++        float lineTop = window.top + window.height() * 0.16f;
++        paint.setStyle(Paint.Style.FILL);
++        for (int i = 0; i < 8; i++) {
++            paint.setColor(0xFFE8F3F7);
++            float width = window.width() * (i % 3 == 2 ? 0.45f : 0.82f);
++            canvas.drawRoundRect(new RectF(lineLeft, lineTop + i * dp(density, 22), lineLeft + width,
++                    lineTop + i * dp(density, 22) + dp(density, 10)), dp(density, 3), dp(density, 3), paint);
++        }
++        paint.setColor(0xFFE3F4F0);
++        canvas.drawRoundRect(target, dp(density, 6), dp(density, 6), paint);
++        paint.setColor(0xFF237A67);
++        paint.setStyle(Paint.Style.STROKE);
++        paint.setStrokeWidth(dp(density, 2));
++        canvas.drawRoundRect(target, dp(density, 6), dp(density, 6), paint);
++        paint.setStyle(Paint.Style.FILL);
++        paint.setTextSize(dp(density, 13));
++        paint.setColor(0xFF557684);
++        canvas.drawText("模拟桌面（夹具无网络）", window.left + dp(density, 28),
++                window.top + window.height() * 0.09f + dp(density, 20), paint);
++    }
++}
+diff --git a/virtualMouseSmoke/src/main/java/com/limelight/poca/SmokeRun.java b/virtualMouseSmoke/src/main/java/com/limelight/poca/SmokeRun.java
+new file mode 100644
+index 0000000..1acee70
+--- /dev/null
++++ b/virtualMouseSmoke/src/main/java/com/limelight/poca/SmokeRun.java
+@@ -0,0 +1,422 @@
++package com.limelight.poca;
++
++import android.app.Activity;
++import android.app.Instrumentation;
++import android.content.Intent;
++import android.graphics.Bitmap;
++import android.graphics.Rect;
++import android.os.Bundle;
++import android.os.SystemClock;
++import android.view.InputDevice;
++import android.view.MotionEvent;
++import android.view.View;
++import android.view.ViewGroup;
++import android.view.inspector.WindowInspector;
++import android.widget.TextView;
++
++import java.io.File;
++import java.io.FileOutputStream;
++import java.util.ArrayList;
++import java.util.List;
++import java.util.concurrent.atomic.AtomicReference;
++import java.util.function.Supplier;
++
++/**
++ * 一次性 AOSP AVD 里的虚拟鼠标夹具：注入真实触摸事件并截图，覆盖开关、拖指针、轻点、
++ * 长按右键、双指滚动、三指键盘、按键条、滚轮放大指示与关闭后触摸归还。
++ */
++public final class SmokeRun extends Instrumentation {
++    private SmokeScreen activity;
++    private final List<String> shots = new ArrayList<>();
++
++    @Override public void onCreate(Bundle args) {
++        super.onCreate(args);
++        start();
++    }
++
++    @Override public void onStart() {
++        Bundle result = new Bundle();
++        try {
++            Intent intent = new Intent(getTargetContext(), SmokeScreen.class)
++                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
++            activity = (SmokeScreen) startActivitySync(intent);
++            awaitSizes();
++
++            // 工具 → 虚拟鼠标 开：真实点击工具栏按钮，验证浮层接入。
++            tap("工具");
++            tap("虚拟鼠标 · 关");
++            await("layer visible and enabled", () -> activity.layer.mouseEnabled()
++                    && activity.layer.getVisibility() == View.VISIBLE && activity.layer.getWidth() > 400);
++            tap("收起工具栏");
++            SystemClock.sleep(200);
++
++            // 把「工具」手柄挪到左上角：截图里给放大滚轮让位，也顺便验证手柄在浮层之上仍可拖动。
++            moveToolHandle(150, 150);
++            SystemClock.sleep(150);
++
++            // 单指拖动：把指针精准落到右下角的小目标上（验证纯移动不按键 + 办公精度）。
++            landOnTarget();
++            await("pointer moved without a button", () -> activity.moves() > 3 && activity.clicksLeft() == 0);
++            shot("poca-vmouse-on.png");
++
++            // 轻点=左键；长按不动=右键。
++            int[] body = activity.toScreen(activity.layer.getWidth() * 0.42f, activity.layer.getHeight() * 0.55f);
++            touch(body[0], body[1]);
++            await("tap sent a left click", () -> activity.clicksLeft() == 1);
++            longPress(body[0], body[1], 650);
++            await("long press sent a right click", () -> activity.clicksRight() == 1);
++
++            // 按键条左键 + 滚轮条拖动 + 放大滚轮截图。
++            int[] left = activity.padButtonCenterOnScreen(0);
++            touch(left[0], left[1]);
++            await("pad left button sent a click", () -> activity.clicksLeft() == 2);
++            int[] wheel = activity.padWheelCenterOnScreen();
++            int beforeScroll = activity.scrolls();
++            drag(wheel[0], wheel[1], wheel[0], wheel[1] - 36, 3, 40);
++            await("pad wheel strip scrolled", () -> activity.scrolls() > beforeScroll);
++            SystemClock.sleep(80);
++            long wheelAge = ui(() -> activity.layer.wheelIndicatorAge());
++            check(wheelAge >= 0 && wheelAge < 1400, "magnified wheel indicator age=" + wheelAge
++                    + " lastScrollAge=" + ui(activity::lastScrollAge)
++                    + " scrolls=" + activity.scrolls() + " tail=" + ui(activity::tailEvents));
++            shot("poca-vmouse-wheel.png");
++
++            // 一根手指按住按键条左键、另一根手指拖指针：多指分别落在按键条与画面手势区。
++            holdPadLeftAndDrag();
++
++            // 拖动锁：点一次按住左键，拖动，再点一次松开。
++            int[] lock = activity.padButtonCenterOnScreen(3);
++            touch(lock[0], lock[1]);
++            await("drag lock held the left button", () -> activity.layer.controllerForTest().dragLocked());
++            int[] center = activity.videoCenterOnScreen();
++            drag(center[0], center[1], center[0] - 380, center[1] - 150, 5, 40);
++            await("pointer moved while locked", () -> activity.layer.controllerForTest().leftHeld());
++            shot("poca-vmouse-drag.png");
++            touch(lock[0], lock[1]);
++            await("drag lock released", () -> !activity.layer.controllerForTest().dragLocked());
++
++            // 双指滚动（真实多点触摸注入）：滚动增加且不会变成点击。
++            int rightClicks = activity.clicksRight();
++            int scrolls = activity.scrolls();
++            int[] a = activity.toScreen(activity.layer.getWidth() * 0.40f, activity.layer.getHeight() * 0.45f);
++            int[] b = activity.toScreen(activity.layer.getWidth() * 0.55f, activity.layer.getHeight() * 0.45f);
++            twoFingerScroll(a[0], a[1], b[0], b[1]);
++            await("two finger drag scrolled", () -> activity.scrolls() > scrolls);
++            check(activity.clicksRight() == rightClicks, "two finger drag also right-clicked");
++
++            // 三指轻点=键盘：夹具里 Sink.keyboard 记一条 keyboard。
++            threeFingerTap();
++            await("three finger tap asked for the keyboard", () -> activity.events.contains("keyboard"));
++
++            // 灵敏度 chip 只改手感，不重连。
++            tap("工具");
++            tap("快");
++            await("sensitivity fast", () -> activity.layer.sensitivity() == VirtualMouse.SENSITIVITY_FAST);
++            tap("慢");
++            await("sensitivity slow", () -> activity.layer.sensitivity() == VirtualMouse.SENSITIVITY_SLOW);
++            tap("标准");
++            tap("收起工具栏");
++            SystemClock.sleep(150);
++
++            // 关闭：浮层隐藏，触摸归还给原来的触控链路。
++            tap("工具");
++            tap("虚拟鼠标 · 开");
++            await("layer disabled", () -> !activity.layer.mouseEnabled()
++                    && activity.layer.getVisibility() == View.GONE);
++            tap("收起工具栏");
++            SystemClock.sleep(150);
++            int events = activity.events.size();
++            int[] stopCenter = activity.toScreen(activity.layer.getWidth() / 2f, activity.layer.getHeight() / 2f);
++            touch(stopCenter[0], stopCenter[1]);
++            SystemClock.sleep(250);
++            check(activity.events.size() == events, "touch passed to the stream after disabling");
++            shot("poca-vmouse-off.png");
++
++            result.putString("stream", "PASS: toggle, drag pointer, tap=left, long press=right, pad button, "
++                    + "pad hold + second finger drag, wheel strip, magnified wheel, drag lock, two-finger scroll, "
++                    + "three-finger keyboard, sensitivity chips, disable returns touch. shots=" + shots
++                    + activity.diagnostics());
++            finish(Activity.RESULT_OK, result);
++        } catch (Throwable error) {
++            try {
++                File dir = getTargetContext().getExternalFilesDir(null);
++                Bitmap bitmap = getUiAutomation().takeScreenshot();
++                if (bitmap != null && dir != null) {
++                    try (FileOutputStream out = new FileOutputStream(new File(dir, "poca-vmouse-fail.png"))) {
++                        bitmap.compress(Bitmap.CompressFormat.PNG, 100, out);
++                    }
++                    bitmap.recycle();
++                }
++            } catch (Throwable ignored) {
++                // screenshot is best-effort diagnostics
++            }
++            result.putString("stream", "FAIL: " + error);
++            finish(Activity.RESULT_CANCELED, result);
++        }
++    }
++
++    private void awaitSizes() {
++        long end = SystemClock.uptimeMillis() + 8000;
++        int[] sizes = new int[2];
++        do {
++            runOnMainSync(() -> {
++                sizes[0] = activity.root.getWidth();
++                sizes[1] = activity.root.getHeight();
++            });
++            if (sizes[0] > 400) return;
++            SystemClock.sleep(50);
++        } while (SystemClock.uptimeMillis() < end);
++        throw new AssertionError("activity laid out: root " + sizes[0] + "x" + sizes[1]);
++    }
++
++    // ---- 事件注入 ----
++
++    private void inject(int action, long downTime, float x, float y) {
++        MotionEvent event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, x, y, 0);
++        event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
++        try {
++            check(getUiAutomation().injectInputEvent(event, true),
++                    "inject " + action + " at " + Math.round(x) + "," + Math.round(y));
++        } finally {
++            event.recycle();
++        }
++        waitForIdleSync();
++    }
++
++    private void touch(float x, float y) {
++        long down = SystemClock.uptimeMillis();
++        inject(MotionEvent.ACTION_DOWN, down, x, y);
++        inject(MotionEvent.ACTION_UP, down, x, y);
++    }
++
++    private void longPress(float x, float y, long holdMs) {
++        long down = SystemClock.uptimeMillis();
++        inject(MotionEvent.ACTION_DOWN, down, x, y);
++        SystemClock.sleep(holdMs);
++        inject(MotionEvent.ACTION_UP, down, x, y);
++    }
++
++    private void drag(int x0, int y0, int x1, int y1, int steps, long stepMs) {
++        long down = SystemClock.uptimeMillis();
++        inject(MotionEvent.ACTION_DOWN, down, x0, y0);
++        for (int i = 1; i <= steps; i++) {
++            SystemClock.sleep(stepMs);
++            float t = i / (float) steps;
++            inject(MotionEvent.ACTION_MOVE, down, x0 + (x1 - x0) * t, y0 + (y1 - y0) * t);
++        }
++        inject(MotionEvent.ACTION_UP, down, x1, y1);
++    }
++
++    private void injectMulti(long downTime, int action, float[][] points) {
++        int count = points.length;
++        MotionEvent.PointerProperties[] properties = new MotionEvent.PointerProperties[count];
++        MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[count];
++        for (int i = 0; i < count; i++) {
++            properties[i] = new MotionEvent.PointerProperties();
++            properties[i].id = i;
++            properties[i].toolType = MotionEvent.TOOL_TYPE_FINGER;
++            coords[i] = new MotionEvent.PointerCoords();
++            coords[i].x = points[i][0];
++            coords[i].y = points[i][1];
++            coords[i].pressure = 1f;
++            coords[i].size = 1f;
++        }
++        MotionEvent event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, count,
++                properties, coords, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
++        try {
++            check(getUiAutomation().injectInputEvent(event, true), "inject multi " + action);
++        } finally {
++            event.recycle();
++        }
++    }
++
++    /**
++     * 用慢速小步拖动把指针停到画面右下角的小目标上：慢速时增益约 1.2，跑 1–3 轮修正即可。
++     * 这同时验证了办公场景最关心的「一次挪一小段、停得准」。
++     */
++    private void landOnTarget() {
++        for (int attempt = 0; attempt < 3; attempt++) {
++            int[] target = activity.targetOnScreen();
++            int[] pointer = activity.pointerOnScreen();
++            int dx = target[0] - pointer[0];
++            int dy = target[1] - pointer[1];
++            if (Math.abs(dx) <= 20 && Math.abs(dy) <= 20) return;
++            int fx = Math.round(dx / 1.2f);
++            int fy = Math.round(dy / 1.2f);
++            int steps = Math.max(10, Math.min(60, Math.round((float) Math.hypot(fx, fy) / 16f)));
++            int[] center = activity.videoCenterOnScreen();
++            drag(center[0], center[1], center[0] + fx, center[1] + fy, steps, 40);
++        }
++        int[] target = activity.targetOnScreen();
++        int[] pointer = activity.pointerOnScreen();
++        if (Math.abs(target[0] - pointer[0]) > 20 || Math.abs(target[1] - pointer[1]) > 20) {
++            throw new AssertionError("pointer did not land on the small target: pointer "
++                    + pointer[0] + "," + pointer[1] + " target " + target[0] + "," + target[1]);
++        }
++    }
++
++    /** 按住「工具」手柄拖到指定位置（手柄用原始坐标算位移，所以注入同样按位移走）。 */
++    private void moveToolHandle(int targetX, int targetY) {
++        Rect box = ui(() -> {
++            View view = find("工具");
++            Rect rect = new Rect();
++            if (view != null) {
++                int[] at = new int[2];
++                view.getLocationOnScreen(at);
++                rect.set(at[0], at[1], at[0] + view.getWidth(), at[1] + view.getHeight());
++            }
++            return rect;
++        });
++        check(!box.isEmpty(), "tool handle not on screen");
++        int hx = box.centerX(), hy = box.centerY();
++        drag(hx, hy, hx + targetX - hx, hy + targetY - hy, 4, 40);
++    }
++
++    /**
++     * 按住按键条左键不放，再用另一根手指在画面里拖动：真实事件会按落点拆给按键条与画面
++     * 手势区，这条路径是「按住左键拖选/拖窗口」的办公主路径。
++     */
++    private void holdPadLeftAndDrag() {
++        int[] pad = activity.padButtonCenterOnScreen(0);
++        int[] center = activity.videoCenterOnScreen();
++        int[] before = activity.pointerOnScreen();
++        int beforeDowns = activity.clicksLeft();
++        int beforeUps = activity.releasesLeft();
++        long down = SystemClock.uptimeMillis();
++        injectMulti(down, MotionEvent.ACTION_DOWN, new float[][] {{pad[0], pad[1]}});
++        await("pad left button held", () -> activity.layer.controllerForTest().leftHeld());
++        injectMulti(down, MotionEvent.ACTION_POINTER_DOWN | (1 << 8),
++                new float[][] {{pad[0], pad[1]}, {center[0], center[1]}});
++        for (int i = 1; i <= 5; i++) {
++            SystemClock.sleep(40);
++            injectMulti(down, MotionEvent.ACTION_MOVE,
++                    new float[][] {{pad[0], pad[1]}, {center[0] + i * 22f, center[1] + i * 10f}});
++        }
++        injectMulti(down, MotionEvent.ACTION_POINTER_UP | (1 << 8),
++                new float[][] {{pad[0], pad[1]}, {center[0] + 110f, center[1] + 50f}});
++        injectMulti(down, MotionEvent.ACTION_UP, new float[][] {{pad[0], pad[1]}});
++        waitForIdleSync();
++        int[] after = activity.pointerOnScreen();
++        check(Math.abs(after[0] - before[0]) + Math.abs(after[1] - before[1]) > 20,
++                "second finger did not move the pointer while the pad left button was held");
++        check(activity.clicksLeft() == beforeDowns + 1, "pad hold should add exactly one left down");
++        check(activity.releasesLeft() == beforeUps + 1, "pad release should add exactly one left up");
++        check(!ui(() -> activity.layer.controllerForTest().leftHeld()), "left button stranded after pad release");
++    }
++
++    private void twoFingerScroll(float x0, float y0, float x1, float y1) {        long down = SystemClock.uptimeMillis();
++        injectMulti(down, MotionEvent.ACTION_DOWN, new float[][] {{x0, y0}});
++        injectMulti(down, MotionEvent.ACTION_POINTER_DOWN | (1 << 8), new float[][] {{x0, y0}, {x1, y1}});
++        for (int i = 1; i <= 4; i++) {
++            SystemClock.sleep(40);
++            float dy = i * 18f;
++            injectMulti(down, MotionEvent.ACTION_MOVE,
++                    new float[][] {{x0, y0 + dy}, {x1, y1 + dy}});
++        }
++        injectMulti(down, MotionEvent.ACTION_POINTER_UP | (1 << 8), new float[][] {{x0, y0 + 72}, {x1, y1 + 72}});
++        injectMulti(down, MotionEvent.ACTION_UP, new float[][] {{x0, y0 + 72}});
++        waitForIdleSync();
++    }
++
++    private void threeFingerTap() {
++        long down = SystemClock.uptimeMillis();
++        int w = activity.root.getWidth(), h = activity.root.getHeight();
++        float[][] points = {{w * 0.40f, h * 0.42f}, {w * 0.50f, h * 0.42f}, {w * 0.60f, h * 0.42f}};
++        injectMulti(down, MotionEvent.ACTION_DOWN, new float[][] {points[0]});
++        injectMulti(down, MotionEvent.ACTION_POINTER_DOWN | (1 << 8), new float[][] {points[0], points[1]});
++        injectMulti(down, MotionEvent.ACTION_POINTER_DOWN | (2 << 8), points);
++        injectMulti(down, MotionEvent.ACTION_POINTER_UP | (2 << 8), points);
++        injectMulti(down, MotionEvent.ACTION_POINTER_UP | (1 << 8), new float[][] {points[0], points[1]});
++        injectMulti(down, MotionEvent.ACTION_UP, new float[][] {points[0]});
++        waitForIdleSync();
++    }
++
++    // ---- 截图 ----
++
++    private void shot(String name) {
++        Bitmap bitmap = getUiAutomation().takeScreenshot();
++        if (bitmap == null) throw new AssertionError("screenshot " + name);
++        int width = bitmap.getWidth(), height = bitmap.getHeight();
++        File dir = getTargetContext().getExternalFilesDir(null);
++        File file = new File(dir, name);
++        try (FileOutputStream out = new FileOutputStream(file)) {
++            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out);
++        } catch (Exception e) {
++            throw new AssertionError("write " + name + ": " + e);
++        } finally {
++            bitmap.recycle();
++        }
++        shots.add(name + " " + width + "x" + height);
++    }
++
++    // ---- 视图查找与点击（真实注入，不调用 performClick） ----
++
++    private void tap(String name) {
++        await("find " + name, () -> find(name) != null);
++        // 面板在 ScrollView 里时目标可能在折叠下方：先滚动到可见，再取屏幕坐标。
++        ui(() -> {
++            View view = find(name);
++            if (view != null) {
++                Rect rect = new Rect();
++                view.getDrawingRect(rect);
++                view.requestRectangleOnScreen(rect, true);
++            }
++            return null;
++        });
++        SystemClock.sleep(200);
++        Rect box = ui(() -> {
++            View view = find(name);
++            Rect rect = new Rect();
++            if (view != null && view.getLocalVisibleRect(rect)) {
++                int[] at = new int[2];
++                view.getLocationOnScreen(at);
++                rect.offset(at[0] - view.getScrollX(), at[1] - view.getScrollY());
++            }
++            return rect;
++        });
++        check(!box.isEmpty(), "not on screen: " + name);
++        touch(box.centerX(), box.centerY());
++    }
++
++    private View find(String name) {
++        List<View> roots = WindowInspector.getGlobalWindowViews();
++        for (int i = roots.size() - 1; i >= 0; i--) {
++            View root = roots.get(i);
++            if (!root.hasWindowFocus()) continue;
++            View hit = findIn(root, name);
++            if (hit != null) return hit;
++        }
++        return null;
++    }
++
++    private static View findIn(View view, String name) {
++        if (!view.isShown()) return null;
++        if (view instanceof TextView && name.contentEquals(((TextView) view).getText())) return view;
++        if (view instanceof ViewGroup) {
++            for (int i = 0; i < ((ViewGroup) view).getChildCount(); i++) {
++                View hit = findIn(((ViewGroup) view).getChildAt(i), name);
++                if (hit != null) return hit;
++            }
++        }
++        return null;
++    }
++
++    private <T> T ui(Supplier<T> get) {
++        AtomicReference<T> out = new AtomicReference<>();
++        runOnMainSync(() -> out.set(get.get()));
++        return out.get();
++    }
++
++    private void await(String step, Supplier<Boolean> ready) {
++        long end = SystemClock.uptimeMillis() + 8000;
++        do {
++            if (ui(ready)) return;
++            SystemClock.sleep(50);
++        } while (SystemClock.uptimeMillis() < end);
++        throw new AssertionError(step);
++    }
++
++    private void check(boolean condition, String message) {
++        if (!condition) throw new AssertionError(message);
++    }
++}
+diff --git a/virtualMouseSmoke/src/main/java/com/limelight/poca/SmokeScreen.java b/virtualMouseSmoke/src/main/java/com/limelight/poca/SmokeScreen.java
+new file mode 100644
+index 0000000..6001701
+--- /dev/null
++++ b/virtualMouseSmoke/src/main/java/com/limelight/poca/SmokeScreen.java
+@@ -0,0 +1,198 @@
++package com.limelight.poca;
++
++import android.app.Activity;
++import android.graphics.Rect;
++import android.os.Bundle;
++import android.os.SystemClock;
++import android.view.View;
++import android.view.WindowManager;
++import android.widget.FrameLayout;
++
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.List;
++
++/** 测试 APK 专用：在一次性 AVD 里真实验证虚拟鼠标浮层的触摸与截图，不连接任何主机。 */
++public final class SmokeScreen extends Activity implements SessionToolbar.Actions {
++    final List<String> events = Collections.synchronizedList(new ArrayList<String>());
++    FrameLayout root;
++    FakeDesktop desktop;
++    VirtualMouseLayer layer;
++    SessionToolbar toolbar;
++    private long lastScrollAt;
++
++    @Override protected void onCreate(Bundle state) {
++        super.onCreate(state);
++        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
++        getWindow().getDecorView().setSystemUiVisibility(
++                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY |
++                View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN |
++                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION |
++                View.SYSTEM_UI_FLAG_LAYOUT_STABLE |
++                View.SYSTEM_UI_FLAG_FULLSCREEN |
++                View.SYSTEM_UI_FLAG_HIDE_NAVIGATION);
++        root = new FrameLayout(this);
++        setContentView(root);
++        desktop = new FakeDesktop(this);
++        root.addView(desktop, new FrameLayout.LayoutParams(
++                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
++        layer = new VirtualMouseLayer(this, new VirtualMouse.Sink() {
++            @Override public void move(int x, int y, int width, int height) {
++                events.add("move " + x + "," + y + " " + width + "x" + height);
++            }
++
++            @Override public void button(int button, boolean down) {
++                events.add("button " + button + (down ? " down" : " up"));
++            }
++
++            @Override public void scroll(int vertical, int horizontal) {
++                events.add("scroll " + vertical + "," + horizontal);
++                lastScrollAt = SystemClock.uptimeMillis();
++            }
++
++            @Override public void keyboard() {
++                events.add("keyboard");
++            }
++        });
++        root.addView(layer, new FrameLayout.LayoutParams(
++                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
++        layer.setVisibility(View.GONE);
++        toolbar = new SessionToolbar(root, this);
++        toolbar.bringHandleToFront();
++        root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> syncVideoFrame());
++        root.post(this::syncVideoFrame);
++    }
++
++    /** 16:9 画面居中放在深色 letterbox 里，指针坐标以这块矩形为准（与生产 StreamView 一致）。 */
++    private void syncVideoFrame() {
++        int width = root.getWidth(), height = root.getHeight();
++        if (width <= 0 || height <= 0) return;
++        int videoWidth = width, videoHeight = width * 9 / 16;
++        if (videoHeight > height) {
++            videoHeight = height;
++            videoWidth = height * 16 / 9;
++        }
++        int left = (width - videoWidth) / 2, top = (height - videoHeight) / 2;
++        desktop.setVideoFrame(left, top, left + videoWidth, top + videoHeight);
++        layer.setVideoBounds(left, top, videoWidth, videoHeight);
++    }
++
++    @Override protected void onPause() {
++        toolbar.close();
++        super.onPause();
++    }
++
++    @Override protected void onDestroy() {
++        toolbar.detach();
++        layer.endSession();
++        super.onDestroy();
++    }
++
++    // ---- SessionToolbar.Actions：只有会话工具与虚拟鼠标两节被夹具使用 ----
++
++    @Override public StreamProfile profile() { return StreamProfile.INITIAL; }
++    @Override public String metrics() { return "虚拟鼠标夹具：无网络、无真实会话"; }
++    @Override public boolean muted() { return false; }
++    @Override public void toggleMute() { }
++    @Override public boolean perf() { return false; }
++    @Override public void togglePerf() { }
++    @Override public void apply(StreamProfile profile) { }
++    @Override public boolean sendKeyboardText(String text) { return true; }
++    @Override public boolean tapKeyboardKey(int androidKeyCode) { return true; }
++
++    @Override public boolean virtualMouse() { return layer.mouseEnabled(); }
++    @Override public void toggleVirtualMouse() { layer.setMouseEnabled(!layer.mouseEnabled()); }
++    @Override public int virtualMouseSensitivity() { return layer.sensitivity(); }
++    @Override public void setVirtualMouseSensitivity(int level) { layer.setSensitivity(level); }
++    @Override public String virtualMouseStatus() { return layer.status(); }
++    @Override public void centerVirtualMouse() { layer.centerPointer(); }
++
++    // ---- 供 SmokeRun 断言/换算 ----
++
++    int moves() { return count("move "); }
++    int clicksLeft() { return count("button 0 down"); }
++    int releasesLeft() { return count("button 0 up"); }
++    int clicksRight() { return count("button 2 down"); }
++    int scrolls() { return count("scroll "); }
++
++    private int count(String prefix) {
++        int n = 0;
++        synchronized (events) {
++            for (String event : events) if (event.startsWith(prefix)) n++;
++        }
++        return n;
++    }
++
++    /** 浮层坐标换算到屏幕坐标。 */
++    int[] toScreen(float x, float y) {
++        int[] at = new int[2];
++        layer.getLocationOnScreen(at);
++        return new int[] {at[0] + Math.round(x), at[1] + Math.round(y)};
++    }
++
++    long lastScrollAge() { return SystemClock.uptimeMillis() - lastScrollAt; }
++
++    String tailEvents() {
++        synchronized (events) {
++            int from = Math.max(0, events.size() - 6);
++            return events.subList(from, events.size()).toString();
++        }
++    }
++
++    String diagnostics() {
++        int[] loc = new int[2];
++        layer.getLocationOnScreen(loc);
++        int[] video = layer.videoBoundsForTest();
++        int[] pointer = pointerOnScreen();
++        int[] target = targetOnScreen();
++        return " layer=" + loc[0] + "," + loc[1] + " size=" + layer.getWidth() + "x" + layer.getHeight()
++                + " video=" + video[0] + "," + video[1] + "," + video[2] + "x" + video[3]
++                + " pointer=" + pointer[0] + "," + pointer[1] + " target=" + target[0] + "," + target[1]
++                + " root=" + root.getWidth() + "x" + root.getHeight();
++    }
++
++    int[] videoOnScreen() {
++        int[] at = new int[2];
++        layer.getLocationOnScreen(at);
++        int[] video = layer.videoBoundsForTest();
++        return new int[] {at[0] + video[0], at[1] + video[1], video[2], video[3]};
++    }
++
++    /** 当前指针的屏幕坐标（指针以画面像素计，要加上画面的 letterbox 偏移）。 */
++    int[] pointerOnScreen() {
++        int[] video = videoOnScreen();
++        return new int[] {video[0] + layer.controllerForTest().pointerX(),
++                video[1] + layer.controllerForTest().pointerY()};
++    }
++
++    /** 画面中央的屏幕坐标：拖动从这里开始，便于按增量定位。 */
++    int[] videoCenterOnScreen() {
++        int[] video = videoOnScreen();
++        return new int[] {video[0] + video[2] / 2, video[1] + video[3] / 2};
++    }
++
++    /** 模拟桌面右下角那个小目标的屏幕中心，用来演示「精准落到小按钮上」。 */
++    int[] targetOnScreen() {
++        return desktop.targetCenterOnScreen();
++    }
++
++    /** 按键条第 index 个按键的屏幕中心（按键条是有边界的子 View，要加上它自己的位置）。 */
++    int[] padButtonCenterOnScreen(int index) {
++        VirtualMousePad pad = layer.padForTest();
++        Rect bounds = new Rect();
++        pad.buttonBoundsForTest(index).round(bounds);
++        int[] at = new int[2];
++        pad.getLocationOnScreen(at);
++        return new int[] {at[0] + bounds.centerX(), at[1] + bounds.centerY()};
++    }
++
++    /** 滚轮条的屏幕中心。 */
++    int[] padWheelCenterOnScreen() {
++        VirtualMousePad pad = layer.padForTest();
++        Rect bounds = new Rect();
++        pad.wheelBoundsForTest().round(bounds);
++        int[] at = new int[2];
++        pad.getLocationOnScreen(at);
++        return new int[] {at[0] + bounds.centerX(), at[1] + bounds.centerY()};
++    }
++}
+diff --git a/virtualMouseSmoke/src/main/res/values/styles.xml b/virtualMouseSmoke/src/main/res/values/styles.xml
+new file mode 100644
+index 0000000..fd32723
+--- /dev/null
++++ b/virtualMouseSmoke/src/main/res/values/styles.xml
+@@ -0,0 +1,7 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- 测试夹具专用：与主工程 PocaDialogTheme 同形（浮动对话框 + 透明窗口底）。 -->
++<resources>
++    <style name="PocaDialogTheme" parent="android:Theme.Material.Light.Dialog.NoActionBar">
++        <item name="android:windowBackground">@android:color/transparent</item>
++    </style>
++</resources>

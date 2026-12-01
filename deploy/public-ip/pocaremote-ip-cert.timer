@@ -1,0 +1,11 @@
+[Unit]
+Description=Check PocaRemote IP TLS every six hours
+
+[Timer]
+OnCalendar=*-*-* 00,06,12,18:00:00 UTC
+RandomizedDelaySec=10min
+Persistent=true
+Unit=pocaremote-ip-cert.service
+
+[Install]
+WantedBy=timers.target

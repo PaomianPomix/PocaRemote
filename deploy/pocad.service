@@ -1,0 +1,24 @@
+[Unit]
+Description=PocaRemote server (pocad)
+Documentation=https://github.com/pocaremote/server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=poca
+Group=poca
+StateDirectory=pocaremote
+ExecStart=/usr/local/bin/pocad --addr 127.0.0.1:8080 --data /var/lib/pocaremote
+Restart=on-failure
+RestartSec=3
+# Service hardening
+LimitNOFILE=65536
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/pocaremote
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

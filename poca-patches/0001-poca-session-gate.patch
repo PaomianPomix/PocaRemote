@@ -1,0 +1,825 @@
+From c4f9709d8e58f4240098fc637551d09f2c33f5e7 Mon Sep 17 00:00:00 2001
+From: PocaRemote Maintainers <maintainers@pocaremote.example>
+Date: Fri, 20 Nov 2026 22:29:24 +0800
+Subject: [PATCH] =?UTF-8?q?poca:=20session=20gate=20=E2=80=94=20enforce=20?=
+ =?UTF-8?q?PocaServer=20capability=20scope?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- src/poca/poca_session.*: parse the pocahost-agent session file
+  (token/user/expires_at/scope), mtime-throttled cache for input hot
+  paths, env-configurable path (POCAREMOTE_SESSION_FILE). Gate is
+  armed only while the session file exists — upstream behavior is
+  unchanged when the agent is not deployed.
+- nvhttp: /launch and /resume require the X-Poca-Token header and a
+  valid, unexpired ticket whose scope permits capture (401/403 XML).
+- input: every passthrough handler (keyboard/mouse/touch/pen/gamepad/
+  scroll/text) drops packets whose input_* capability is denied.
+- tests/unit/test_poca_session.cpp: 8 regression tests covering load,
+  token validation, default-open semantics, cache fallback, and the
+  full gate lifecycle. Full suite: 973 tests, 0 failures.
+---
+ cmake/compile_definitions/common.cmake |   2 +
+ src/input.cpp                          |  43 +++++
+ src/nvhttp.cpp                         |  69 +++++++++
+ src/poca/poca_session.cpp              | 207 +++++++++++++++++++++++++
+ src/poca/poca_session.h                | 102 ++++++++++++
+ tests/unit/test_poca_session.cpp       | 189 ++++++++++++++++++++++
+ 6 files changed, 612 insertions(+)
+ create mode 100644 src/poca/poca_session.cpp
+ create mode 100644 src/poca/poca_session.h
+ create mode 100644 tests/unit/test_poca_session.cpp
+
+diff --git a/cmake/compile_definitions/common.cmake b/cmake/compile_definitions/common.cmake
+index e3292b9..ba544f2 100644
+--- a/cmake/compile_definitions/common.cmake
++++ b/cmake/compile_definitions/common.cmake
+@@ -161,6 +161,8 @@ set(SUNSHINE_TARGET_FILES
+         "${CMAKE_SOURCE_DIR}/src/crypto.h"
+         "${CMAKE_SOURCE_DIR}/src/nvhttp.cpp"
+         "${CMAKE_SOURCE_DIR}/src/nvhttp.h"
++        "${CMAKE_SOURCE_DIR}/src/poca/poca_session.cpp"
++        "${CMAKE_SOURCE_DIR}/src/poca/poca_session.h"
+         "${CMAKE_SOURCE_DIR}/src/httpcommon.cpp"
+         "${CMAKE_SOURCE_DIR}/src/httpcommon.h"
+         "${CMAKE_SOURCE_DIR}/src/confighttp.cpp"
+diff --git a/src/input.cpp b/src/input.cpp
+index a6afa54..f5ffd88 100644
+--- a/src/input.cpp
++++ b/src/input.cpp
+@@ -35,6 +35,7 @@ extern "C" {
+ #include "logging.h"
+ #include "platform/common.h"
+ #include "platform/virtualhid_input.h"
++#include "poca/poca_session.h"
+ #include "thread_pool.h"
+ #include "utility.h"
+ 
+@@ -781,6 +782,9 @@ namespace input {
+    * @param packet Protocol packet being processed.
+    */
+   void passthrough(std::shared_ptr<input_t> &input, PNV_REL_MOUSE_MOVE_PACKET packet) {
++    if (!poca::cap_allowed(poca::CAP_INPUT_MOUSE)) {
++      return;
++    }
+     if (!config::input.mouse) {
+       return;
+     }
+@@ -891,6 +895,9 @@ namespace input {
+    * @param packet Protocol packet being processed.
+    */
+   void passthrough(std::shared_ptr<input_t> &input, PNV_ABS_MOUSE_MOVE_PACKET packet) {
++    if (!poca::cap_allowed(poca::CAP_INPUT_MOUSE)) {
++      return;
++    }
+     if (!config::input.mouse) {
+       return;
+     }
+@@ -930,6 +937,9 @@ namespace input {
+    * @param packet The mouse button packet.
+    */
+   void passthrough(std::shared_ptr<input_t> &input, PNV_MOUSE_BUTTON_PACKET packet) {
++    if (!poca::cap_allowed(poca::CAP_INPUT_MOUSE)) {
++      return;
++    }
+     if (!config::input.mouse) {
+       return;
+     }
+@@ -1203,6 +1213,9 @@ namespace input {
+    * @param packet Protocol packet being processed.
+    */
+   void passthrough(std::shared_ptr<input_t> &input, PNV_KEYBOARD_PACKET packet) {
++    if (!poca::cap_allowed(poca::CAP_INPUT_KEYBOARD)) {
++      return;
++    }
+     if (!config::input.keyboard) {
+       return;
+     }
+@@ -1306,6 +1319,9 @@ namespace input {
+    * @param packet The scroll packet.
+    */
+   void passthrough(std::shared_ptr<input_t> &input, PNV_SCROLL_PACKET packet) {
++    if (!poca::cap_allowed(poca::CAP_INPUT_MOUSE)) {
++      return;
++    }
+     if (!config::input.mouse) {
+       return;
+     }
+@@ -1329,6 +1345,9 @@ namespace input {
+    * @param packet The scroll packet.
+    */
+   void passthrough(std::shared_ptr<input_t> &input, PSS_HSCROLL_PACKET packet) {
++    if (!poca::cap_allowed(poca::CAP_INPUT_MOUSE)) {
++      return;
++    }
+     if (!config::input.mouse) {
+       return;
+     }
+@@ -1352,6 +1371,9 @@ namespace input {
+    * @param packet Protocol packet being processed.
+    */
+   void passthrough(const NV_UNICODE_PACKET *packet) {
++    if (!poca::cap_allowed(poca::CAP_INPUT_KEYBOARD)) {
++      return;
++    }
+     if (!config::input.keyboard) {
+       return;
+     }
+@@ -1407,6 +1429,9 @@ namespace input {
+    * @param packet The controller arrival packet.
+    */
+   void passthrough(std::shared_ptr<input_t> &input, PSS_CONTROLLER_ARRIVAL_PACKET packet) {
++    if (!poca::cap_allowed(poca::CAP_INPUT_GAMEPAD)) {
++      return;
++    }
+     if (!config::input.controller || config::input.gamepad_driver == config::GAMEPAD_DRIVER_NONE) {
+       return;
+     }
+@@ -1509,6 +1534,9 @@ namespace input {
+    * @param packet The touch packet.
+    */
+   void passthrough(std::shared_ptr<input_t> &input, PSS_TOUCH_PACKET packet) {
++    if (!poca::cap_allowed(poca::CAP_INPUT_TOUCH)) {
++      return;
++    }
+     const auto pointer_data = prepare_absolute_pointer_data(input, packet);
+     if (!pointer_data) {
+       return;
+@@ -1534,6 +1562,9 @@ namespace input {
+    * @param packet The pen packet.
+    */
+   void passthrough(std::shared_ptr<input_t> &input, PSS_PEN_PACKET packet) {
++    if (!poca::cap_allowed(poca::CAP_INPUT_PEN)) {
++      return;
++    }
+     const auto pointer_data = prepare_absolute_pointer_data(input, packet);
+     if (!pointer_data) {
+       return;
+@@ -1561,6 +1592,9 @@ namespace input {
+    * @param packet The controller touch packet.
+    */
+   void passthrough(std::shared_ptr<input_t> &input, PSS_CONTROLLER_TOUCH_PACKET packet) {
++    if (!poca::cap_allowed(poca::CAP_INPUT_GAMEPAD)) {
++      return;
++    }
+     if (!config::input.controller || config::input.gamepad_driver == config::GAMEPAD_DRIVER_NONE) {
+       return;
+     }
+@@ -1594,6 +1628,9 @@ namespace input {
+    * @param packet The controller motion packet.
+    */
+   void passthrough(std::shared_ptr<input_t> &input, PSS_CONTROLLER_MOTION_PACKET packet) {
++    if (!poca::cap_allowed(poca::CAP_INPUT_GAMEPAD)) {
++      return;
++    }
+     if (!config::input.controller || config::input.gamepad_driver == config::GAMEPAD_DRIVER_NONE) {
+       return;
+     }
+@@ -1626,6 +1663,9 @@ namespace input {
+    * @param packet The controller battery packet.
+    */
+   void passthrough(std::shared_ptr<input_t> &input, PSS_CONTROLLER_BATTERY_PACKET packet) {
++    if (!poca::cap_allowed(poca::CAP_INPUT_GAMEPAD)) {
++      return;
++    }
+     if (!config::input.controller || config::input.gamepad_driver == config::GAMEPAD_DRIVER_NONE) {
+       return;
+     }
+@@ -1657,6 +1697,9 @@ namespace input {
+    * @param packet Protocol packet being processed.
+    */
+   void passthrough(std::shared_ptr<input_t> &input, PNV_MULTI_CONTROLLER_PACKET packet) {
++    if (!poca::cap_allowed(poca::CAP_INPUT_GAMEPAD)) {
++      return;
++    }
+     if (!config::input.controller || config::input.gamepad_driver == config::GAMEPAD_DRIVER_NONE) {
+       return;
+     }
+diff --git a/src/nvhttp.cpp b/src/nvhttp.cpp
+index 7601cb8..0a79a66 100644
+--- a/src/nvhttp.cpp
++++ b/src/nvhttp.cpp
+@@ -8,6 +8,7 @@
+ // standard includes
+ #include <algorithm>
+ #include <array>
++#include <cctype>
+ #include <chrono>
+ #include <filesystem>
+ #include <format>
+@@ -33,6 +34,7 @@
+ #include "network.h"
+ #include "nvhttp.h"
+ #include "platform/common.h"
++#include "poca/poca_session.h"
+ #include "process.h"
+ #include "rtsp.h"
+ #include "string_hash.h"
+@@ -1362,6 +1364,65 @@ namespace nvhttp {
+     }
+   }
+ 
++  /**
++   * @brief Enforce the PocaRemote session gate for stream-starting requests.
++   *
++   * The gate is armed by the presence of a session file written by the
++   * `pocahost-agent`. When armed, a client must present the session ticket
++   * in the `X-Poca-Token` header and the session scope must permit capture.
++   *
++   * @param tree XML response tree to populate when the request is rejected.
++   * @param request HTTP request data from the client.
++   * @return `true` when the request may proceed (gate disabled, or ticket
++   *         valid and capture permitted). When `false`, the error response
++   *         has been written into `tree`.
++   */
++  bool poca_stream_gate(pt::ptree &tree, req_https_t &request) {
++    poca::session_t session;
++    if (!poca::current_session(session)) {
++      // Gate disabled: upstream behavior.
++      return true;
++    }
++
++    std::string_view token;
++    for (auto &[name, val] : request->header) {
++      const auto iequals = [](std::string_view a, std::string_view b) {
++        return a.size() == b.size() &&
++               std::equal(a.begin(), a.end(), b.begin(), [](unsigned char x, unsigned char y) {
++                 return std::tolower(x) == std::tolower(y);
++               });
++      };
++      if (iequals(name, "x-poca-token"sv)) {
++        token = val;
++        break;
++      }
++    }
++
++    if (!poca::token_valid(session, token)) {
++      BOOST_LOG(warning) << "poca: rejected stream request with missing/invalid/expired ticket"sv;
++      tree.put("root.resume", 0);
++      tree.put("root.<xmlattr>.status_code", 401);
++      tree.put("root.<xmlattr>.status_message", "PocaRemote: session ticket missing, invalid or expired");
++
++      return false;
++    }
++
++    if (!poca::allowed(session, poca::CAP_CAPTURE_DESKTOP) && !poca::allowed(session, poca::CAP_CAPTURE_WINDOW)) {
++      BOOST_LOG(warning) << "poca: rejected stream request, capture not permitted for session "sv
++                         << session.session_id;
++      tree.put("root.resume", 0);
++      tree.put("root.<xmlattr>.status_code", 403);
++      tree.put("root.<xmlattr>.status_message", "PocaRemote: streaming is not permitted for this session");
++
++      return false;
++    }
++
++    BOOST_LOG(info) << "poca: stream request authorized for user "sv << session.user
++                    << " (session "sv << session.session_id << ')';
++
++    return true;
++  }
++
+   /**
+    * @brief Launch the requested application for a GameStream session.
+    *
+@@ -1390,6 +1451,10 @@ namespace nvhttp {
+       }
+     });
+ 
++    if (!poca_stream_gate(tree, request)) {
++      return;
++    }
++
+     auto args = request->parse_query_string();
+     if (
+       args.find("rikey"s) == std::end(args) ||
+@@ -1503,6 +1568,10 @@ namespace nvhttp {
+       response->close_connection_after_response = true;
+     });
+ 
++    if (!poca_stream_gate(tree, request)) {
++      return;
++    }
++
+     auto current_appid = proc::proc.running();
+     if (current_appid == 0) {
+       tree.put("root.resume", 0);
+diff --git a/src/poca/poca_session.cpp b/src/poca/poca_session.cpp
+new file mode 100644
+index 0000000..c0ab585
+--- /dev/null
++++ b/src/poca/poca_session.cpp
+@@ -0,0 +1,207 @@
++/**
++ * @file src/poca/poca_session.cpp
++ * @brief Implements the PocaRemote session gate for Sunshine.
++ */
++
++// standard includes
++#include <chrono>
++#include <cstdlib>
++#include <ctime>
++#include <mutex>
++
++// lib includes
++#include <nlohmann/json.hpp>
++
++// local includes
++#include "../logging.h"
++#include "poca_session.h"
++
++using namespace std::literals;
++
++namespace poca {
++  namespace {
++    constexpr std::chrono::milliseconds STAT_THROTTLE {200};  ///< Minimum interval between session-file stat calls.
++    constexpr std::string_view ENV_SESSION_FILE {"POCAREMOTE_SESSION_FILE"};  ///< Environment override for the session file location.
++    constexpr std::string_view DEFAULT_LINUX_PATH {"/var/lib/pocahost/poca-session.json"};  ///< Default agent state location on Linux.
++    constexpr std::string_view DEFAULT_WINDOWS_PATH {"C:\\ProgramData\\PocaRemote\\poca-session.json"};  ///< Default agent state location on Windows.
++
++    /**
++     * @brief Cache of the last loaded session, refreshed when the session
++     *        file mtime changes. Stat calls are throttled so input-event hot
++     *        paths do not hammer the filesystem.
++     */
++    struct session_cache_t {
++      std::mutex mutex;  ///< Serializes cache access.
++      session_t session;  ///< Last successfully parsed session.
++      std::filesystem::file_time_type mtime {};  ///< Mtime of the cached session file.
++      bool cached {false};  ///< Whether a session is currently cached.
++      std::chrono::steady_clock::time_point last_stat {};  ///< When the file was last stat'ed.
++    };
++
++    session_cache_t &
++      cache() {
++      static session_cache_t instance;
++      return instance;
++    }
++
++    /**
++     * @brief Read the raw contents of a file.
++     *
++     * @param path File to read.
++     * @param out File contents.
++     * @return `false` when the file cannot be read.
++     */
++    bool
++      read_file(const std::filesystem::path &path, std::string &out) {
++      std::error_code ec;
++      auto size = std::filesystem::file_size(path, ec);
++      if (ec || size > (1 << 20)) {
++        return false;
++      }
++
++      FILE *fp = fopen(path.string().c_str(), "rb");
++      if (!fp) {
++        return false;
++      }
++
++      out.resize(size);
++      const bool ok = size == 0 || fread(out.data(), 1, out.size(), fp) == out.size();
++      fclose(fp);
++      return ok;
++    }
++  }  // namespace
++
++  std::filesystem::path
++    default_session_path() {
++    if (const char *env = std::getenv(ENV_SESSION_FILE.data())) {
++      return std::filesystem::path {env};
++    }
++
++#ifdef _WIN32
++    return std::filesystem::path {DEFAULT_WINDOWS_PATH};
++#else
++    return std::filesystem::path {DEFAULT_LINUX_PATH.data()};
++#endif
++  }
++
++  bool
++    load_session_file(session_t &out, const std::filesystem::path &path) {
++    std::string raw;
++    if (!read_file(path, raw)) {
++      return false;
++    }
++
++    try {
++      const auto json = nlohmann::json::parse(raw);
++      if (!json.contains("token") || !json.contains("expires_at") || !json.contains("scope")) {
++        BOOST_LOG(warning) << "poca: session file is missing required fields"sv;
++        return false;
++      }
++
++      out = session_t {};
++      out.token = json.at("token").get<std::string>();
++      out.expires_at = json.at("expires_at").get<std::int64_t>();
++      if (json.contains("session_id")) {
++        out.session_id = json.at("session_id").get<std::int64_t>();
++      }
++      if (json.contains("user") && json.at("user").is_object()) {
++        out.user = json.at("user").value("name", std::string {});
++      }
++
++      for (const auto &[key, value] : json.at("scope").items()) {
++        if (value.is_boolean()) {
++          out.scope.emplace(key, value.get<bool>());
++        }
++      }
++    } catch (const std::exception &err) {
++      BOOST_LOG(warning) << "poca: failed to parse session file: "sv << err.what();
++      return false;
++    }
++
++    return true;
++  }
++
++  bool
++    token_valid(const session_t &session, std::string_view token) {
++    return !token.empty() &&
++           token == session.token &&
++           std::time(nullptr) < session.expires_at;
++  }
++
++  bool
++    allowed(const session_t &session, std::string_view cap) {
++    const auto it = session.scope.find(std::string {cap});
++    if (it == std::end(session.scope)) {
++      // Missing keys are allowed, mirroring PocaServer's default-all-open
++      // three-layer evaluation semantics.
++      return true;
++    }
++
++    return it->second;
++  }
++
++  bool
++    current_session(session_t &out) {
++    auto &c = cache();
++
++    const auto now = std::chrono::steady_clock::now();
++    const auto path = default_session_path();
++
++    std::lock_guard<std::mutex> lock {c.mutex};
++
++    // Throttle filesystem stats on the input hot path.
++    if (c.cached && (now - c.last_stat) < STAT_THROTTLE) {
++      out = c.session;
++      return true;
++    }
++    c.last_stat = now;
++
++    std::error_code ec;
++    if (!std::filesystem::exists(path, ec)) {
++      if (c.cached) {
++        BOOST_LOG(info) << "poca: session file removed, gate disabled"sv;
++        c.cached = false;
++        c.session = session_t {};
++      }
++      return false;
++    }
++
++    const auto mtime = std::filesystem::last_write_time(path, ec);
++    if (ec) {
++      return c.cached;
++    }
++
++    if (c.cached && mtime == c.mtime) {
++      out = c.session;
++      return true;
++    }
++
++    session_t parsed;
++    if (load_session_file(parsed, path)) {
++      c.session = parsed;
++      c.mtime = mtime;
++      c.cached = true;
++      out = parsed;
++      return true;
++    }
++
++    if (c.cached) {
++      BOOST_LOG(warning) << "poca: session file became invalid, falling back to last good copy"sv;
++      out = c.session;
++      return true;
++    }
++
++    return false;
++  }
++
++  bool
++    cap_allowed(std::string_view cap) {
++    session_t session;
++    if (!current_session(session)) {
++      // Gate disabled: keep upstream behavior.
++      return true;
++    }
++
++    return allowed(session, cap);
++  }
++}  // namespace poca
+diff --git a/src/poca/poca_session.h b/src/poca/poca_session.h
+new file mode 100644
+index 0000000..fe04ab6
+--- /dev/null
++++ b/src/poca/poca_session.h
+@@ -0,0 +1,102 @@
++/**
++ * @file src/poca/poca_session.h
++ * @brief Defines the PocaRemote session gate for Sunshine.
++ */
++
++#pragma once
++
++// standard includes
++#include <cstdint>
++#include <filesystem>
++#include <string>
++#include <string_view>
++#include <unordered_map>
++
++namespace poca {
++  /// Capability key governing desktop capture permission.
++  inline constexpr std::string_view CAP_CAPTURE_DESKTOP {"capture_desktop"};
++  /// Capability key governing per-window capture permission.
++  inline constexpr std::string_view CAP_CAPTURE_WINDOW {"capture_window"};
++  /// Capability key governing keyboard injection permission.
++  inline constexpr std::string_view CAP_INPUT_KEYBOARD {"input_keyboard"};
++  /// Capability key governing mouse injection permission.
++  inline constexpr std::string_view CAP_INPUT_MOUSE {"input_mouse"};
++  /// Capability key governing touch injection permission.
++  inline constexpr std::string_view CAP_INPUT_TOUCH {"input_touch"};
++  /// Capability key governing stylus/pen injection permission.
++  inline constexpr std::string_view CAP_INPUT_PEN {"input_pen"};
++  /// Capability key governing gamepad injection permission.
++  inline constexpr std::string_view CAP_INPUT_GAMEPAD {"input_gamepad"};
++
++  /**
++   * @brief A PocaRemote control session delivered to this host by the
++   * `pocahost-agent` process over its device WebSocket.
++   */
++  struct session_t {
++    std::string token;  ///< Session ticket issued by PocaServer.
++    std::string user;  ///< Name of the controlling user.
++    std::int64_t session_id {0};  ///< Numeric session id assigned by PocaServer.
++    std::int64_t expires_at {0};  ///< Unix timestamp (seconds) when the ticket expires.
++    std::unordered_map<std::string, bool> scope;  ///< Evaluated capability scope (missing key means allowed).
++  };
++
++  /**
++   * @brief Get the default location of the session file written by the agent.
++   *
++   * @return Path of the session file. Controlled by the
++   *         `POCAREMOTE_SESSION_FILE` environment variable, otherwise the
++   *         per-platform default state location.
++   */
++  std::filesystem::path
++    default_session_path();
++
++  /**
++   * @brief Parse a session file into `out`.
++   *
++   * @param out Parsed session.
++   * @param path Location of the session file.
++   * @return `false` when the file is missing, unreadable, or malformed.
++   */
++  bool
++    load_session_file(session_t &out, const std::filesystem::path &path);
++
++  /**
++   * @brief Check whether a session ticket matches the session and is unexpired.
++   *
++   * @param session The current session.
++   * @param token The ticket presented by the client.
++   * @return `true` when the ticket matches and has not expired.
++   */
++  bool
++    token_valid(const session_t &session, std::string_view token);
++
++  /**
++   * @brief Check whether a capability is allowed by the session scope.
++   *
++   * @param session The current session.
++   * @param cap Capability key.
++   * @return `true` when allowed. A missing key counts as allowed, matching
++   *         PocaServer's default-all-open evaluation semantics.
++   */
++  bool
++    allowed(const session_t &session, std::string_view cap);
++
++  /**
++   * @brief Get the current session, with an mtime-throttled file cache.
++   *
++   * @param out Copy of the current session when the gate is armed.
++   * @return `false` when no session file exists (gate disabled) — upstream
++   *         behavior applies unchanged in that case.
++   */
++  bool
++    current_session(session_t &out);
++
++  /**
++   * @brief Check a capability against the current session (hot path safe).
++   *
++   * @param cap Capability key.
++   * @return `true` when allowed. Always `true` while the gate is disabled.
++   */
++  bool
++    cap_allowed(std::string_view cap);
++}  // namespace poca
+diff --git a/tests/unit/test_poca_session.cpp b/tests/unit/test_poca_session.cpp
+new file mode 100644
+index 0000000..afa7999
+--- /dev/null
++++ b/tests/unit/test_poca_session.cpp
+@@ -0,0 +1,189 @@
++/**
++ * @file tests/unit/test_poca_session.cpp
++ * @brief Test src/poca/poca_session.*.
++ */
++
++// test includes
++#include "../tests_common.h"
++
++// standard includes
++#include <chrono>
++#include <cstdlib>
++#include <filesystem>
++#include <fstream>
++#include <string>
++#include <thread>
++
++// local includes
++#include <src/poca/poca_session.h>
++
++namespace {
++  const std::filesystem::path &
++    test_dir() {
++    static const std::filesystem::path dir = [] {
++      auto dir = std::filesystem::temp_directory_path() / "poca-tests";
++      std::filesystem::create_directories(dir);
++      return dir;
++    }();
++    return dir;
++  }
++
++  void
++    write_session(const std::filesystem::path &path, const std::string &contents) {
++    std::ofstream file {path, std::ios::trunc};
++    file << contents;
++  }
++}  // namespace
++
++// Scratch files are written under unique names into a shared temp
++// directory, so no teardown between cases is required; the lifecycle test
++// removes its own files. The BaseTest teardown (output-capture restore)
++// must keep running untouched.
++
++struct PocaSessionWriteTest: BaseTest {};
++
++TEST_F(PocaSessionWriteTest, DefaultPathHonorsEnvironmentOverride) {
++#ifdef _WIN32
++  _putenv("POCAREMOTE_SESSION_FILE=C:\\poca\\custom-session.json");
++#else
++  setenv("POCAREMOTE_SESSION_FILE", "/poca/custom-session.json", 1);
++#endif
++  EXPECT_EQ(poca::default_session_path().string(),
++#ifdef _WIN32
++            "C:\\poca\\custom-session.json"
++#else
++            "/poca/custom-session.json"
++#endif
++  );
++
++#ifdef _WIN32
++  _putenv("POCAREMOTE_SESSION_FILE=");
++#else
++  unsetenv("POCAREMOTE_SESSION_FILE");
++#endif
++  EXPECT_NE(poca::default_session_path().string(),
++#ifdef _WIN32
++            "C:\\poca\\custom-session.json"
++#else
++            "/poca/custom-session.json"
++#endif
++  );
++}
++
++TEST_F(PocaSessionWriteTest, LoadMissingFile) {
++  poca::session_t session;
++  EXPECT_FALSE(poca::load_session_file(session, test_dir() / "missing.json"));
++}
++
++TEST_F(PocaSessionWriteTest, LoadMalformedJson) {
++  const auto path = test_dir() / "malformed.json";
++  write_session(path, "{ this is not json");
++
++  poca::session_t session;
++  EXPECT_FALSE(poca::load_session_file(session, path));
++}
++
++TEST_F(PocaSessionWriteTest, LoadMissingRequiredFields) {
++  const auto path = test_dir() / "incomplete.json";
++  write_session(path, R"({"token":"abc"})");
++
++  poca::session_t session;
++  EXPECT_FALSE(poca::load_session_file(session, path));
++}
++
++TEST_F(PocaSessionWriteTest, LoadValidSession) {
++  const auto path = test_dir() / "valid.json";
++  write_session(path, R"({
++    "type": "session",
++    "session_id": 42,
++    "token": "pocas_deadbeef",
++    "user": {"name": "alice"},
++    "expires_at": 4102444800,
++    "scope": {"input_pen": false, "input_mouse": true, "bogus_entry": "ignored"}
++  })");
++
++  poca::session_t session;
++  ASSERT_TRUE(poca::load_session_file(session, path));
++  EXPECT_EQ(session.token, "pocas_deadbeef");
++  EXPECT_EQ(session.user, "alice");
++  EXPECT_EQ(session.session_id, 42);
++  EXPECT_EQ(session.expires_at, 4102444800);
++  EXPECT_EQ(session.scope.size(), 2);  // the non-boolean entry is skipped
++  EXPECT_FALSE(poca::allowed(session, poca::CAP_INPUT_PEN));
++  EXPECT_TRUE(poca::allowed(session, poca::CAP_INPUT_MOUSE));
++}
++
++TEST_F(PocaSessionWriteTest, TokenValidation) {
++  poca::session_t session;
++  ASSERT_TRUE(poca::load_session_file(session, test_dir() / "valid.json"));
++
++  EXPECT_FALSE(poca::token_valid(session, ""));
++  EXPECT_FALSE(poca::token_valid(session, "wrong"));
++  EXPECT_TRUE(poca::token_valid(session, "pocas_deadbeef"));
++
++  // an expired ticket must not validate
++  session.expires_at = 1;
++  EXPECT_FALSE(poca::token_valid(session, "pocas_deadbeef"));
++}
++
++TEST_F(PocaSessionWriteTest, MissingScopeKeyDefaultsToAllowed) {
++  const auto path = test_dir() / "empty-scope.json";
++  write_session(path, R"({"token":"t","expires_at":4102444800,"scope":{}})");
++
++  poca::session_t session;
++  ASSERT_TRUE(poca::load_session_file(session, path));
++  EXPECT_TRUE(poca::allowed(session, poca::CAP_INPUT_PEN));
++  EXPECT_TRUE(poca::allowed(session, poca::CAP_CAPTURE_DESKTOP));
++}
++
++TEST_F(PocaSessionWriteTest, CurrentSessionGateLifecycle) {
++  // point the gate at a missing file: disabled
++#ifdef _WIN32
++  _putenv("POCAREMOTE_SESSION_FILE=poca-missing-session.json");
++#else
++  setenv("POCAREMOTE_SESSION_FILE", "poca-missing-session.json", 1);
++#endif
++  poca::session_t session;
++  EXPECT_FALSE(poca::current_session(session));
++  EXPECT_TRUE(poca::cap_allowed(poca::CAP_INPUT_PEN));
++
++  // arm the gate with a valid session under a fresh path
++  const auto armed = test_dir() / "armed.json";
++  write_session(armed, R"({"session_id":7,"token":"pocas_armed","user":{"name":"bob"},"expires_at":4102444800,"scope":{"input_pen":false}})");
++#ifdef _WIN32
++  _putenv(("POCAREMOTE_SESSION_FILE=" + armed.string()).c_str());
++#else
++  setenv("POCAREMOTE_SESSION_FILE", armed.string().c_str(), 1);
++#endif
++
++  EXPECT_TRUE(poca::current_session(session));
++  EXPECT_EQ(session.token, "pocas_armed");
++  EXPECT_FALSE(poca::cap_allowed(poca::CAP_INPUT_PEN));
++  EXPECT_TRUE(poca::cap_allowed(poca::CAP_INPUT_KEYBOARD));
++
++  // corrupt the file: the last good copy is served
++  const auto broken = test_dir() / "broken.json";
++  write_session(broken, "not json at all");
++#ifdef _WIN32
++  _putenv(("POCAREMOTE_SESSION_FILE=" + broken.string()).c_str());
++#else
++  setenv("POCAREMOTE_SESSION_FILE", broken.string().c_str(), 1);
++#endif
++  std::this_thread::sleep_for(std::chrono::milliseconds(250));  // let the stat throttle elapse
++  EXPECT_TRUE(poca::current_session(session));
++  EXPECT_EQ(session.token, "pocas_armed");
++  EXPECT_FALSE(poca::cap_allowed(poca::CAP_INPUT_PEN));
++
++  // remove the file entirely: gate disables again
++  std::filesystem::remove(broken);
++  std::filesystem::remove(armed);
++  std::this_thread::sleep_for(std::chrono::milliseconds(250));  // let the stat throttle elapse
++  EXPECT_FALSE(poca::current_session(session));
++  EXPECT_TRUE(poca::cap_allowed(poca::CAP_INPUT_PEN));
++
++#ifdef _WIN32
++  _putenv("POCAREMOTE_SESSION_FILE=");
++#else
++  unsetenv("POCAREMOTE_SESSION_FILE");
++#endif
++}
+-- 
+2.53.0.windows.1
+

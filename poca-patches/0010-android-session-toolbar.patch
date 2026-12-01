@@ -1,0 +1,1339 @@
+diff --git a/app/build.gradle b/app/build.gradle
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -11,8 +11,8 @@
+         minSdk 21
+         targetSdk 36
+ 
+-        versionName "12.2-poca.m1.3"
+-        versionCode = 318
++        versionName "12.2-poca.toolbar.1"
++        versionCode = 319
+ 
+         // Generate native debug symbols to allow Google Play to symbolicate our native crashes
+         ndk.debugSymbolLevel = 'FULL'
+@@ -60,6 +60,13 @@
+         sourceCompatibility JavaVersion.VERSION_17
+         targetCompatibility JavaVersion.VERSION_17
+         coreLibraryDesugaringEnabled true
++    }
++
++    testOptions {
++        unitTests.includeAndroidResources = true
++        unitTests.all {
++            systemProperty 'robolectric.dependency.repo.url', System.getProperty('robolectric.dependency.repo.url', 'https://repo.maven.apache.org/maven2')
++        }
+     }
+ 
+     lint {
+@@ -149,5 +156,8 @@
+     implementation 'org.jmdns:jmdns:3.6.3'
+     implementation 'com.github.cgutman:ShieldControllerExtensions:1.0.1'
+ 
++    testImplementation 'junit:junit:4.13.2'
++    testImplementation 'org.robolectric:robolectric:4.16.1'
++
+     coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.5'
+ }
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -171,6 +171,32 @@
+                 android:name="com.nvidia.rawCursorInput"
+                 android:value="true" />
+         </activity>
++        <activity android:name=".poca.AccountStreamActivity" android:exported="false"
++            android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|fontScale|uiMode|orientation|screenSize|smallestScreenSize|layoutDirection" />
++        <activity
++            android:name=".poca.AccountGame"
++            android:exported="false"
++            android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|fontScale|uiMode|orientation|screenSize|smallestScreenSize|layoutDirection"
++            android:noHistory="true"
++            android:supportsPictureInPicture="true"
++            android:resizeableActivity="true"
++            android:enableOnBackInvokedCallback="false"
++            android:excludeFromRecents="true"
++            android:theme="@style/StreamTheme"
++            android:preferMinimalPostProcessing="true">
++
++            <meta-data android:name="WindowManagerPreference:FreeformWindowSize" android:value="system-default" />
++            <meta-data android:name="WindowManagerPreference:FreeformWindowOrientation" android:value="landscape" />
++
++            <!-- Special metadata for NVIDIA Shield devices to prevent input buffering
++                 and most importantly, opt out of mouse acceleration while streaming -->
++            <meta-data
++                android:name="com.nvidia.immediateInput"
++                android:value="true" />
++            <meta-data
++                android:name="com.nvidia.rawCursorInput"
++                android:value="true" />
++        </activity>
+ 
+         <service
+             android:name=".discovery.DiscoveryService"
+diff --git a/app/src/main/java/com/limelight/Game.java b/app/src/main/java/com/limelight/Game.java
+--- a/app/src/main/java/com/limelight/Game.java
++++ b/app/src/main/java/com/limelight/Game.java
+@@ -117,6 +117,7 @@
+     private SharedPreferences tombstonePrefs;
+ 
+     private NvConnection conn;
++    private AndroidAudioRenderer sessionAudio;
+     private SpinnerDialog spinner;
+     private boolean displayedFailureDialog = false;
+     private boolean connecting = false;
+@@ -185,6 +186,11 @@
+     @Override
+     protected void onCreate(Bundle savedInstanceState) {
+         super.onCreate(savedInstanceState);
++        if (savedInstanceState != null && getIntent().hasExtra(EXTRA_ACCOUNT_TICKET)) {
++            // A restored Activity Intent may contain an obsolete grant. Only explicit device selection can restart it.
++            finish();
++            return;
++        }
+ 
+         UiHelper.setLocale(this);
+ 
+@@ -218,6 +224,7 @@
+ 
+         // Read the stream preferences
+         prefConfig = PreferenceConfiguration.readPreferences(this);
++        configureSessionPreferences(prefConfig);
+         tombstonePrefs = Game.this.getSharedPreferences("DecoderTombstone", 0);
+ 
+         // Enter landscape unless we're on a square screen
+@@ -527,6 +534,7 @@
+             }
+ 
+             // If we can't find an AVC decoder, we can't proceed
++            streamError(false);
+             Dialog.displayDialog(this, getResources().getString(R.string.conn_error_title),
+                     "This device or ROM doesn't support hardware accelerated H.264 playback.", true);
+             return;
+@@ -578,6 +586,7 @@
+     @Override
+     public void onConfigurationChanged(Configuration newConfig) {
+         super.onConfigurationChanged(newConfig);
++        if (controllerHandler == null) return;
+ 
+         // Set requested orientation for possible new screen size
+         setPreferredOrientationForCurrentDisplay();
+@@ -749,7 +758,7 @@
+ 
+         // With Android native pointer capture, capture is lost when focus is lost,
+         // so it must be requested again when focus is regained.
+-        inputCaptureProvider.onWindowFocusChanged(hasFocus);
++        if (inputCaptureProvider != null) inputCaptureProvider.onWindowFocusChanged(hasFocus);
+     }
+ 
+     private boolean isRefreshRateEqualMatch(float refreshRate) {
+@@ -1015,6 +1024,7 @@
+     @TargetApi(Build.VERSION_CODES.N)
+     public void onMultiWindowModeChanged(boolean isInMultiWindowMode) {
+         super.onMultiWindowModeChanged(isInMultiWindowMode);
++        if (decoderRenderer == null) return;
+ 
+         // In multi-window, we don't want to use the full-screen layout
+         // flag. It will cause us to collide with the system UI.
+@@ -1058,7 +1068,7 @@
+         }
+ 
+         // Destroy the capture provider
+-        inputCaptureProvider.destroy();
++        if (inputCaptureProvider != null) inputCaptureProvider.destroy();
+     }
+ 
+     @Override
+@@ -1070,7 +1080,7 @@
+             }
+ 
+             // Ungrab input to prevent further input device notifications
+-            setInputGrabState(false);
++            if (inputCaptureProvider != null) setInputGrabState(false);
+         }
+ 
+         super.onPause();
+@@ -2226,8 +2236,24 @@
+     public void stageComplete(String stage) {
+     }
+ 
+-    private void stopConnection() {
++    // Account sessions override these hooks without changing legacy Moonlight launch semantics.
++    protected void configureSessionPreferences(PreferenceConfiguration prefs) {}
++    protected void streamReady() {}
++    protected void streamError(boolean accessDenied) {}
++    protected boolean initiallyMuted() { return false; }
++    protected final boolean streamIsConnected() { return connected; }
++    protected final boolean setLocalMute(boolean mute) { return sessionAudio != null && sessionAudio.setMuted(mute); }
++    protected final String observedPicture() { return decoderRenderer.getObservedPicture(); }
++    protected final int observedVideoKbps() { return decoderRenderer.getObservedVideoKbps(); }
++    protected final void showSessionPerformance(boolean show) {
++        prefConfig.enablePerfOverlay = show;
++        performanceOverlayView.setVisibility(show && !isHidingOverlays ? View.VISIBLE : View.GONE);
++    }
++    private void stopConnection() { stopConnection(null); }
++    protected final void stopConnection(Runnable afterStopped) {
+         if (connecting || connected) {
++            // A late termination callback must not finish the Activity before the change result is delivered.
++            if (afterStopped != null) displayedFailureDialog = true;
+             connecting = connected = false;
+             updatePipAutoEnter();
+ 
+@@ -2244,16 +2270,25 @@
+             new Thread() {
+                 public void run() {
+                     conn.stop();
++                    if (afterStopped != null) runOnUiThread(() -> {
++                        if (!isFinishing() && !isDestroyed()) afterStopped.run();
++                    });
+                 }
+             }.start();
+         }
++    }
++
++    private int diagnosticPortTest(int portFlags) {
++        // A self-hosted account stream must also fail/recover without resolving a third-party service.
++        if (getIntent().hasExtra(EXTRA_ACCOUNT_TICKET)) return MoonBridge.ML_TEST_RESULT_INCONCLUSIVE;
++        return MoonBridge.testClientConnectivity(ServerHelper.CONNECTION_TEST_SERVER, 443, portFlags);
+     }
+ 
+     @Override
+     public void stageFailed(final String stage, final int portFlags, final int errorCode) {
+         // Perform a connection test if the failure could be due to a blocked port
+         // This does network I/O, so don't do it on the main thread.
+-        final int portTestResult = MoonBridge.testClientConnectivity(ServerHelper.CONNECTION_TEST_SERVER, 443, portFlags);
++        final int portTestResult = diagnosticPortTest(portFlags);
+ 
+         runOnUiThread(new Runnable() {
+             @Override
+@@ -2265,6 +2300,7 @@
+ 
+                 if (!displayedFailureDialog) {
+                     displayedFailureDialog = true;
++                    streamError(errorCode == 401 || errorCode == 403);
+                     LimeLog.severe(stage + " failed: " + errorCode);
+ 
+                     // If video initialization failed and the surface is still valid, display extra information for the user
+@@ -2294,7 +2330,7 @@
+         // Perform a connection test if the failure could be due to a blocked port
+         // This does network I/O, so don't do it on the main thread.
+         final int portFlags = MoonBridge.getPortFlagsFromTerminationErrorCode(errorCode);
+-        final int portTestResult = MoonBridge.testClientConnectivity(ServerHelper.CONNECTION_TEST_SERVER,443, portFlags);
++        final int portTestResult = diagnosticPortTest(portFlags);
+ 
+         runOnUiThread(new Runnable() {
+             @Override
+@@ -2316,6 +2352,7 @@
+                     // Display the error dialog if it was an unexpected termination.
+                     // Otherwise, just finish the activity immediately.
+                     if (errorCode != MoonBridge.ML_ERROR_GRACEFUL_TERMINATION) {
++                        streamError(false);
+                         String message;
+ 
+                         if (portTestResult != MoonBridge.ML_TEST_RESULT_INCONCLUSIVE && portTestResult != 0) {
+@@ -2414,6 +2451,7 @@
+ 
+                 connected = true;
+                 connecting = false;
++                streamReady();
+                 updatePipAutoEnter();
+ 
+                 // Hide the mouse cursor now after a short delay.
+@@ -2425,7 +2463,7 @@
+                 h.postDelayed(new Runnable() {
+                     @Override
+                     public void run() {
+-                        setInputGrabState(true);
++                        if (connected && !isFinishing() && !isDestroyed()) setInputGrabState(true);
+                     }
+                 }, 500);
+ 
+@@ -2516,8 +2554,8 @@
+             UiHelper.notifyStreamConnecting(Game.this);
+ 
+             decoderRenderer.setRenderTarget(holder);
+-            conn.start(new AndroidAudioRenderer(Game.this, prefConfig.enableAudioFx),
+-                    decoderRenderer, Game.this);
++            sessionAudio = new AndroidAudioRenderer(Game.this, prefConfig.enableAudioFx, initiallyMuted());
++            conn.start(sessionAudio, decoderRenderer, Game.this);
+         }
+     }
+ 
+diff --git a/app/src/main/java/com/limelight/binding/audio/AndroidAudioRenderer.java b/app/src/main/java/com/limelight/binding/audio/AndroidAudioRenderer.java
+--- a/app/src/main/java/com/limelight/binding/audio/AndroidAudioRenderer.java
++++ b/app/src/main/java/com/limelight/binding/audio/AndroidAudioRenderer.java
+@@ -19,8 +19,14 @@
+     private final boolean enableAudioFx;
+ 
+     private AudioTrack track;
++    private boolean muted;
+ 
+     public AndroidAudioRenderer(Context context, boolean enableAudioFx) {
++        this(context, enableAudioFx, false);
++    }
++
++    public AndroidAudioRenderer(Context context, boolean enableAudioFx, boolean muted) {
++        this.muted = muted;
+         this.context = context;
+         this.enableAudioFx = enableAudioFx;
+     }
+@@ -64,8 +70,19 @@
+         }
+     }
+ 
+-    @Override
+-    public int setup(MoonBridge.AudioConfiguration audioConfiguration, int sampleRate, int samplesPerFrame) {
++    /** Change only this track, never system media volume. Serialize with track creation/release. */
++    public synchronized boolean setMuted(boolean value) {
++        try {
++            if (track == null || track.setVolume(value ? 0f : 1f) != AudioTrack.SUCCESS) return false;
++        } catch (IllegalStateException unavailable) {
++            return false;
++        }
++        muted = value;
++        return true;
++    }
++
++    @Override
++    public synchronized int setup(MoonBridge.AudioConfiguration audioConfiguration, int sampleRate, int samplesPerFrame) {
+         int channelConfig;
+         int bytesPerFrame;
+ 
+@@ -160,6 +177,7 @@
+ 
+             try {
+                 track = createAudioTrack(channelConfig, sampleRate, bufferSize, lowLatency);
++                if (muted && track.setVolume(0f) != AudioTrack.SUCCESS) throw new IllegalStateException("Cannot mute audio track");
+                 track.play();
+ 
+                 // Successfully created working AudioTrack. We're done here.
+@@ -223,11 +241,12 @@
+     }
+ 
+     @Override
+-    public void cleanup() {
++    public synchronized void cleanup() {
+         // Immediately drop all pending data
+         track.pause();
+         track.flush();
+ 
+         track.release();
++        track = null;
+     }
+ }
+diff --git a/app/src/main/java/com/limelight/binding/video/MediaCodecDecoderRenderer.java b/app/src/main/java/com/limelight/binding/video/MediaCodecDecoderRenderer.java
+--- a/app/src/main/java/com/limelight/binding/video/MediaCodecDecoderRenderer.java
++++ b/app/src/main/java/com/limelight/binding/video/MediaCodecDecoderRenderer.java
+@@ -66,6 +66,15 @@
+     private byte optimalSlicesPerFrame;
+     private boolean refFrameInvalidationActive;
+     private int initialWidth, initialHeight;
++    private final SessionVideoReadout sessionReadout = new SessionVideoReadout();
++    private long windowVideoBytes;
++    public String getObservedPicture() { return sessionReadout.picture(); }
++    public int getObservedVideoKbps() { return sessionReadout.kbps(SystemClock.uptimeMillis()); }
++    private void outputFormatChanged() {
++        outputFormat = videoDecoder.getOutputFormat();
++        sessionReadout.output(outputFormat);
++        LimeLog.info("New output format: " + outputFormat);
++    }
+     private int videoFormat;
+     private SurfaceHolder renderTarget;
+     private volatile boolean stopping;
+@@ -1038,6 +1047,7 @@
+                                     lastIndex = outIndex;
+                                     presentationTimeUs = info.presentationTimeUs;
+                                 }
++                                if (outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) outputFormatChanged();
+ 
+                                 if (prefs.framePacing == PreferenceConfiguration.FRAME_PACING_MAX_SMOOTHNESS ||
+                                         prefs.framePacing == PreferenceConfiguration.FRAME_PACING_CAP_FPS) {
+@@ -1089,9 +1099,7 @@
+                                 case MediaCodec.INFO_TRY_AGAIN_LATER:
+                                     break;
+                                 case MediaCodec.INFO_OUTPUT_FORMAT_CHANGED:
+-                                    LimeLog.info("Output format changed");
+-                                    outputFormat = videoDecoder.getOutputFormat();
+-                                    LimeLog.info("New output format: " + outputFormat);
++                                    outputFormatChanged();
+                                     break;
+                                 default:
+                                     break;
+@@ -1371,7 +1379,11 @@
+         lastFrameNumber = frameNumber;
+ 
+         // Flip stats windows roughly every second
+-        if (SystemClock.uptimeMillis() >= activeWindowVideoStats.measurementStartTimestamp + 1000) {
++        windowVideoBytes += decodeUnitLength;
++        long nowMs = SystemClock.uptimeMillis(), elapsedMs = nowMs - activeWindowVideoStats.measurementStartTimestamp;
++        if (elapsedMs >= 1000) {
++            sessionReadout.window(windowVideoBytes, elapsedMs, nowMs);
++            windowVideoBytes = 0;
+             if (prefs.enablePerfOverlay) {
+                 VideoStats lastTwo = new VideoStats();
+                 lastTwo.add(lastWindowVideoStats);
+diff --git a/app/src/main/java/com/limelight/binding/video/SessionVideoReadout.java b/app/src/main/java/com/limelight/binding/video/SessionVideoReadout.java
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/java/com/limelight/binding/video/SessionVideoReadout.java
+@@ -0,0 +1,28 @@
++package com.limelight.binding.video;
++
++import android.media.MediaFormat;
++
++/** Publish small immutable/read-only snapshots from the decode threads; the UI never touches MediaCodec. */
++final class SessionVideoReadout {
++    private volatile String picture;
++    private volatile int rate = -1;
++    private volatile long sampleAt;
++    String picture() { return picture; }
++    int kbps(long nowMs) { return nowMs - sampleAt > 2500 ? -1 : rate; }
++    void window(long bytes, long elapsedMs, long nowMs) {
++        // kb/s = bits/ms. Do not present a long stall averaged with a single new packet as a live reading.
++        rate = elapsedMs >= 1000 && elapsedMs <= 2500 ? (int)(bytes * 8 / elapsedMs) : -1;
++        sampleAt = nowMs;
++    }
++    void output(MediaFormat format) {
++        if (!format.containsKey(MediaFormat.KEY_WIDTH) || !format.containsKey(MediaFormat.KEY_HEIGHT)) { picture=null; return; }
++        int width = format.getInteger(MediaFormat.KEY_WIDTH), height = format.getInteger(MediaFormat.KEY_HEIGHT);
++        if (format.containsKey("crop-left") && format.containsKey("crop-right") &&
++                format.containsKey("crop-top") && format.containsKey("crop-bottom")) {
++            int w = format.getInteger("crop-right") - format.getInteger("crop-left") + 1;
++            int h = format.getInteger("crop-bottom") - format.getInteger("crop-top") + 1;
++            if (w > 0 && w <= width && h > 0 && h <= height) { width=w; height=h; }
++        }
++        picture = width > 0 && height > 0 ? width + " × " + height : null;
++    }
++}
+diff --git a/app/src/main/java/com/limelight/poca/AccountActivity.java b/app/src/main/java/com/limelight/poca/AccountActivity.java
+--- a/app/src/main/java/com/limelight/poca/AccountActivity.java
++++ b/app/src/main/java/com/limelight/poca/AccountActivity.java
+@@ -7,7 +7,6 @@
+ import android.os.Bundle;
+ import android.os.SystemClock;
+ import android.text.InputType;
+-import android.util.Base64;
+ import android.view.View;
+ import android.widget.Button;
+ import android.widget.EditText;
+@@ -15,24 +14,12 @@
+ import android.widget.ScrollView;
+ import android.widget.TextView;
+ 
+-import com.limelight.Game;
+-import com.limelight.binding.PlatformBinding;
+-import com.limelight.nvstream.http.ComputerDetails;
+-import com.limelight.nvstream.http.LimelightCryptoProvider;
+-import com.limelight.nvstream.http.NvApp;
+-import com.limelight.nvstream.http.NvHTTP;
+ import com.limelight.preferences.StreamSettings;
+-import com.limelight.utils.ServerHelper;
+ 
+ import org.json.JSONArray;
+ import org.json.JSONObject;
+ 
+-import java.io.ByteArrayInputStream;
+ import java.io.IOException;
+-import java.net.URI;
+-import java.security.MessageDigest;
+-import java.security.cert.CertificateFactory;
+-import java.security.cert.X509Certificate;
+ import java.text.SimpleDateFormat;
+ import java.util.Date;
+ import java.util.Locale;
+@@ -51,7 +38,7 @@
+     private LinearLayout box;
+     private TextView status;
+     private boolean busy;
+-    private boolean managing;
++    private boolean managing, openingStream;
+ 
+     @Override public void onCreate(Bundle state) {
+         super.onCreate(state);
+@@ -59,6 +46,7 @@
+     }
+     @Override protected void onStart() {
+         super.onStart();
++        openingStream = false;
+         if (!busy) { if (account.contains("bearer")) directory(); else loginForm(); }
+     }
+     @Override protected void onDestroy() { roles.shutdownNow(); worker.shutdownNow(); super.onDestroy(); }
+@@ -160,9 +148,11 @@
+                             }, ok -> directory())).show());
+                     continue;
+                 }
+-                button(d.optString("name")+" · "+state, () -> run("正在授权并连接局域网设备…", () -> startIntent(service,token,d.getLong("id")), intent -> {
+-                    status.setText("已验证被控端，正在启动串流…"); startActivity(intent);
+-                })).setEnabled(online && approved && supported);
++                button(d.optString("name")+" · "+state, () -> {
++                    if (openingStream) return;
++                    openingStream = true;
++                    startActivity(AccountStreamActivity.open(this, d.optLong("id"), service, account.getString("user", ""), d.optString("name")));
++                }).setEnabled(online && approved && supported);
+             }
+             if (adminFromLogin == null) checkRole(service, token);
+         });
+@@ -190,28 +180,4 @@
+         });
+     }
+ 
+-    private Intent startIntent(String service, String bearer, long id) throws Exception {
+-        LimelightCryptoProvider crypto = PlatformBinding.getCryptoProvider(this);
+-        byte[] digest = MessageDigest.getInstance("SHA-256").digest(crypto.getClientCertificate().getEncoded());
+-        StringBuilder fingerprint = new StringBuilder();
+-        for (byte v : digest) fingerprint.append(Character.forDigit((v >>> 4)&15,16)).append(Character.forDigit(v&15,16));
+-        JSONObject grant = new PocaClient(service).grant(id,fingerprint.toString(),bearer);
+-        X509Certificate pin = (X509Certificate) CertificateFactory.getInstance("X.509").generateCertificate(
+-                new ByteArrayInputStream(Base64.decode(grant.getString("server_cert_der"),Base64.DEFAULT)));
+-        JSONArray routes = grant.getJSONArray("candidates");
+-        for (int i=0;i<routes.length();i++) {
+-            JSONObject route=routes.getJSONObject(i); if (!"local".equals(route.optString("kind"))) continue;
+-            URI address=new URI("tcp://"+route.getString("addr")); if (address.getHost()==null || address.getPort()<1) continue;
+-            ComputerDetails.AddressTuple tuple=new ComputerDetails.AddressTuple(address.getHost(),address.getPort());
+-            NvHTTP http = new NvHTTP(tuple,grant.getInt("https_port"),"0123456789ABCDEF",pin,crypto,grant.getString("token"));
+-            ComputerDetails pc;
+-            try { pc=http.getComputerDetails(false); } catch (IOException e) { continue; }
+-            pc.activeAddress=tuple; pc.serverCert=pin; pc.httpsPort=grant.getInt("https_port");
+-            NvApp app=pc.runningGameId != 0 ? http.getAppById(pc.runningGameId) : http.getAppByName("Desktop");
+-            if (app==null) throw new IOException("主机已验证，但未找到 Desktop 桌面应用");
+-            Intent intent=ServerHelper.createStartIntent(this,app,pc,"0123456789ABCDEF");
+-            intent.putExtra(Game.EXTRA_ACCOUNT_TICKET,grant.getString("token")); return intent;
+-        }
+-        throw new IOException("设备已在线，但未能通过局域网直连并验证其证书。请检查网络和 Windows 被控端；本版本不会转中继。");
+-    }
+ }
+diff --git a/app/src/main/java/com/limelight/poca/AccountGame.java b/app/src/main/java/com/limelight/poca/AccountGame.java
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/java/com/limelight/poca/AccountGame.java
+@@ -0,0 +1,75 @@
++package com.limelight.poca;
++
++import android.content.Intent;
++import android.content.res.Configuration;
++import android.os.Build;
++import android.widget.FrameLayout;
++import android.widget.Toast;
++
++import com.limelight.Game;
++import com.limelight.R;
++import com.limelight.preferences.PreferenceConfiguration;
++
++import java.util.Locale;
++
++/** A standard (not singleTask) private Game activity so results go only to its coordinator. */
++public final class AccountGame extends Game implements SessionToolbar.Actions {
++    private StreamProfile profile;
++    private SessionToolbar toolbar;
++    private boolean muted, perf, switching;
++    private int targetKbps;
++    private String targetPicture;
++
++    @Override protected void configureSessionPreferences(PreferenceConfiguration p) {
++        Intent i=getIntent();
++        profile = new StreamProfile(i.getIntExtra(AccountStreamActivity.SIZE,0), i.getIntExtra(AccountStreamActivity.RATE,0));
++        p.width=profile.width(p.width); p.height=profile.height(p.height); targetKbps=p.bitrate=profile.bitrate(p.bitrate);
++        targetPicture=p.width + " × " + p.height;
++        muted=i.getBooleanExtra(AccountStreamActivity.MUTED,false);
++        perf=p.enablePerfOverlay=i.getBooleanExtra(AccountStreamActivity.PERF,p.enablePerfOverlay);
++    }
++    @Override protected boolean initiallyMuted() { return muted; }
++    @Override protected void streamReady() {
++        if (isFinishing() || isDestroyed()) return;
++        if (toolbar == null) toolbar = new SessionToolbar((FrameLayout)findViewById(R.id.surfaceView).getParent(),this);
++        toolbar.visible(!pip());
++    }
++    @Override protected void streamError(boolean accessDenied) {
++        if (!switching && accessDenied) setResult(AccountStreamActivity.DENIED);
++        else if (!switching && getIntent().getBooleanExtra(AccountStreamActivity.TRIAL,false)) setResult(AccountStreamActivity.FAILED);
++        if (toolbar!=null) toolbar.visible(false);
++    }
++    private boolean pip() { return Build.VERSION.SDK_INT >= 26 && isInPictureInPictureMode(); }
++    @Override public void onConfigurationChanged(Configuration c) {
++        super.onConfigurationChanged(c);
++        if (toolbar!=null) toolbar.visible(!pip() && !switching && streamIsConnected());
++    }
++    @Override protected void onStop() { if (toolbar!=null) toolbar.visible(false); super.onStop(); }
++    @Override protected void onDestroy() { if (toolbar!=null) { toolbar.detach(); toolbar=null; } super.onDestroy(); }
++    @Override public StreamProfile profile() { return profile; }
++    @Override public String metrics() {
++        String picture=observedPicture(); int kbps=observedVideoKbps();
++        return "解码画面："+(picture==null?"等待解码器报告":picture)+(targetPicture.equals(picture)?"":"（请求 "+targetPicture+"）")+"\n目标码率："+mbps(targetKbps)+
++                "　视频实收："+(kbps<0?"等待读数":mbps(kbps));
++    }
++    private String mbps(int kbps) { return String.format(Locale.ROOT,"%.1f Mbps",kbps/1000.0); }
++    @Override public boolean muted() { return muted; }
++    @Override public void toggleMute() {
++        if (streamIsConnected() && setLocalMute(!muted)) muted=!muted;
++        else Toast.makeText(this,"音轨尚未就绪，未更改静音状态。",Toast.LENGTH_SHORT).show();
++    }
++    @Override public boolean perf() { return perf; }
++    @Override public void togglePerf() { perf=!perf; showSessionPerformance(perf); }
++    @Override public void keyboard() { if (streamIsConnected() && !isFinishing()) toggleKeyboard(); }
++    @Override public void apply(StreamProfile next) {
++        if (switching || !streamIsConnected() || profile.matches(next)) return;
++        switching=true; toolbar.visible(false);
++        Toast.makeText(this,"正在结束旧串流，将用新画质连接同一台电脑…",Toast.LENGTH_SHORT).show();
++        // Do not return CHANGE until native cleanup has finished; the next grant replaces the old one.
++        stopConnection(() -> {
++            setResult(AccountStreamActivity.CHANGE,new Intent().putExtra(AccountStreamActivity.SIZE,next.size)
++                    .putExtra(AccountStreamActivity.RATE,next.rate).putExtra(AccountStreamActivity.MUTED,muted)
++                    .putExtra(AccountStreamActivity.PERF,perf)); finish();
++        });
++    }
++}
+diff --git a/app/src/main/java/com/limelight/poca/AccountStreamActivity.java b/app/src/main/java/com/limelight/poca/AccountStreamActivity.java
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/java/com/limelight/poca/AccountStreamActivity.java
+@@ -0,0 +1,129 @@
++package com.limelight.poca;
++
++import android.app.Activity;
++import android.content.Intent;
++import android.content.SharedPreferences;
++import android.os.Bundle;
++import android.view.Gravity;
++import android.view.View;
++import android.widget.Button;
++import android.widget.LinearLayout;
++import android.widget.TextView;
++
++import java.util.concurrent.ExecutorService;
++import java.util.concurrent.Executors;
++import java.util.concurrent.Future;
++
++/** Foreground-only coordinator. A quality change is a new, fully authorized stream to the same device. */
++public class AccountStreamActivity extends Activity {
++    private static final int PLAY = 1;
++    static final int CHANGE = RESULT_FIRST_USER, FAILED = RESULT_FIRST_USER + 1, DENIED = RESULT_FIRST_USER + 2;
++    static final String SIZE = "poca.profile.size", RATE = "poca.profile.rate", TRIAL = "poca.profile.trial";
++    static final String MUTED = "poca.stream.muted", PERF = "poca.stream.perf";
++    private final ExecutorService io = Executors.newSingleThreadExecutor();
++    private final StreamProfile.Trial trial = new StreamProfile.Trial();
++    private SharedPreferences account;
++    private String service, user, bearer;
++    private long device;
++    private boolean foreground, pending = true, playing, muted;
++    private Boolean performance;
++    private int generation;
++    private Future<?> job;
++    private TextView status;
++    private Button retry, restore;
++
++    static Intent open(Activity parent, long id, String service, String user, String name) {
++        return new Intent(parent, AccountStreamActivity.class).putExtra("device", id)
++                .putExtra("origin", service).putExtra("principal", user).putExtra("label", name);
++    }
++    @Override public void onCreate(Bundle saved) {
++        super.onCreate(saved);
++        // Do not replay a grant, or restore credentials from a Bundle, after process death.
++        if (saved != null) { finish(); return; }
++        account = getSharedPreferences("poca_account", MODE_PRIVATE);
++        service = getIntent().getStringExtra("origin"); user = getIntent().getStringExtra("principal");
++        device = getIntent().getLongExtra("device", 0); bearer = account.getString("bearer", "");
++        if (device <= 0 || !sameLogin()) { finish(); return; }
++        LinearLayout box = new LinearLayout(this);
++        box.setOrientation(LinearLayout.VERTICAL); box.setGravity(Gravity.CENTER);
++        int pad = (int)(24 * getResources().getDisplayMetrics().density);
++        box.setPadding(pad,pad,pad,pad); setContentView(box);
++        TextView title = new TextView(this); title.setTextSize(21); title.setText(getIntent().getStringExtra("label")); box.addView(title);
++        status = new TextView(this); status.setGravity(Gravity.CENTER); status.setPadding(0,pad/2,0,pad/2);
++        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE); box.addView(status);
++        retry = action(box, "重试连接", this::queue);
++        restore = action(box, "用上次画质重连", () -> { if (trial.restore()) queue(); });
++        action(box, "返回设备列表", this::finish);
++        message("准备连接…", false, false);
++    }
++    private Button action(LinearLayout box, String text, Runnable fn) {
++        Button b = new Button(this); b.setText(text); b.setOnClickListener(v -> fn.run()); box.addView(b); return b;
++    }
++    private boolean sameLogin() {
++        return service != null && user != null && !bearer.isEmpty() && service.equals(account.getString("server", null)) &&
++                user.equals(account.getString("user", null)) && bearer.equals(account.getString("bearer", null));
++    }
++    private void message(String s, boolean canRetry, boolean canRestore) {
++        status.setText(s); retry.setVisibility(canRetry ? View.VISIBLE : View.GONE);
++        restore.setVisibility(canRestore && trial.previous != null ? View.VISIBLE : View.GONE);
++    }
++    @Override protected void onResume() { super.onResume(); foreground = true; if (pending && !isFinishing()) queue(); }
++    @Override protected void onPause() {
++        foreground = false;
++        if (job != null) {
++            ++generation; job.cancel(true); job = null; pending = false;
++            message("连接请求已取消。回到前台后可重试。", true, true);
++        }
++        super.onPause();
++    }
++    @Override protected void onDestroy() { ++generation; io.shutdownNow(); super.onDestroy(); }
++    private void queue() {
++        pending = true;
++        if (!foreground || isFinishing() || playing || job != null) return;
++        pending = false;
++        if (!sameLogin()) { message("登录状态已改变，请返回设备列表。", false, false); return; }
++        message(trial.previous == null ? "正在授权并连接局域网设备…" : "正在为同一台设备申请新票据并切换画质…", false, false);
++        final int request = ++generation;
++        job = io.submit(() -> {
++            try {
++                Intent intent = authorize();
++                runOnUiThread(() -> {
++                    if (!current(request)) return;
++                    job = null;
++                    if (!sameLogin()) { message("登录状态已改变，请返回设备列表。", false, false); return; }
++                    intent.putExtra(SIZE, trial.current.size).putExtra(RATE, trial.current.rate)
++                            .putExtra(TRIAL, trial.previous != null).putExtra(MUTED, muted);
++                    if (performance != null) intent.putExtra(PERF, performance.booleanValue());
++                    playing = true; startActivityForResult(intent, PLAY);
++                });
++            } catch (Exception e) {
++                runOnUiThread(() -> {
++                    if (!current(request)) return;
++                    job = null;
++                    boolean denied = AccountStreamLaunch.denied(e);
++                    String reason = e instanceof java.io.IOException ? e.getMessage() : null;
++                    message((reason == null ? "连接失败，请检查被控端。" : reason) + (denied ? "\n请返回设备列表确认账号及授权。" : ""), !denied, !denied);
++                });
++            }
++        });
++    }
++    Intent authorize() throws Exception { return AccountStreamLaunch.authorize(this, service, bearer, device); }
++    private boolean current(int request) { return foreground && !isFinishing() && !isDestroyed() && generation == request; }
++    @Override protected void onActivityResult(int request, int result, Intent data) {
++        super.onActivityResult(request, result, data);
++        if (request != PLAY || !playing) return;
++        playing = false;
++        if (result == CHANGE && data != null) {
++            int size = data.getIntExtra(SIZE, -1), rate = data.getIntExtra(RATE, -1);
++            if (size < 0 || size >= StreamProfile.sizes() || rate < 0 || rate >= StreamProfile.rates()) { finish(); return; }
++            StreamProfile next = new StreamProfile(size, rate);
++            if (!trial.change(next)) { finish(); return; }
++            muted = data.getBooleanExtra(MUTED, false); performance = data.getBooleanExtra(PERF, false);
++            queue(); // onResume starts it if the result arrived before the window resumed
++        } else if (result == DENIED) {
++            message("被控端未接受本次授权，请返回设备列表。", false, false);
++        } else if (result == FAILED && trial.previous != null) {
++            message("新的串流未能正常运行。原串流设置未被修改，可用上次画质重连。", false, true);
++        } else finish();
++    }
++}
+diff --git a/app/src/main/java/com/limelight/poca/AccountStreamLaunch.java b/app/src/main/java/com/limelight/poca/AccountStreamLaunch.java
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/java/com/limelight/poca/AccountStreamLaunch.java
+@@ -0,0 +1,65 @@
++package com.limelight.poca;
++
++import android.app.Activity;
++import android.content.Intent;
++import android.util.Base64;
++import com.limelight.Game;
++import com.limelight.binding.PlatformBinding;
++import com.limelight.nvstream.http.ComputerDetails;
++import com.limelight.nvstream.http.HostHttpResponseException;
++import com.limelight.nvstream.http.LimelightCryptoProvider;
++import com.limelight.nvstream.http.NvApp;
++import com.limelight.nvstream.http.NvHTTP;
++import com.limelight.utils.ServerHelper;
++import java.io.ByteArrayInputStream;
++import java.net.URI;
++import java.security.MessageDigest;
++import java.security.cert.CertificateFactory;
++import java.security.cert.X509Certificate;
++import java.io.IOException;
++import org.json.JSONArray;
++import org.json.JSONObject;
++
++/** Resolve an account device afresh; never reuse a previous route, pin or ticket. */
++final class AccountStreamLaunch {
++    private AccountStreamLaunch() {}
++    static boolean denied(Exception e) {
++        if (e instanceof PocaClient.ApiError) {
++            int code=((PocaClient.ApiError)e).code;
++            return code==401 || code==403 || code==404;
++        }
++        if (e instanceof HostHttpResponseException) {
++            int code=((HostHttpResponseException)e).getErrorCode();
++            return code==401 || code==403;
++        }
++        return false;
++    }
++    static Intent authorize(Activity parent, String service, String bearer, long id) throws Exception {
++        LimelightCryptoProvider crypto = PlatformBinding.getCryptoProvider(parent);
++        byte[] digest = MessageDigest.getInstance("SHA-256").digest(crypto.getClientCertificate().getEncoded());
++        StringBuilder fingerprint = new StringBuilder();
++        for (byte v : digest) fingerprint.append(Character.forDigit((v >>> 4)&15,16)).append(Character.forDigit(v&15,16));
++        if (Thread.currentThread().isInterrupted()) throw new IOException("连接请求已取消");
++        JSONObject grant = new PocaClient(service).grant(id,fingerprint.toString(),bearer);
++        X509Certificate pin = (X509Certificate) CertificateFactory.getInstance("X.509").generateCertificate(
++                new ByteArrayInputStream(Base64.decode(grant.getString("server_cert_der"),Base64.DEFAULT)));
++        JSONArray routes = grant.getJSONArray("candidates");
++        for (int i=0;i<routes.length();i++) {
++            if (Thread.currentThread().isInterrupted()) throw new IOException("连接请求已取消");
++            JSONObject route=routes.getJSONObject(i); if (!"local".equals(route.optString("kind"))) continue;
++            URI address=new URI("tcp://"+route.getString("addr")); if (address.getHost()==null || address.getPort()<1) continue;
++            ComputerDetails.AddressTuple tuple=new ComputerDetails.AddressTuple(address.getHost(),address.getPort());
++            NvHTTP http = new NvHTTP(tuple,grant.getInt("https_port"),"0123456789ABCDEF",pin,crypto,grant.getString("token"));
++            ComputerDetails pc;
++            try { pc=http.getComputerDetails(false); }
++            catch (IOException e) { if (denied(e)) throw e; continue; }
++            pc.activeAddress=tuple; pc.serverCert=pin; pc.httpsPort=grant.getInt("https_port");
++            NvApp app=pc.runningGameId != 0 ? http.getAppById(pc.runningGameId) : http.getAppByName("Desktop");
++            if (app==null) throw new IOException("主机已验证，但未找到 Desktop 桌面应用");
++            Intent intent=ServerHelper.createStartIntent(parent,app,pc,"0123456789ABCDEF");
++            intent.setClass(parent, AccountGame.class);
++            intent.putExtra(Game.EXTRA_ACCOUNT_TICKET,grant.getString("token")); return intent;
++        }
++        throw new IOException("设备已在线，但未能通过局域网直连并验证其证书。请检查网络和 Windows 被控端；本版本不会转中继。");
++    }
++}
+diff --git a/app/src/main/java/com/limelight/poca/SessionToolbar.java b/app/src/main/java/com/limelight/poca/SessionToolbar.java
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/java/com/limelight/poca/SessionToolbar.java
+@@ -0,0 +1,173 @@
++package com.limelight.poca;
++
++import android.app.Dialog;
++import android.content.Context;
++import android.graphics.Color;
++import android.graphics.drawable.ColorDrawable;
++import android.graphics.drawable.GradientDrawable;
++import android.os.Build;
++import android.view.DisplayCutout;
++import android.view.Gravity;
++import android.view.MotionEvent;
++import android.view.View;
++import android.view.ViewConfiguration;
++import android.view.Window;
++import android.view.WindowInsets;
++import android.view.WindowManager;
++import android.widget.AdapterView;
++import android.widget.ArrayAdapter;
++import android.widget.Button;
++import android.widget.FrameLayout;
++import android.widget.LinearLayout;
++import android.widget.ScrollView;
++import android.widget.Spinner;
++import android.widget.TextView;
++
++/** In-window controls. Only the handle intercepts stream touches while collapsed. */
++final class SessionToolbar {
++    interface Actions {
++        StreamProfile profile();
++        String metrics();
++        boolean muted();
++        void toggleMute();
++        boolean perf();
++        void togglePerf();
++        void keyboard();
++        void apply(StreamProfile profile);
++    }
++    private final FrameLayout frame;
++    private final Actions actions;
++    private final Button handle;
++    private Dialog panel;
++    private TextView stats;
++    private int size, rate;
++    private float xFraction = 1f, yFraction = 0.35f;
++    private final View.OnLayoutChangeListener relayout = (v,l,t,r,b,ol,ot,or,ob) -> {
++        if (r-l != or-ol || b-t != ob-ot) { position(); resizePanel(); }
++    };
++    private final Runnable refresh = new Runnable() {
++        @Override public void run() {
++            if (panel == null || stats == null) return;
++            String text = actions.metrics();
++            if (!text.contentEquals(stats.getText())) stats.setText(text);
++            stats.postDelayed(this, 1000);
++        }
++    };
++
++    SessionToolbar(FrameLayout frame, Actions actions) {
++        this.frame = frame; this.actions = actions;
++        handle = new Button(frame.getContext()); handle.setAllCaps(false); handle.setText("工具");
++        handle.setTextColor(Color.WHITE); handle.setTextSize(14); handle.setPadding(0,0,0,0);
++        handle.setBackground(shape(0xe1263547, 22));
++        handle.setContentDescription("会话工具，点按展开，拖动移位");
++        handle.setOnClickListener(v -> open());
++        handle.setOnTouchListener(new View.OnTouchListener() {
++            float downX, downY, startX, startY;
++            boolean moved, cancelled;
++            final int slop = ViewConfiguration.get(frame.getContext()).getScaledTouchSlop();
++            @Override public boolean onTouch(View v, MotionEvent e) {
++                switch (e.getActionMasked()) {
++                    case MotionEvent.ACTION_DOWN:
++                        downX=e.getRawX(); downY=e.getRawY(); startX=v.getX(); startY=v.getY();
++                        moved=cancelled=false; v.setPressed(true); return true;
++                    case MotionEvent.ACTION_POINTER_DOWN: cancelled=true; v.setPressed(false); return true;
++                    case MotionEvent.ACTION_MOVE:
++                        if (cancelled) return true;
++                        float dx=e.getRawX()-downX, dy=e.getRawY()-downY;
++                        if (!moved && dx*dx+dy*dy > slop*slop) { moved=true; v.setPressed(false); }
++                        if (moved) move(startX+dx, startY+dy);
++                        return true;
++                    case MotionEvent.ACTION_UP: v.setPressed(false); if (!moved && !cancelled) v.performClick(); return true;
++                    case MotionEvent.ACTION_CANCEL: v.setPressed(false); cancelled=true; return true;
++                    default: return true;
++                }
++            }
++        });
++        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(64),dp(48),Gravity.TOP|Gravity.LEFT);
++        frame.addView(handle,lp); frame.addOnLayoutChangeListener(relayout); handle.post(this::position);
++    }
++    private int dp(int n) { return Math.round(n*frame.getResources().getDisplayMetrics().density); }
++    private GradientDrawable shape(int color, int radius) {
++        GradientDrawable d=new GradientDrawable(); d.setColor(color); d.setCornerRadius(dp(radius)); return d;
++    }
++    private int inset(int side) {
++        if (Build.VERSION.SDK_INT >= 28) {
++            WindowInsets insets = frame.getRootWindowInsets(); DisplayCutout c = insets == null ? null : insets.getDisplayCutout();
++            if (c != null) return side==0?c.getSafeInsetLeft():side==1?c.getSafeInsetRight():side==2?c.getSafeInsetTop():c.getSafeInsetBottom();
++        }
++        return 0;
++    }
++    private float left() { return dp(6)+inset(0); }
++    private float top() { return dp(6)+inset(2); }
++    private float travelX() { return Math.max(0, frame.getWidth()-left()-dp(70)-inset(1)); }
++    private float travelY() { return Math.max(0, frame.getHeight()-top()-dp(54)-inset(3)); }
++    private static float unit(float value) { return Math.max(0,Math.min(1,value)); }
++    private void move(float x,float y) {
++        if (travelX()>0) xFraction=unit((x-left())/travelX());
++        if (travelY()>0) yFraction=unit((y-top())/travelY());
++        position();
++    }
++    private void position() { handle.setX(left()+xFraction*travelX()); handle.setY(top()+yFraction*travelY()); }
++    void visible(boolean visible) { if (!visible) close(); handle.setVisibility(visible?View.VISIBLE:View.GONE); if (visible) handle.bringToFront(); }
++    void close() { if (panel!=null) panel.dismiss(); }
++    void detach() { close(); frame.removeOnLayoutChangeListener(relayout); frame.removeView(handle); }
++
++    private TextView label(LinearLayout box, String text, int sp, int color) {
++        TextView v=new TextView(box.getContext()); v.setText(text); v.setTextSize(sp); v.setTextColor(color); box.addView(v); return v;
++    }
++    private Button button(LinearLayout box,String text,Runnable action) {
++        Button b = new Button(box.getContext()); b.setAllCaps(false); b.setText(text); b.setTextSize(14);
++        b.setMinWidth(0); b.setMinimumWidth(0); b.setPadding(dp(6),0,dp(6),0); b.setOnClickListener(v -> action.run());
++        if (box.getOrientation()==LinearLayout.HORIZONTAL) box.addView(b,new LinearLayout.LayoutParams(0,dp(48),1));
++        else box.addView(b); return b;
++    }
++    private interface Selection { void select(int index); }
++    private void picker(LinearLayout box, String title, String[] labels, int index, Selection listener) {
++        LinearLayout row = new LinearLayout(box.getContext()); row.setGravity(Gravity.CENTER_VERTICAL); box.addView(row);
++        label(row,title,14,Color.WHITE);
++        Spinner spinner = new Spinner(box.getContext(),Spinner.MODE_DROPDOWN); spinner.setContentDescription(title);
++        ArrayAdapter<String> options = new ArrayAdapter<>(box.getContext(),android.R.layout.simple_spinner_item,labels);
++        options.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item); spinner.setAdapter(options);
++        row.addView(spinner,new LinearLayout.LayoutParams(0,dp(48),1)); spinner.setSelection(index);
++        spinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
++            public void onItemSelected(AdapterView<?> p,View v,int i,long id) { listener.select(i); }
++            public void onNothingSelected(AdapterView<?> p) {}
++        });
++    }
++    private void resizePanel() {
++        if (panel == null || frame.getWidth()==0 || frame.getHeight()==0) return;
++        Window w=panel.getWindow(); WindowManager.LayoutParams lp=w.getAttributes();
++        lp.width=Math.max(1,Math.min(dp(364),frame.getWidth()-dp(16)-inset(0)-inset(1)));
++        lp.height=Math.max(1,Math.min(dp(440),frame.getHeight()-dp(16)-inset(2)-inset(3)));
++        lp.gravity=Gravity.CENTER_VERTICAL | (xFraction>=.5f?Gravity.RIGHT:Gravity.LEFT);
++        lp.x=dp(8)+(xFraction>=.5f?inset(1):inset(0)); w.setAttributes(lp);
++    }
++    private void open() {
++        if (panel != null || !handle.isShown()) return;
++        final Dialog dialog = new Dialog(frame.getContext(),android.R.style.Theme_Material_Dialog_NoActionBar);
++        final Context themed = dialog.getContext(); panel=dialog;
++        ScrollView scroll = new ScrollView(themed); scroll.setBackground(shape(0xff1d2836,16));
++        LinearLayout box=new LinearLayout(themed); box.setPadding(dp(16),dp(12),dp(16),dp(12)); box.setOrientation(LinearLayout.VERTICAL); scroll.addView(box);
++        label(box,"会话工具",20,Color.WHITE); stats=label(box,"",14,0xffb8daed); stats.setPadding(0,dp(4),0,dp(8));
++        LinearLayout row=new LinearLayout(themed); box.addView(row);
++        Button mute=button(row,"",actions::toggleMute); mute.setText(actions.muted()?"恢复声音":"串流静音");
++        mute.setOnClickListener(v -> { actions.toggleMute(); mute.setText(actions.muted()?"恢复声音":"串流静音"); });
++        button(row,"键盘",() -> { close(); handle.post(actions::keyboard); });
++        Button perf=button(row,"",actions::togglePerf); perf.setText(actions.perf()?"隐藏性能":"显示性能");
++        perf.setOnClickListener(v -> { actions.togglePerf(); perf.setText(actions.perf()?"隐藏性能":"显示性能"); });
++        size=actions.profile().size; rate=actions.profile().rate;
++        String[] sizes=new String[StreamProfile.sizes()], rates=new String[StreamProfile.rates()];
++        for(int i=0;i<sizes.length;i++) sizes[i]=StreamProfile.sizeLabel(i);
++        for(int i=0;i<rates.length;i++) rates[i]=StreamProfile.rateLabel(i);
++        Button apply=new Button(themed); apply.setAllCaps(false); apply.setText("应用画质 · 短暂重连"); apply.setEnabled(false);
++        Runnable changed=() -> apply.setEnabled(!actions.profile().matches(new StreamProfile(size,rate)));
++        picker(box,"分辨率",sizes,size,i->{size=i;changed.run();}); picker(box,"目标码率",rates,rate,i->{rate=i;changed.run();});
++        box.addView(apply); apply.setOnClickListener(v -> { StreamProfile next=new StreamProfile(size,rate); close(); actions.apply(next); });
++        label(box,"仅更改本次会话，不修改全局设置。当前被控端尚未提供切屏、虚拟屏和隐私屏控制。",13,0xffb9c7d5);
++        button(box,"收起工具栏",this::close);
++        dialog.setContentView(scroll); dialog.setCanceledOnTouchOutside(true);
++        Window w=dialog.getWindow(); w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT)); w.setDimAmount(.20f);
++        dialog.setOnDismissListener(d -> { if (stats!=null) stats.removeCallbacks(refresh); stats=null; panel=null; });
++        dialog.show(); resizePanel(); refresh.run();
++    }
++}
+diff --git a/app/src/main/java/com/limelight/poca/StreamProfile.java b/app/src/main/java/com/limelight/poca/StreamProfile.java
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/java/com/limelight/poca/StreamProfile.java
+@@ -0,0 +1,42 @@
++package com.limelight.poca;
++
++/** Only the account session owns these overrides. Index 0 preserves the user's original setting. */
++public final class StreamProfile {
++    private static final int[] WIDTH = {0, 1280, 1920, 2560, 3840};
++    private static final int[] HEIGHT = {0, 720, 1080, 1440, 2160};
++    private static final int[] KBPS = {0, 5000, 10000, 20000, 40000, 80000};
++    public static final StreamProfile INITIAL = new StreamProfile(0, 0);
++    public final int size, rate;
++
++    public StreamProfile(int size, int rate) {
++        if (size < 0 || size >= WIDTH.length || rate < 0 || rate >= KBPS.length)
++            throw new IllegalArgumentException("Invalid session profile");
++        this.size = size;
++        this.rate = rate;
++    }
++    public int width(int original) { return size == 0 ? original : WIDTH[size]; }
++    public int height(int original) { return size == 0 ? original : HEIGHT[size]; }
++    public int bitrate(int original) { return rate == 0 ? original : KBPS[rate]; }
++    public static int sizes() { return WIDTH.length; }
++    public static int rates() { return KBPS.length; }
++    public static String sizeLabel(int i) { return i == 0 ? "沿用串流设置" : WIDTH[i] + " × " + HEIGHT[i]; }
++    public static String rateLabel(int i) { return i == 0 ? "沿用串流设置" : (KBPS[i] / 1000) + " Mbps"; }
++    public boolean matches(StreamProfile other) { return other != null && size == other.size && rate == other.rate; }
++
++    /** A previous setting is recoverable only after a running stream explicitly requests a change. */
++    static final class Trial {
++        StreamProfile current = INITIAL, previous;
++        boolean change(StreamProfile next) {
++            if (current.matches(next)) return false;
++            previous = current;
++            current = next;
++            return true;
++        }
++        boolean restore() {
++            if (previous == null) return false;
++            current = previous;
++            previous = null;
++            return true;
++        }
++    }
++}
+diff --git a/app/src/main/java/com/limelight/preferences/PreferenceConfiguration.java b/app/src/main/java/com/limelight/preferences/PreferenceConfiguration.java
+--- a/app/src/main/java/com/limelight/preferences/PreferenceConfiguration.java
++++ b/app/src/main/java/com/limelight/preferences/PreferenceConfiguration.java
+@@ -135,7 +135,7 @@
+     public boolean showGuideButton;
+     public boolean enableHdr;
+     public boolean enablePip;
+-    public boolean enablePerfOverlay;
++    public volatile boolean enablePerfOverlay; // In-session toggle read by the decoder thread.
+     public boolean enableLatencyToast;
+     public boolean bindAllUsb;
+     public boolean mouseEmulation;
+diff --git a/app/src/test/java/com/limelight/binding/audio/SessionAudioTest.java b/app/src/test/java/com/limelight/binding/audio/SessionAudioTest.java
+new file mode 100644
+--- /dev/null
++++ b/app/src/test/java/com/limelight/binding/audio/SessionAudioTest.java
+@@ -0,0 +1,25 @@
++package com.limelight.binding.audio;
++
++import android.app.Application;
++import android.content.Context;
++import android.media.AudioManager;
++import com.limelight.nvstream.jni.MoonBridge;
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.RuntimeEnvironment;
++import org.robolectric.annotation.Config;
++import static org.junit.Assert.*;
++
++@RunWith(RobolectricTestRunner.class)
++@Config(sdk=28, application=Application.class)
++public class SessionAudioTest {
++    @Test public void muteIsTrackLocalAndCannotReportSuccessBeforeSetupOrAfterRelease() {
++        Context ctx=RuntimeEnvironment.getApplication(); AudioManager mixer=(AudioManager)ctx.getSystemService(Context.AUDIO_SERVICE);
++        int media=mixer.getStreamVolume(AudioManager.STREAM_MUSIC);
++        AndroidAudioRenderer renderer=new AndroidAudioRenderer(ctx,false,true);
++        assertFalse(renderer.setMuted(true)); assertEquals(0,renderer.setup(new MoonBridge.AudioConfiguration(2,3),48000,240));
++        assertTrue(renderer.setMuted(false)); assertTrue(renderer.setMuted(true)); assertEquals(media,mixer.getStreamVolume(AudioManager.STREAM_MUSIC));
++        renderer.cleanup(); assertFalse(renderer.setMuted(false));
++    }
++}
+diff --git a/app/src/test/java/com/limelight/binding/video/SessionVideoReadoutTest.java b/app/src/test/java/com/limelight/binding/video/SessionVideoReadoutTest.java
+new file mode 100644
+--- /dev/null
++++ b/app/src/test/java/com/limelight/binding/video/SessionVideoReadoutTest.java
+@@ -0,0 +1,28 @@
++package com.limelight.binding.video;
++
++import android.app.Application;
++import android.media.MediaFormat;
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.annotation.Config;
++import static org.junit.Assert.*;
++
++@RunWith(RobolectricTestRunner.class)
++@Config(sdk=28, application=Application.class)
++public class SessionVideoReadoutTest {
++    @Test public void reportsDecodedCropNotMacroblockPaddingOrRequestedSize() {
++        SessionVideoReadout readout=new SessionVideoReadout(); assertNull(readout.picture());
++        MediaFormat f=MediaFormat.createVideoFormat("video/avc",1920,1088);
++        f.setInteger("crop-left",0); f.setInteger("crop-right",1919); f.setInteger("crop-top",0); f.setInteger("crop-bottom",1079);
++        readout.output(f); assertEquals("1920 × 1080",readout.picture());
++        f.setInteger("crop-right",2000); readout.output(f); assertEquals("1920 × 1088",readout.picture());
++        readout.output(new MediaFormat()); assertNull(readout.picture());
++    }
++    @Test public void rateUsesPayloadAndElapsedTimeAndStaleSamplesAreNotShown() {
++        SessionVideoReadout readout=new SessionVideoReadout(); assertEquals(-1,readout.kbps(50));
++        readout.window(1500000,1200,2200); assertEquals(10000,readout.kbps(2300)); assertEquals(-1,readout.kbps(4800));
++        readout.window(12000,3600,5800); assertEquals(-1,readout.kbps(5800));
++        readout.window(125000,1000,6800); assertEquals(1000,readout.kbps(6800));
++    }
++}
+diff --git a/app/src/test/java/com/limelight/poca/AccountStreamFlowTest.java b/app/src/test/java/com/limelight/poca/AccountStreamFlowTest.java
+new file mode 100644
+--- /dev/null
++++ b/app/src/test/java/com/limelight/poca/AccountStreamFlowTest.java
+@@ -0,0 +1,110 @@
++package com.limelight.poca;
++
++import android.app.Activity;
++import android.app.Application;
++import android.content.Context;
++import android.content.Intent;
++import android.content.SharedPreferences;
++import android.os.Looper;
++import android.view.View;
++
++import org.junit.After;
++import org.junit.Before;
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.Robolectric;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.RuntimeEnvironment;
++import org.robolectric.android.controller.ActivityController;
++import org.robolectric.annotation.Config;
++import org.robolectric.shadows.ShadowActivity.IntentForResult;
++
++import java.util.concurrent.CountDownLatch;
++import java.util.concurrent.TimeUnit;
++import java.util.concurrent.atomic.AtomicInteger;
++import java.util.function.BooleanSupplier;
++
++import static org.junit.Assert.*;
++import static org.robolectric.Shadows.shadowOf;
++
++/** Exercises the real foreground coordinator. Only account/host I/O is replaced; no accounts or screens used. */
++@RunWith(RobolectricTestRunner.class)
++@Config(sdk=28, application=Application.class)
++public class AccountStreamFlowTest {
++    public static class Fixture extends AccountStreamActivity {
++        final AtomicInteger grants=new AtomicInteger(); volatile Exception deny; volatile CountDownLatch block;
++        @Override Intent authorize() throws Exception {
++            int grant=grants.incrementAndGet();
++            if (block!=null) block.await(5,TimeUnit.SECONDS);
++            if (deny!=null) throw deny;
++            return new Intent(this,AccountGame.class).putExtra("fixture-grant",grant);
++        }
++    }
++    private ActivityController<Fixture> owner;
++    private Fixture screen;
++    private SharedPreferences prefs;
++    @Before public void setup() {
++        Context ctx=RuntimeEnvironment.getApplication(); prefs=ctx.getSharedPreferences("poca_account",0);
++        prefs.edit().putString("server","https://account.invalid").putString("user","member").putString("bearer","fixture").commit();
++        Intent i=new Intent(ctx,Fixture.class).putExtra("device",42L).putExtra("label","Office")
++                .putExtra("origin","https://account.invalid").putExtra("principal","member");
++        owner=Robolectric.buildActivity(Fixture.class,i).create().start(); screen=owner.get();
++    }
++    @After public void cleanup() { if (screen.block!=null) screen.block.countDown(); owner.destroy(); }
++    private void until(BooleanSupplier check) throws Exception {
++        for(int i=0;i<250;i++) { shadowOf(Looper.getMainLooper()).idle(); if(check.getAsBoolean()) return; Thread.sleep(8); }
++        fail("Timed out waiting for fixture transition");
++    }
++    private IntentForResult launched() throws Exception {
++        final IntentForResult[] result={null}; until(() -> (result[0]=shadowOf(screen).getNextStartedActivityForResult())!=null);
++        return result[0];
++    }
++    private Intent change() { return new Intent().putExtra(AccountStreamActivity.SIZE,1).putExtra(AccountStreamActivity.RATE,2)
++                .putExtra(AccountStreamActivity.MUTED,true).putExtra(AccountStreamActivity.PERF,true); }
++    private View find(String name) { return SessionToolbarTest.find(screen.getWindow().getDecorView(),name); }
++    @Test public void switchGetsFreshGrantAndPreviousProfileRequiresExplicitRetry() throws Exception {
++        owner.resume(); IntentForResult first=launched(); owner.pause();
++        screen.onActivityResult(first.requestCode,AccountStreamActivity.CHANGE,change()); assertEquals(1,screen.grants.get());
++        owner.resume(); IntentForResult second=launched(); assertEquals(2,second.intent.getIntExtra("fixture-grant",0));
++        assertEquals(2,second.intent.getIntExtra(AccountStreamActivity.RATE,0)); assertTrue(second.intent.getBooleanExtra(AccountStreamActivity.MUTED,false));
++        owner.pause(); screen.onActivityResult(second.requestCode,AccountStreamActivity.FAILED,null); owner.resume();
++        assertEquals(2,screen.grants.get()); assertEquals(View.VISIBLE,find("用上次画质重连").getVisibility());
++        find("用上次画质重连").performClick(); IntentForResult restored=launched(); assertEquals(0,restored.intent.getIntExtra(AccountStreamActivity.SIZE,-1));
++        assertFalse(restored.intent.getBooleanExtra(AccountStreamActivity.TRIAL,true));
++        owner.pause(); screen.onActivityResult(restored.requestCode,Activity.RESULT_CANCELED,null); assertTrue(screen.isFinishing());
++        assertEquals(3,screen.grants.get());
++    }
++    @Test public void deniedGrantNeverLaunchesCachedDeviceOrOffersFallback() throws Exception {
++        owner.resume(); IntentForResult first=launched(); owner.pause(); screen.deny=new PocaClient.ApiError(403,"HTTP 403");
++        screen.onActivityResult(first.requestCode,AccountStreamActivity.CHANGE,change()); owner.resume();
++        until(() -> find("HTTP 403\n请返回设备列表确认账号及授权。")!=null);
++        assertEquals(View.GONE,find("用上次画质重连").getVisibility()); assertEquals(View.GONE,find("重试连接").getVisibility());
++        assertNull(shadowOf(screen).getNextStartedActivityForResult());
++    }
++    @Test public void hostDenialDuringNativeStartDoesNotOfferThePreviousProfile() throws Exception {
++        owner.resume(); IntentForResult first=launched(); owner.pause(); screen.onActivityResult(first.requestCode,AccountStreamActivity.CHANGE,change());
++        owner.resume(); IntentForResult changed=launched(); owner.pause(); screen.onActivityResult(changed.requestCode,AccountStreamActivity.DENIED,null); owner.resume();
++        assertNotNull(find("被控端未接受本次授权，请返回设备列表。")); assertEquals(View.GONE,find("用上次画质重连").getVisibility());
++        assertEquals(2,screen.grants.get()); assertNull(shadowOf(screen).getNextStartedActivityForResult());
++        assertTrue(AccountStreamLaunch.denied(new com.limelight.nvstream.http.HostHttpResponseException(403,"fixture")));
++        assertFalse(AccountStreamLaunch.denied(new java.io.IOException("offline")));
++    }
++    @Test public void restoringOldGameIntentFinishesBeforeNativeOrNetworkStartup() {
++        Intent stale=new Intent(RuntimeEnvironment.getApplication(),AccountGame.class)
++                .putExtra(com.limelight.Game.EXTRA_ACCOUNT_TICKET,"expired-fixture");
++        ActivityController<AccountGame> game=Robolectric.buildActivity(AccountGame.class,stale).create(new android.os.Bundle());
++        assertTrue(game.get().isFinishing());
++        game.get().onConfigurationChanged(new android.content.res.Configuration());
++        game.destroy();
++    }
++    @Test public void accountChangeBeforeRestartDoesNotMintAnotherGrant() throws Exception {
++        owner.resume(); IntentForResult first=launched(); owner.pause(); prefs.edit().putString("server","https://different.invalid").commit();
++        screen.onActivityResult(first.requestCode,AccountStreamActivity.CHANGE,change()); owner.resume();
++        assertNotNull(find("登录状态已改变，请返回设备列表。")); assertEquals(1,screen.grants.get()); assertNull(shadowOf(screen).getNextStartedActivityForResult());
++    }
++    @Test public void backgroundCancelsPendingLaunchWithoutAutomaticReplay() throws Exception {
++        screen.block=new CountDownLatch(1); owner.resume(); until(() -> screen.grants.get()==1); owner.pause();
++        screen.block.countDown(); owner.resume(); shadowOf(Looper.getMainLooper()).idle(); assertEquals(View.VISIBLE,find("重试连接").getVisibility());
++        assertNull(shadowOf(screen).getNextStartedActivityForResult()); assertEquals(1,screen.grants.get());
++    }
++}
+diff --git a/app/src/test/java/com/limelight/poca/SessionToolbarTest.java b/app/src/test/java/com/limelight/poca/SessionToolbarTest.java
+new file mode 100644
+--- /dev/null
++++ b/app/src/test/java/com/limelight/poca/SessionToolbarTest.java
+@@ -0,0 +1,103 @@
++package com.limelight.poca;
++
++import android.app.Activity;
++import android.app.Application;
++import android.app.Dialog;
++import android.os.Looper;
++import android.view.MotionEvent;
++import android.view.View;
++import android.view.ViewGroup;
++import android.widget.Button;
++import android.widget.FrameLayout;
++import android.widget.Spinner;
++import android.widget.TextView;
++
++import org.junit.After;
++import org.junit.Before;
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.Robolectric;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.android.controller.ActivityController;
++import org.robolectric.annotation.Config;
++import org.robolectric.shadows.ShadowDialog;
++
++import static org.junit.Assert.*;
++import static org.robolectric.Shadows.shadowOf;
++
++@RunWith(RobolectricTestRunner.class)
++@Config(sdk=28, application=Application.class)
++public class SessionToolbarTest implements SessionToolbar.Actions {
++    private ActivityController<Activity> owner;
++    private FrameLayout frame;
++    private SessionToolbar toolbar;
++    private StreamProfile applied;
++    private int keyboards, applies;
++    private boolean mute, perf;
++    @Override public StreamProfile profile() { return StreamProfile.INITIAL; }
++    @Override public String metrics() { return "解码画面：1280 × 720"; }
++    @Override public boolean muted() { return mute; }
++    @Override public void toggleMute() { mute=!mute; }
++    @Override public boolean perf() { return perf; }
++    @Override public void togglePerf() { perf=!perf; }
++    @Override public void keyboard() { keyboards++; }
++    @Override public void apply(StreamProfile p) { applied=p; applies++; }
++
++    @Before public void setup() {
++        owner=Robolectric.buildActivity(Activity.class).setup(); frame=new FrameLayout(owner.get()); owner.get().setContentView(frame);
++        toolbar=new SessionToolbar(frame,this); layoutFrame(800,420); shadowOf(Looper.getMainLooper()).idle();
++    }
++    @After public void cleanup() { toolbar.detach(); owner.pause().stop().destroy(); }
++    private void layoutFrame(int w,int h) {
++        frame.measure(View.MeasureSpec.makeMeasureSpec(w,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(h,View.MeasureSpec.EXACTLY));
++        frame.layout(0,0,w,h);
++    }
++    static View find(View v,String name) {
++        if (v instanceof TextView && name.contentEquals(((TextView)v).getText())) return v;
++        if (v.getContentDescription()!=null && name.contentEquals(v.getContentDescription())) return v;
++        if (v instanceof ViewGroup) for (int i=0;i<((ViewGroup)v).getChildCount();i++) {
++            View r=find(((ViewGroup)v).getChildAt(i),name); if (r!=null) return r;
++        }
++        return null;
++    }
++    static Spinner picker(View v,String desc) {
++        if (v instanceof Spinner && desc.contentEquals(v.getContentDescription())) return (Spinner)v;
++        if (v instanceof ViewGroup) for (int i=0;i<((ViewGroup)v).getChildCount();i++) {
++            Spinner r=picker(((ViewGroup)v).getChildAt(i),desc); if (r!=null) return r;
++        }
++        return null;
++    }
++    private View open() {
++        assertTrue(frame.getChildAt(0).performClick()); shadowOf(Looper.getMainLooper()).idle();
++        Dialog d=ShadowDialog.getLatestDialog(); assertTrue(d.isShowing()); return d.getWindow().getDecorView();
++    }
++    @Test public void panelDoesNotApplyUntilRequestedAndMuteDoesNotCloseIt() {
++        View card=open(); Button apply=(Button)find(card,"应用画质 · 短暂重连"); assertFalse(apply.isEnabled());
++        find(card,"串流静音").performClick(); assertTrue(mute); assertNotNull(find(card,"恢复声音"));
++        find(card,"显示性能").performClick(); assertTrue(perf); assertNotNull(find(card,"隐藏性能"));
++        assertNotNull(find(card,metrics()));
++        picker(card,"分辨率").setSelection(1); picker(card,"目标码率").setSelection(2); shadowOf(Looper.getMainLooper()).idle();
++        assertTrue(apply.isEnabled()); assertNull(applied); apply.performClick(); shadowOf(Looper.getMainLooper()).idle();
++        assertEquals(1,applies); assertEquals(1280,applied.width(1)); assertEquals(10000,applied.bitrate(1));
++        assertFalse(ShadowDialog.getLatestDialog().isShowing());
++    }
++    @Test public void closeAndPipDiscardEditsAndKeyboardNeverTriggersAReconnect() {
++        View card=open(); picker(card,"目标码率").setSelection(4); find(card,"收起工具栏").performClick();
++        shadowOf(Looper.getMainLooper()).idle(); assertNull(applied);
++        card=open(); assertEquals(0,picker(card,"目标码率").getSelectedItemPosition());
++        find(card,"键盘").performClick(); shadowOf(Looper.getMainLooper()).idle(); assertEquals(1,keyboards);
++        open(); toolbar.visible(false); shadowOf(Looper.getMainLooper()).idle(); assertFalse(ShadowDialog.getLatestDialog().isShowing());
++        assertEquals(View.GONE,frame.getChildAt(0).getVisibility()); assertNull(applied);
++    }
++    private void motion(View handle,int action,float x,float y) {
++        MotionEvent e=MotionEvent.obtain(10,20,action,x,y,0); try { handle.dispatchTouchEvent(e); } finally { e.recycle(); }
++    }
++    @Test public void dragClampsAfterResizeAndDoesNotClickOrCoverTheStream() {
++        assertEquals(1,frame.getChildCount()); View handle=frame.getChildAt(0);
++        motion(handle,MotionEvent.ACTION_DOWN,500,100); motion(handle,MotionEvent.ACTION_MOVE,-100,900); motion(handle,MotionEvent.ACTION_UP,-100,900);
++        assertNull(ShadowDialog.getLatestDialog()); assertTrue(handle.getX()>=0 && handle.getY()+handle.getHeight()<=frame.getHeight());
++        layoutFrame(320,200); assertTrue(handle.getX()+handle.getWidth()<=320 && handle.getY()+handle.getHeight()<=200);
++        motion(handle,MotionEvent.ACTION_DOWN,20,25); motion(handle,MotionEvent.ACTION_CANCEL,20,25); assertNull(ShadowDialog.getLatestDialog());
++        motion(handle,MotionEvent.ACTION_DOWN,20,25); motion(handle,MotionEvent.ACTION_UP,20,25); assertTrue(ShadowDialog.getLatestDialog().isShowing());
++    }
++}
+diff --git a/app/src/test/java/com/limelight/poca/StreamProfileTest.java b/app/src/test/java/com/limelight/poca/StreamProfileTest.java
+new file mode 100644
+--- /dev/null
++++ b/app/src/test/java/com/limelight/poca/StreamProfileTest.java
+@@ -0,0 +1,23 @@
++package com.limelight.poca;
++
++import org.junit.Test;
++import static org.junit.Assert.*;
++
++public class StreamProfileTest {
++    @Test public void defaultsKeepEvenACustomResolutionAndRate() {
++        assertEquals(2340, StreamProfile.INITIAL.width(2340)); assertEquals(1080, StreamProfile.INITIAL.height(1080));
++        assertEquals(17850, StreamProfile.INITIAL.bitrate(17850));
++        StreamProfile sizeOnly = new StreamProfile(1,0), rateOnly = new StreamProfile(0,2);
++        assertEquals(1280,sizeOnly.width(2340)); assertEquals(720,sizeOnly.height(1080)); assertEquals(17850,sizeOnly.bitrate(17850));
++        assertEquals(2340,rateOnly.width(2340)); assertEquals(10000,rateOnly.bitrate(17850));
++        assertThrows(IllegalArgumentException.class, () -> new StreamProfile(-1,0));
++        assertThrows(IllegalArgumentException.class, () -> new StreamProfile(0,StreamProfile.rates()));
++    }
++    @Test public void fallbackIsTheMostRecentWorkingProfileAndIsNotALoop() {
++        StreamProfile.Trial t=new StreamProfile.Trial();
++        assertFalse(t.change(StreamProfile.INITIAL)); assertFalse(t.restore());
++        StreamProfile a=new StreamProfile(1,2), b=new StreamProfile(2,3);
++        assertTrue(t.change(a)); assertFalse(t.change(new StreamProfile(1,2))); assertTrue(t.change(b));
++        assertTrue(t.restore()); assertTrue(t.current.matches(a)); assertFalse(t.restore());
++    }
++}

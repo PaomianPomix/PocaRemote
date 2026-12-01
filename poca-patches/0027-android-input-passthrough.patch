@@ -1,0 +1,1030 @@
+diff --git a/app/build.gradle b/app/build.gradle
+index 9c15e10..b9f974b 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -11,8 +11,8 @@ android {
+         minSdk 21
+         targetSdk 36
+ 
+-        versionName "12.2-poca.p2p.7"
+-        versionCode = 333
++        versionName "12.2-poca.p2p.8"
++        versionCode = 334
+ 
+         // Generate native debug symbols to allow Google Play to symbolicate our native crashes
+         ndk.debugSymbolLevel = 'FULL'
+diff --git a/app/src/main/java/com/limelight/Game.java b/app/src/main/java/com/limelight/Game.java
+index 6723d4c..4234e15 100644
+--- a/app/src/main/java/com/limelight/Game.java
++++ b/app/src/main/java/com/limelight/Game.java
+@@ -27,6 +27,7 @@ import com.limelight.nvstream.input.ControllerPacket;
+ import com.limelight.nvstream.input.KeyboardPacket;
+ import com.limelight.nvstream.input.MouseButtonPacket;
+ import com.limelight.nvstream.jni.MoonBridge;
++import com.limelight.poca.InputPassthrough;
+ import com.limelight.preferences.GlPreferences;
+ import com.limelight.preferences.PreferenceConfiguration;
+ import com.limelight.ui.GameGestures;
+@@ -111,6 +112,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+ 
+     private ControllerHandler controllerHandler;
+     private KeyboardTranslator keyboardTranslator;
++    private InputPassthrough inputPassthrough;
++    private int lastInputDevices;
+     private VirtualController virtualController;
+ 
+     private PreferenceConfiguration prefConfig;
+@@ -497,6 +500,31 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+         conn.setRequestedOutput(requestedSessionOutput());
+         controllerHandler = new ControllerHandler(this, conn, this, prefConfig);
+         keyboardTranslator = new KeyboardTranslator();
++        inputPassthrough = new InputPassthrough(this, event -> {
++            switch (event.getAction()) {
++                case KeyEvent.ACTION_DOWN: return handleKeyDown(event);
++                case KeyEvent.ACTION_UP: return handleKeyUp(event);
++                default: return false;
++            }
++        });
++        lastInputDevices = inputPassthrough.keyboards() + inputPassthrough.mice();
++        inputPassthrough.setWatcher((keyboards, mice) -> {
++            int total = keyboards + mice;
++            if (connected && total > 0 && lastInputDevices == 0) {
++                runOnUiThread(() -> {
++                    if (connected && !isFinishing() && !isDestroyed()) {
++                        Toast.makeText(this, "检测到外接键鼠，可在「工具 → 键鼠直通」调整", Toast.LENGTH_SHORT).show();
++                    }
++                });
++            }
++            // 直通关掉时，新插入的鼠标也不应被输入层自动捕获。
++            if (connected && !inputPassthrough() && mice > 0) {
++                runOnUiThread(() -> {
++                    if (connected && !isFinishing() && !isDestroyed()) setMouseCaptured(false);
++                });
++            }
++            lastInputDevices = total;
++        });
+ 
+         InputManager inputManager = (InputManager) getSystemService(Context.INPUT_SERVICE);
+         inputManager.registerInputDeviceListener(keyboardTranslator, null);
+@@ -760,6 +788,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+         // With Android native pointer capture, capture is lost when focus is lost,
+         // so it must be requested again when focus is regained.
+         if (inputCaptureProvider != null) inputCaptureProvider.onWindowFocusChanged(hasFocus);
++        if (!hasFocus && inputPassthrough != null) {
++            // 焦点走了可能收不到 key-up；先把已按下的物理键松开。
++            inputPassthrough.releaseHeldKeys();
++        }
+     }
+ 
+     private boolean isRefreshRateEqualMatch(float refreshRate) {
+@@ -1070,6 +1102,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+ 
+         // Destroy the capture provider
+         if (inputCaptureProvider != null) inputCaptureProvider.destroy();
++        if (inputPassthrough != null) inputPassthrough.destroy();
+     }
+ 
+     @Override
+@@ -1082,7 +1115,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+ 
+             // Ungrab input to prevent further input device notifications
+             if (inputCaptureProvider != null) setInputGrabState(false);
++            setInputPassthroughSession(false);
+         }
++        if (inputPassthrough != null) inputPassthrough.releaseHeldKeys();
+ 
+         super.onPause();
+     }
+@@ -1331,6 +1366,16 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+         return (byte) modifierFlags;
+     }
+ 
++    @Override
++    public boolean dispatchKeyEvent(KeyEvent event) {
++        // 键鼠直通必须在窗口/输入法分发之前决定是否接管：全键盘控制要吃掉 Back、
++        // 按键替代要把右 Ctrl/右 Alt/Caps 换成别的键，这些都不能先让 Activity 处理。
++        if (inputPassthrough != null && inputPassthrough.dispatchKeyEvent(event)) {
++            return true;
++        }
++        return super.dispatchKeyEvent(event);
++    }
++
+     @Override
+     public boolean onKeyDown(int keyCode, KeyEvent event) {
+         return handleKeyDown(event) || super.onKeyDown(keyCode, event);
+@@ -1345,6 +1390,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+             return false;
+         }
+ 
++        // 直通关掉后，物理键盘留在本机（Back 等仍按系统默认处理）。
++        if (!panelKey && inputPassthrough != null && inputPassthrough.blocksHardwareKey(event)) {
++            return false;
++        }
++
+         // Handle a synthetic back button event that some Android OS versions
+         // create as a result of a right-click. This event WILL repeat if
+         // the right mouse button is held down, so we ignore those.
+@@ -1375,7 +1425,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+         // Try the keyboard handler if it wasn't handled as a game controller
+         if (!handled) {
+             // Let this method take duplicate key down events
+-            if (handleSpecialKeys(event.getKeyCode(), true)) {
++            if (!capturesLocalShortcuts() && handleSpecialKeys(event.getKeyCode(), true)) {
+                 return true;
+             }
+ 
+@@ -1428,6 +1478,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+             return false;
+         }
+ 
++        // 直通关掉后，物理键盘留在本机（Back 等仍按系统默认处理）。
++        if (!panelKey && inputPassthrough != null && inputPassthrough.blocksHardwareKey(event)) {
++            return false;
++        }
++
+         // Handle a synthetic back button event that some Android OS versions
+         // create as a result of a right-click.
+         int eventSource = event.getSource();
+@@ -1454,7 +1509,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+ 
+         // Try the keyboard handler if it wasn't handled as a game controller
+         if (!handled) {
+-            if (handleSpecialKeys(event.getKeyCode(), false)) {
++            if (!capturesLocalShortcuts() && handleSpecialKeys(event.getKeyCode(), false)) {
+                 return true;
+             }
+ 
+@@ -2254,6 +2309,94 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+                 (Build.VERSION.SDK_INT < 26 || !isInPictureInPictureMode());
+     }
+ 
++    // ---- 键鼠直通（外接键盘/鼠标）----
++
++    /** 全键盘控制开启时，本地的 Ctrl+Alt+Shift 组合键让位给被控端。 */
++    private boolean capturesLocalShortcuts() {
++        return inputPassthrough != null && inputPassthrough.capturesLocalShortcuts();
++    }
++
++    /** 会话连接/断开时更新直通状态；断开时给已按下的键补 key-up。 */
++    protected final void setInputPassthroughSession(boolean active) {
++        if (inputPassthrough != null) inputPassthrough.setSessionActive(active);
++    }
++
++    public final boolean inputPassthrough() {
++        return inputPassthrough != null && inputPassthrough.enabled();
++    }
++
++    /** 开关直通；鼠标存在时一起捕获/释放本地指针。 */
++    protected final void setInputPassthroughEnabled(boolean on) {
++        if (inputPassthrough == null) return;
++        inputPassthrough.setEnabled(on);
++        if (inputPassthrough.mice() > 0) setMouseCaptured(on);
++    }
++
++    public final void toggleInputPassthrough() {
++        setInputPassthroughEnabled(!inputPassthrough());
++    }
++
++    public final boolean fullKeyboardControl() {
++        return inputPassthrough != null && inputPassthrough.fullKeyboard();
++    }
++
++    protected final void setFullKeyboardControl(boolean on) {
++        if (inputPassthrough != null) inputPassthrough.setFullKeyboard(on);
++    }
++
++    public final void toggleFullKeyboardControl() {
++        setFullKeyboardControl(!fullKeyboardControl());
++    }
++
++    public final boolean keySubstitutions() {
++        return inputPassthrough != null && inputPassthrough.substitutions();
++    }
++
++    protected final void setKeySubstitutions(boolean on) {
++        if (inputPassthrough != null) inputPassthrough.setSubstitutions(on);
++    }
++
++    public final void toggleKeySubstitutions() {
++        setKeySubstitutions(!keySubstitutions());
++    }
++
++    /** 面板状态行：设备数量 + 鼠标捕获方式。 */
++    public final String inputStatus() {
++        if (inputPassthrough == null) return "未检测到外接键鼠";
++        String text = inputPassthrough.status();
++        if (inputPassthrough.mice() > 0 && inputPassthrough.active()) {
++            text += mouseCaptured() ? " · 相对鼠标" : " · 鼠标已释放";
++        }
++        return text;
++    }
++
++    public final int inputMice() {
++        return inputPassthrough != null ? inputPassthrough.mice() : 0;
++    }
++
++    /** 物理鼠标当前是否被捕获（相对移动）；触摸操作不受影响。 */
++    public final boolean mouseCaptured() {
++        return inputCaptureProvider != null && inputCaptureProvider.isCapturingEnabled();
++    }
++
++    /** 只释放/重新捕获物理鼠标，不改变触控与会话键盘。 */
++    protected final void setMouseCaptured(boolean capture) {
++        if (inputCaptureProvider == null || !connected) return;
++        if (capture) {
++            if (inputCaptureProvider.isCapturingEnabled()) return;
++            cursorVisible = false;
++            inputCaptureProvider.enableCapture();
++        } else {
++            if (!inputCaptureProvider.isCapturingEnabled()) return;
++            cursorVisible = true;
++            inputCaptureProvider.disableCapture();
++        }
++    }
++
++    public final void toggleMouseCapture() {
++        setMouseCaptured(!mouseCaptured());
++    }
++
+     /** Submit a draft only through this already-connected stream; never queue it for reconnect. */
+     public final boolean sendKeyboardText(String text) {
+         if (!acceptsPanelInput() || text.isEmpty()) return false;
+@@ -2277,6 +2420,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+     private void stopConnection() { stopConnection(null); }
+     protected final void stopConnection(Runnable afterStopped) {
+         streamClosing();
++        setInputPassthroughSession(false);
+         if (connecting || connected) {
+             // A late termination callback must not finish the Activity before the change result is delivered.
+             if (afterStopped != null) displayedFailureDialog = true;
+@@ -2489,7 +2633,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+                 h.postDelayed(new Runnable() {
+                     @Override
+                     public void run() {
+-                        if (connected && !isFinishing() && !isDestroyed()) setInputGrabState(true);
++                        if (connected && !isFinishing() && !isDestroyed()) {
++                            setInputGrabState(true);
++                            setInputPassthroughSession(true);
++                            // 上次会话里关掉直通的用户，重连后仍应拿到本机鼠标，而不是被静默捕获。
++                            if (!inputPassthrough() && inputMice() > 0) setMouseCaptured(false);
++                        }
+                     }
+                 }, 500);
+ 
+diff --git a/app/src/main/java/com/limelight/poca/InputPassthrough.java b/app/src/main/java/com/limelight/poca/InputPassthrough.java
+new file mode 100644
+index 0000000..efe9157
+--- /dev/null
++++ b/app/src/main/java/com/limelight/poca/InputPassthrough.java
+@@ -0,0 +1,347 @@
++package com.limelight.poca;
++
++import android.content.Context;
++import android.content.SharedPreferences;
++import android.hardware.input.InputManager;
++import android.view.InputDevice;
++import android.view.KeyEvent;
++
++import java.util.ArrayList;
++import java.util.LinkedHashSet;
++import java.util.List;
++import java.util.Set;
++
++/**
++ * 外接键盘/鼠标直通（会话内可开关）。
++ *
++ * <p>Moonlight 的底层输入链路本身已经能把物理键盘和鼠标转发给主机；这里补的是它没有做的
++ * 三件事，行为对照本机 UU远程 4.48.1 的 Android 输入层（{@code libinputmanager.so} 的
++ * label/设备注册、{@code key_codes.json} 的 Android keycode 表、DEX 里的
++ * {@code getRightCtrlToWin() / getRightAltToEsc() / getCapsToTab()} 与“检测到键鼠外设信号”）：
++ *
++ * <ul>
++ *   <li>检测并展示外接键盘/鼠标，热插拔随之更新；</li>
++ *   <li>“全键盘控制”：拦下 Back 等应用级按键，改成远端按键，不再触发手机界面动作；</li>
++ *   <li>“按键替代”：右 Ctrl 发 Win、右 Alt 发 Esc、Alt+Caps 发 Alt+Tab，
++ *       给没有 Windows 键或 Esc 的键盘兜底。</li>
++ * </ul>
++ *
++ * <p>普通按键仍走 {@code Game.handleKeyDown/Up} + {@code KeyboardTranslator}，本类不复制
++ * Android→GFE 的键码映射，只做“要不要接管”和“要不要换键”。松手、关会话、拔掉设备时把
++ * 已经按下的键补一个 key-up，避免远端卡键。
++ */
++public final class InputPassthrough implements InputManager.InputDeviceListener {
++
++    /** 转发一个（可能被替换过的）硬件按键事件；返回值表示是否真的发出去了。 */
++    public interface Sink {
++        boolean sendKey(KeyEvent event);
++    }
++
++    /** 一个已连接输入设备的最小快照，便于测试时构造。 */
++    public static final class Device {
++        public final int sources;
++        public final int keyboardType;
++        public final boolean virtual;
++
++        public Device(int sources, int keyboardType, boolean virtual) {
++            this.sources = sources;
++            this.keyboardType = keyboardType;
++            this.virtual = virtual;
++        }
++    }
++
++    /** 设备枚举来源；生产环境读 InputDevice，测试用固定列表。 */
++    public interface DeviceSource {
++        List<Device> attached();
++    }
++
++    /** 设备增删后的回调（主线程），用于会话内提示与面板状态刷新。 */
++    public interface Watcher {
++        void onDevicesChanged(int keyboards, int mice);
++    }
++
++    private static final String PREFS = "poca_input";
++    private static final String KEY_ENABLED = "passthrough.enabled";
++    private static final String KEY_FULL_KEYBOARD = "passthrough.fullKeyboard";
++    private static final String KEY_SUBSTITUTIONS = "passthrough.substitutions";
++
++    private static final int META_CTRL_BITS =
++            KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON | KeyEvent.META_CTRL_RIGHT_ON;
++    private static final int META_ALT_BITS =
++            KeyEvent.META_ALT_ON | KeyEvent.META_ALT_LEFT_ON | KeyEvent.META_ALT_RIGHT_ON;
++
++    private final InputManager inputManager;
++    private final DeviceSource deviceSource;
++    private final SharedPreferences prefs;
++    private final Sink sink;
++
++    private boolean sessionActive;
++    private boolean enabled;
++    private boolean fullKeyboard;
++    private boolean substitutions;
++
++    private int keyboards;
++    private int mice;
++
++    /** 已经放行到主机的物理键；关会话/拔设备时补 key-up。 */
++    private final Set<Integer> held = new LinkedHashSet<>();
++    /** Alt+Caps 的 key-down 被吃掉后，对应的 key-up（以及自动重复）也要吃掉。 */
++    private boolean capsSwallowed;
++    private boolean destroyed;
++    private Watcher watcher;
++
++    public void setWatcher(Watcher watcher) {
++        this.watcher = watcher;
++    }
++
++    public InputPassthrough(Context context, Sink sink) {
++        this(context, sink, systemDeviceSource(), null);
++    }
++
++    InputPassthrough(Context context, Sink sink, DeviceSource devices, SharedPreferences prefs) {
++        this.inputManager = (InputManager) context.getSystemService(Context.INPUT_SERVICE);
++        this.sink = sink;
++        this.deviceSource = devices;
++        this.prefs = prefs != null ? prefs : context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
++        this.enabled = this.prefs.getBoolean(KEY_ENABLED, true);
++        this.fullKeyboard = this.prefs.getBoolean(KEY_FULL_KEYBOARD, false);
++        this.substitutions = this.prefs.getBoolean(KEY_SUBSTITUTIONS, false);
++        refreshDevices();
++        if (inputManager != null) {
++            inputManager.registerInputDeviceListener(this, null);
++        }
++    }
++
++    private static DeviceSource systemDeviceSource() {
++        return () -> {
++            List<Device> devices = new ArrayList<>();
++            for (int id : InputDevice.getDeviceIds()) {
++                InputDevice device = InputDevice.getDevice(id);
++                if (device != null) {
++                    devices.add(new Device(device.getSources(), device.getKeyboardType(), device.isVirtual()));
++                }
++            }
++            return devices;
++        };
++    }
++
++    // ---- 会话与开关 ----
++
++    public void setSessionActive(boolean active) {
++        if (sessionActive == active) return;
++        sessionActive = active;
++        if (active) {
++            refreshDevices();
++        } else {
++            releaseHeldKeys();
++        }
++    }
++
++    public boolean active() {
++        return sessionActive && enabled;
++    }
++
++    public boolean enabled() {
++        return enabled;
++    }
++
++    /** 用户开关；关掉时把已经按住的键松开，下一次不会留在远端。 */
++    public void setEnabled(boolean on) {
++        if (enabled == on) return;
++        enabled = on;
++        prefs.edit().putBoolean(KEY_ENABLED, on).apply();
++        if (!on) releaseHeldKeys();
++    }
++
++    public boolean fullKeyboard() {
++        return fullKeyboard;
++    }
++
++    public void setFullKeyboard(boolean on) {
++        fullKeyboard = on;
++        prefs.edit().putBoolean(KEY_FULL_KEYBOARD, on).apply();
++    }
++
++    public boolean substitutions() {
++        return substitutions;
++    }
++
++    public void setSubstitutions(boolean on) {
++        substitutions = on;
++        prefs.edit().putBoolean(KEY_SUBSTITUTIONS, on).apply();
++        // 只用它判断 Alt+Caps 的配对；已经按住的普通键不受替代开关影响。
++        if (!on) capsSwallowed = false;
++    }
++
++    /** 全键盘控制期间本地 Ctrl+Alt+Shift 组合键不再由 Moonlight 拦截。 */
++    public boolean capturesLocalShortcuts() {
++        return active() && fullKeyboard;
++    }
++
++    public int keyboards() {
++        return keyboards;
++    }
++
++    public int mice() {
++        return mice;
++    }
++
++    public String status() {
++        if (keyboards == 0 && mice == 0) return "未检测到外接键鼠";
++        StringBuilder text = new StringBuilder("键盘 ").append(keyboards);
++        text.append(" · 鼠标 ").append(mice);
++        if (!enabled) text.append(" · 直通关闭");
++        else if (!sessionActive) text.append(" · 等待会话");
++        return text.toString();
++    }
++
++    public void destroy() {
++        if (destroyed) return;
++        destroyed = true;
++        releaseHeldKeys();
++        if (inputManager != null) inputManager.unregisterInputDeviceListener(this);
++    }
++
++    // ---- 按键接管 ----
++
++    /**
++     * 在 {@code Activity.dispatchKeyEvent} 之前调用：只有“要拦下来换键”的事件才返回 true。
++     * 普通按键返回 false，继续走 Moonlight 原有的键盘链路。
++     */
++    public boolean dispatchKeyEvent(KeyEvent event) {
++        if (!active() || destroyed) return false;
++        if (event.getAction() != KeyEvent.ACTION_DOWN && event.getAction() != KeyEvent.ACTION_UP) return false;
++        if (!isHardwareKey(event)) return false;
++
++        boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
++
++        if (substitutions && substitute(event, down)) return true;
++
++        if (fullKeyboard && event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
++            // 全键盘控制：键盘上的 Back 只发给被控端（按 Esc 处理），不再退出会话；
++            // 手机导航栏/手势触发的 Back 没有设备号，仍然可以退出。
++            return sendReplacement(event, KeyEvent.KEYCODE_ESCAPE, event.getMetaState());
++        }
++
++        if (down) held.add(event.getKeyCode());
++        else held.remove(event.getKeyCode());
++        return false;
++    }
++
++    /**
++     * 直通关掉后，物理键盘事件留在本机，不再走 Moonlight 的转发路径。
++     * （触控和会话键盘的合成事件没有设备号，不受影响。）
++     */
++    public boolean blocksHardwareKey(KeyEvent event) {
++        return !active() && isHardwareKey(event);
++    }
++
++    /** 硬件键盘事件：带设备号、来源是键盘、不是软键盘；设备可解析时还要求是字母键盘。 */
++    public static boolean isHardwareKey(KeyEvent event) {
++        if (event == null) return false;
++        if ((event.getFlags() & KeyEvent.FLAG_SOFT_KEYBOARD) != 0) return false;
++        if (event.getDeviceId() < 0) return false;
++        if ((event.getSource() & InputDevice.SOURCE_KEYBOARD) == 0) return false;
++        InputDevice device = event.getDevice();
++        if (device != null) {
++            if ((device.getSources() & InputDevice.SOURCE_KEYBOARD) == 0) return false;
++            if (device.getKeyboardType() != InputDevice.KEYBOARD_TYPE_ALPHABETIC) return false;
++        }
++        return true;
++    }
++
++    private boolean substitute(KeyEvent event, boolean down) {
++        switch (event.getKeyCode()) {
++            case KeyEvent.KEYCODE_CTRL_RIGHT:
++                return sendReplacement(event, KeyEvent.KEYCODE_META_LEFT, without(event.getMetaState(), META_CTRL_BITS));
++            case KeyEvent.KEYCODE_ALT_RIGHT:
++                return sendReplacement(event, KeyEvent.KEYCODE_ESCAPE, without(event.getMetaState(), META_ALT_BITS));
++            case KeyEvent.KEYCODE_CAPS_LOCK:
++                if (capsSwallowed) {
++                    if (!down) capsSwallowed = false;
++                    return true;
++                }
++                if (down && event.isAltPressed()) {
++                    KeyEvent tabDown = replay(event, KeyEvent.KEYCODE_TAB, KeyEvent.ACTION_DOWN, event.getMetaState());
++                    KeyEvent tabUp = replay(event, KeyEvent.KEYCODE_TAB, KeyEvent.ACTION_UP, event.getMetaState());
++                    if (sink.sendKey(tabDown) && sink.sendKey(tabUp)) {
++                        capsSwallowed = true;
++                        return true;
++                    }
++                }
++                return false;
++            default:
++                return false;
++        }
++    }
++
++    private boolean sendReplacement(KeyEvent original, int keyCode, int metaState) {
++        return sink.sendKey(replay(original, keyCode, original.getAction(), metaState));
++    }
++
++    private static KeyEvent replay(KeyEvent original, int keyCode, int action, int metaState) {
++        return new KeyEvent(original.getDownTime(), original.getEventTime(), action, keyCode, 0,
++                metaState, original.getDeviceId(), original.getScanCode(), original.getFlags(),
++                InputDevice.SOURCE_KEYBOARD);
++    }
++
++    private static int without(int metaState, int bits) {
++        return metaState & ~bits;
++    }
++
++    /** 松开所有已放行的物理键；失去窗口焦点、关会话、拔设备时调用，避免远端卡键。 */
++    public void releaseHeldKeys() {
++        capsSwallowed = false;
++        if (held.isEmpty()) return;
++        List<Integer> pending = new ArrayList<>(held);
++        held.clear();
++        for (int keyCode : pending) {
++            sink.sendKey(new KeyEvent(KeyEvent.ACTION_UP, keyCode));
++        }
++    }
++
++    // ---- 设备热插拔 ----
++
++    @Override
++    public void onInputDeviceAdded(int deviceId) {
++        refreshDevices();
++    }
++
++    @Override
++    public void onInputDeviceRemoved(int deviceId) {
++        releaseHeldKeys();
++        refreshDevices();
++    }
++
++    @Override
++    public void onInputDeviceChanged(int deviceId) {
++        refreshDevices();
++    }
++
++    private void refreshDevices() {
++        int keyboardCount = 0;
++        int mouseCount = 0;
++        for (Device device : deviceSource.attached()) {
++            if (isKeyboard(device)) keyboardCount++;
++            if (isMouse(device)) mouseCount++;
++        }
++        boolean changed = keyboardCount != keyboards || mouseCount != mice;
++        keyboards = keyboardCount;
++        mice = mouseCount;
++        if (changed && watcher != null) watcher.onDevicesChanged(keyboards, mice);
++    }
++
++    static boolean isKeyboard(Device device) {
++        return !device.virtual
++                && (device.sources & InputDevice.SOURCE_KEYBOARD) != 0
++                && device.keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC;
++    }
++
++    static boolean isMouse(Device device) {
++        int pointer = InputDevice.SOURCE_MOUSE | InputDevice.SOURCE_MOUSE_RELATIVE
++                | InputDevice.SOURCE_TOUCHPAD;
++        // SOURCE_TOUCHSCREEN 自带 POINTER 位，不能用“交集非空”判断，否则所有鼠标都会被排除。
++        return (device.sources & pointer) != 0
++                && (device.sources & InputDevice.SOURCE_TOUCHSCREEN) != InputDevice.SOURCE_TOUCHSCREEN;
++    }
++}
+diff --git a/app/src/main/java/com/limelight/poca/SessionToolbar.java b/app/src/main/java/com/limelight/poca/SessionToolbar.java
+index ab5ab7f..5990172 100644
+--- a/app/src/main/java/com/limelight/poca/SessionToolbar.java
++++ b/app/src/main/java/com/limelight/poca/SessionToolbar.java
+@@ -45,6 +45,17 @@ final class SessionToolbar {
+         default CaptureDisplays readSessionDisplays() throws IOException { return null; }
+         default void setSessionPrivacy(boolean on) throws IOException { throw CaptureDisplays.unavailable(403); }
+         default void selectDisplay(int observed, int target) { apply(profile().withOutput(target)); }
++        // 键鼠直通：Game 已实现这些方法，非账号的旧入口可以用默认值。
++        default boolean inputPassthrough() { return false; }
++        default void toggleInputPassthrough() {}
++        default String inputStatus() { return "未检测到外接键鼠"; }
++        default int inputMice() { return 0; }
++        default boolean fullKeyboardControl() { return false; }
++        default void toggleFullKeyboardControl() {}
++        default boolean keySubstitutions() { return false; }
++        default void toggleKeySubstitutions() {}
++        default boolean mouseCaptured() { return false; }
++        default void toggleMouseCapture() {}
+     }
+     private final FrameLayout frame;
+     private final Actions actions;
+@@ -52,6 +63,7 @@ final class SessionToolbar {
+     private Dialog panel;
+     private SessionKeyboard keyboard;
+     private TextView stats;
++    private TextView inputState;
+     private final ExecutorService displayIO = Executors.newSingleThreadExecutor();
+     private final Handler main = new Handler(Looper.getMainLooper());
+     private Future<?> displayQuery;
+@@ -66,6 +78,7 @@ final class SessionToolbar {
+             if (panel == null || stats == null) return;
+             String text = actions.metrics();
+             if (!text.contentEquals(stats.getText())) stats.setText(text);
++            refreshInput();
+             stats.postDelayed(this, 1000);
+         }
+     };
+@@ -179,6 +192,27 @@ final class SessionToolbar {
+         if (box.getOrientation()==LinearLayout.HORIZONTAL) box.addView(b,new LinearLayout.LayoutParams(0,dp(48),1));
+         else box.addView(b); return b;
+     }
++    /** 可选中 chip：文字直接写“开/关”，状态变化只改文字与选中样式。 */
++    private Button toggle(LinearLayout row, String name, java.util.function.BooleanSupplier state, Runnable action) {
++        Button b = new Button(row.getContext());
++        Runnable update = () -> {
++            boolean on = state.getAsBoolean();
++            b.setText(name + (on ? " · 开" : " · 关"));
++            PocaTokens.button(b, on ? PocaTokens.CHIP_ON : PocaTokens.CHIP_OFF);
++            b.setMinWidth(0); b.setMinimumWidth(0); b.setPadding(dp(6),0,dp(6),0);
++        };
++        update.run();
++        b.setOnClickListener(v -> { action.run(); update.run(); refreshInput(); });
++        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,dp(PocaTokens.CONTROL_H),1);
++        if (row.getChildCount() > 0) lp.setMargins(dp(PocaTokens.SPACE_1),0,0,0);
++        row.addView(b,lp);
++        return b;
++    }
++    private void refreshInput() {
++        if (inputState == null) return;
++        String text = actions.inputStatus();
++        if (!text.contentEquals(inputState.getText())) inputState.setText(text);
++    }
+     private void cancelDisplays() {
+         ++displayGeneration;
+         if (displayQuery != null) { displayQuery.cancel(true); displayQuery=null; }
+@@ -292,6 +326,14 @@ final class SessionToolbar {
+         button(row,"键盘",this::openKeyboard);
+         Button perf=button(row,"",actions::togglePerf); perf.setText(actions.perf()?"隐藏性能":"显示性能");
+         perf.setOnClickListener(v -> { actions.togglePerf(); perf.setText(actions.perf()?"隐藏性能":"显示性能"); });
++        section(box,"键鼠直通");
++        LinearLayout inputs=new LinearLayout(themed); inputs.setGravity(Gravity.CENTER_VERTICAL); box.addView(inputs);
++        toggle(inputs,"键鼠直通",actions::inputPassthrough,actions::toggleInputPassthrough);
++        if (actions.inputMice()>0) toggle(inputs,"鼠标",actions::mouseCaptured,actions::toggleMouseCapture);
++        LinearLayout keys=new LinearLayout(themed); keys.setGravity(Gravity.CENTER_VERTICAL); box.addView(keys);
++        toggle(keys,"全键盘",actions::fullKeyboardControl,actions::toggleFullKeyboardControl);
++        toggle(keys,"按键替代",actions::keySubstitutions,actions::toggleKeySubstitutions);
++        inputState=statusRow(box,actions.inputStatus(),PocaTokens.TONE_INFO);
+         section(box,"屏幕");
+         LinearLayout screens=new LinearLayout(themed); screens.setOrientation(LinearLayout.VERTICAL);
+         button(box,"切换屏幕",() -> showDisplays(dialog,screens)); box.addView(screens);
+@@ -308,7 +350,7 @@ final class SessionToolbar {
+         button(box,"收起工具栏",this::close);
+         dialog.setContentView(scroll); dialog.setCanceledOnTouchOutside(true);
+         Window w=dialog.getWindow(); w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT)); w.setDimAmount(.20f);
+-        dialog.setOnDismissListener(d -> { if (panel == dialog) { cancelDisplays(); if (stats!=null) stats.removeCallbacks(refresh); stats=null; panel=null; } });
++        dialog.setOnDismissListener(d -> { if (panel == dialog) { cancelDisplays(); if (stats!=null) stats.removeCallbacks(refresh); stats=null; inputState=null; panel=null; } });
+         dialog.show(); resizePanel(); refresh.run();
+     }
+ }
+diff --git a/app/src/test/java/com/limelight/poca/InputPassthroughTest.java b/app/src/test/java/com/limelight/poca/InputPassthroughTest.java
+new file mode 100644
+index 0000000..a89ede5
+--- /dev/null
++++ b/app/src/test/java/com/limelight/poca/InputPassthroughTest.java
+@@ -0,0 +1,263 @@
++package com.limelight.poca;
++
++import android.app.Application;
++import android.content.Context;
++import android.content.SharedPreferences;
++import android.view.InputDevice;
++import android.view.KeyEvent;
++
++import org.junit.Before;
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.annotation.Config;
++
++import java.util.ArrayList;
++import java.util.Arrays;
++import java.util.List;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertTrue;
++
++/**
++ * 键鼠直通的纯逻辑回归：设备识别、全键盘 Back、UU 的三条按键替代、粘键清理与开关持久化。
++ * 不启动会话，也不触碰真实输入设备。
++ */
++@RunWith(RobolectricTestRunner.class)
++@Config(sdk = 28, application = Application.class)
++public class InputPassthroughTest {
++    private static final int KEYBOARD = InputDevice.SOURCE_KEYBOARD;
++    private static final int MOUSE = InputDevice.SOURCE_MOUSE;
++    private static final int TOUCHSCREEN = InputDevice.SOURCE_TOUCHSCREEN;
++    private static final int TOUCHPAD = InputDevice.SOURCE_TOUCHPAD;
++
++    private final List<InputPassthrough.Device> devices = new ArrayList<>();
++    private final List<KeyEvent> sent = new ArrayList<>();
++    private boolean forward = true;
++    private Context context;
++    private SharedPreferences prefs;
++    private InputPassthrough input;
++
++    @Before
++    public void setUp() {
++        context = org.robolectric.RuntimeEnvironment.getApplication();
++        prefs = context.getSharedPreferences("input-test", Context.MODE_PRIVATE);
++        prefs.edit().clear().commit();
++        input = create();
++        input.setSessionActive(true);
++    }
++
++    private InputPassthrough create() {
++        return new InputPassthrough(context, event -> {
++            sent.add(event);
++            return forward;
++        }, () -> devices, prefs);
++    }
++
++    private static InputPassthrough.Device keyboard() {
++        return new InputPassthrough.Device(KEYBOARD, InputDevice.KEYBOARD_TYPE_ALPHABETIC, false);
++    }
++
++    private static InputPassthrough.Device mouse() {
++        return new InputPassthrough.Device(MOUSE, InputDevice.KEYBOARD_TYPE_NONE, false);
++    }
++
++    private static KeyEvent key(int action, int keyCode) {
++        return key(action, keyCode, 0, 7);
++    }
++
++    private static KeyEvent key(int action, int keyCode, int metaState, int deviceId) {
++        return new KeyEvent(0, 0, action, keyCode, 0, metaState, deviceId, 0, 0, KEYBOARD);
++    }
++
++    private void addKeyboardAndMouse() {
++        devices.add(keyboard());
++        devices.add(mouse());
++        input.onInputDeviceChanged(1);
++    }
++
++    @Test
++    public void detectsKeyboardsAndMiceWithoutCountingTouchscreensOrVirtualKeyboards() {
++        devices.add(keyboard());
++        devices.add(mouse());
++        devices.add(new InputPassthrough.Device(MOUSE | TOUCHSCREEN, InputDevice.KEYBOARD_TYPE_NONE, false));
++        devices.add(new InputPassthrough.Device(KEYBOARD, InputDevice.KEYBOARD_TYPE_ALPHABETIC, true));
++        devices.add(new InputPassthrough.Device(TOUCHPAD, InputDevice.KEYBOARD_TYPE_NONE, false));
++        input.onInputDeviceChanged(1);
++        assertEquals(1, input.keyboards());
++        assertEquals(2, input.mice());
++        assertEquals("键盘 1 · 鼠标 2", input.status());
++    }
++
++    @Test
++    public void noDevicesReportsItInsteadOfLookingEnabled() {
++        assertEquals(0, input.keyboards());
++        assertEquals(0, input.mice());
++        assertEquals("未检测到外接键鼠", input.status());
++    }
++
++    @Test
++    public void softKeyboardAndVirtualEventsAreNeverIntercepted() {
++        addKeyboardAndMouse();
++        input.setFullKeyboard(true);
++        KeyEvent soft = new KeyEvent(0, 0, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK, 0, 0, 7, 0,
++                KeyEvent.FLAG_SOFT_KEYBOARD, KEYBOARD);
++        assertFalse(input.dispatchKeyEvent(soft));
++        assertFalse(input.dispatchKeyEvent(key(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK, 0, -1)));
++        KeyEvent touch = new KeyEvent(0, 0, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK, 0, 0, 7, 0,
++                0, InputDevice.SOURCE_TOUCHSCREEN);
++        assertFalse(input.dispatchKeyEvent(touch));
++        assertTrue(sent.isEmpty());
++    }
++
++    @Test
++    public void fullKeyboardControlTurnsHardwareBackIntoCapsuleEscapeNotAnExit() {
++        addKeyboardAndMouse();
++        input.setFullKeyboard(true);
++        assertTrue(input.dispatchKeyEvent(key(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK)));
++        assertTrue(input.dispatchKeyEvent(key(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK)));
++        assertEquals(2, sent.size());
++        assertEquals(KeyEvent.KEYCODE_ESCAPE, sent.get(0).getKeyCode());
++        assertEquals(KeyEvent.ACTION_DOWN, sent.get(0).getAction());
++        assertEquals(KeyEvent.KEYCODE_ESCAPE, sent.get(1).getKeyCode());
++        assertEquals(KeyEvent.ACTION_UP, sent.get(1).getAction());
++    }
++
++    @Test
++    public void backStaysLocalWhenFullKeyboardControlIsOff() {
++        addKeyboardAndMouse();
++        input.setFullKeyboard(false);
++        assertFalse(input.dispatchKeyEvent(key(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK)));
++        assertTrue(sent.isEmpty());
++    }
++
++    @Test
++    public void rightCtrlBecomesLeftWindowsKeyWhenSubstitutionsAreOn() {
++        addKeyboardAndMouse();
++        input.setSubstitutions(true);
++        int ctrl = KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_RIGHT_ON;
++        assertTrue(input.dispatchKeyEvent(key(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_CTRL_RIGHT, ctrl, 7)));
++        assertTrue(input.dispatchKeyEvent(key(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_CTRL_RIGHT, ctrl, 7)));
++        assertEquals(2, sent.size());
++        assertEquals(KeyEvent.KEYCODE_META_LEFT, sent.get(0).getKeyCode());
++        assertEquals(0, sent.get(0).getMetaState() & ctrlBits());
++        assertEquals(KeyEvent.KEYCODE_META_LEFT, sent.get(1).getKeyCode());
++        assertEquals(KeyEvent.ACTION_UP, sent.get(1).getAction());
++    }
++
++    @Test
++    public void rightAltBecomesEscapeWhenSubstitutionsAreOn() {
++        addKeyboardAndMouse();
++        input.setSubstitutions(true);
++        assertTrue(input.dispatchKeyEvent(key(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ALT_RIGHT,
++                KeyEvent.META_ALT_ON | KeyEvent.META_ALT_RIGHT_ON, 7)));
++        assertEquals(1, sent.size());
++        assertEquals(KeyEvent.KEYCODE_ESCAPE, sent.get(0).getKeyCode());
++        assertEquals(0, sent.get(0).getMetaState() & altBits());
++    }
++
++    @Test
++    public void altCapsSendsAltTabAndSwallowsTheCapsRelease() {
++        addKeyboardAndMouse();
++        input.setSubstitutions(true);
++        assertTrue(input.dispatchKeyEvent(key(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_CAPS_LOCK,
++                KeyEvent.META_ALT_ON | KeyEvent.META_ALT_LEFT_ON, 7)));
++        assertEquals(2, sent.size());
++        assertEquals(KeyEvent.KEYCODE_TAB, sent.get(0).getKeyCode());
++        assertEquals(KeyEvent.ACTION_DOWN, sent.get(0).getAction());
++        assertEquals(KeyEvent.ACTION_UP, sent.get(1).getAction());
++        assertTrue((sent.get(0).getMetaState() & KeyEvent.META_ALT_ON) != 0);
++        assertTrue(input.dispatchKeyEvent(key(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_CAPS_LOCK, 0, 7)));
++        assertEquals(2, sent.size());
++    }
++
++    @Test
++    public void capsWithoutAltStillReachesTheHost() {
++        addKeyboardAndMouse();
++        input.setSubstitutions(true);
++        assertFalse(input.dispatchKeyEvent(key(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_CAPS_LOCK)));
++        assertTrue(sent.isEmpty());
++    }
++
++    @Test
++    public void substitutionsOffLeavesRightCtrlAndRightAltAlone() {
++        addKeyboardAndMouse();
++        assertFalse(input.dispatchKeyEvent(key(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_CTRL_RIGHT)));
++        assertFalse(input.dispatchKeyEvent(key(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ALT_RIGHT)));
++        assertTrue(sent.isEmpty());
++    }
++
++    @Test
++    public void disablingPassthroughReleasesKeysThatWereHeld() {
++        addKeyboardAndMouse();
++        assertFalse(input.dispatchKeyEvent(key(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_A)));
++        assertTrue(sent.isEmpty());
++        input.setEnabled(false);
++        assertEquals(1, sent.size());
++        assertEquals(KeyEvent.KEYCODE_A, sent.get(0).getKeyCode());
++        assertEquals(KeyEvent.ACTION_UP, sent.get(0).getAction());
++        // 关闭后不再接管，也不再转发普通硬件键
++        assertFalse(input.dispatchKeyEvent(key(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK)));
++        assertTrue(input.blocksHardwareKey(key(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_A)));
++    }
++
++    @Test
++    public void removingTheDeviceAlsoReleasesHeldKeys() {
++        addKeyboardAndMouse();
++        assertFalse(input.dispatchKeyEvent(key(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_A)));
++        devices.remove(0);
++        devices.remove(0);
++        input.onInputDeviceRemoved(1);
++        assertEquals(1, sent.size());
++        assertEquals(KeyEvent.ACTION_UP, sent.get(0).getAction());
++        assertEquals(0, input.keyboards());
++        assertEquals(0, input.mice());
++    }
++
++    @Test
++    public void aKeyUpIsOnlySentOnceForTheSameHeldKey() {
++        addKeyboardAndMouse();
++        assertFalse(input.dispatchKeyEvent(key(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_A)));
++        input.releaseHeldKeys();
++        input.releaseHeldKeys();
++        assertEquals(1, sent.size());
++    }
++
++    @Test
++    public void keyInterceptionIsOptInByDefault() {
++        InputPassthrough fresh = create();
++        assertTrue(fresh.enabled());
++        assertFalse(fresh.fullKeyboard());
++        assertFalse(fresh.substitutions());
++    }
++
++    @Test
++    public void togglesArePersistedForTheNextSession() {
++        input.setEnabled(false);
++        input.setFullKeyboard(false);
++        input.setSubstitutions(true);
++        InputPassthrough next = create();
++        assertFalse(next.enabled());
++        assertFalse(next.fullKeyboard());
++        assertTrue(next.substitutions());
++    }
++
++    @Test
++    public void sessionEndFlushesKeysAndStopsInterception() {
++        addKeyboardAndMouse();
++        assertFalse(input.dispatchKeyEvent(key(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_A)));
++        input.setSessionActive(false);
++        assertEquals(1, sent.size());
++        assertFalse(input.dispatchKeyEvent(key(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK)));
++        assertFalse(input.active());
++    }
++
++    private static int ctrlBits() {
++        return KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON | KeyEvent.META_CTRL_RIGHT_ON;
++    }
++
++    private static int altBits() {
++        return KeyEvent.META_ALT_ON | KeyEvent.META_ALT_LEFT_ON | KeyEvent.META_ALT_RIGHT_ON;
++    }
++}
+diff --git a/app/src/test/java/com/limelight/poca/SessionToolbarTest.java b/app/src/test/java/com/limelight/poca/SessionToolbarTest.java
+index 2dc0f98..4573f2f 100644
+--- a/app/src/test/java/com/limelight/poca/SessionToolbarTest.java
++++ b/app/src/test/java/com/limelight/poca/SessionToolbarTest.java
+@@ -40,7 +40,19 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+     private volatile int reads;
+     private int prior;
+     private volatile int privacyCalls;
++    private boolean through, full, subs, captured = true;
++    private int mice = 1;
+     @Override public void setSessionPrivacy(boolean on) { privacyCalls++; }
++    @Override public boolean inputPassthrough() { return through; }
++    @Override public void toggleInputPassthrough() { through = !through; }
++    @Override public String inputStatus() { return "键盘 1 · 鼠标 1"; }
++    @Override public int inputMice() { return mice; }
++    @Override public boolean fullKeyboardControl() { return full; }
++    @Override public void toggleFullKeyboardControl() { full = !full; }
++    @Override public boolean keySubstitutions() { return subs; }
++    @Override public void toggleKeySubstitutions() { subs = !subs; }
++    @Override public boolean mouseCaptured() { return captured; }
++    @Override public void toggleMouseCapture() { captured = !captured; }
+     @Test public void readyProviderUsesPolicySelectorRatherThanWindowsNumber() throws Exception {
+         screens=CaptureDisplays.parse("1","1920","1080","1","ready","0"); View card=open();find(card,"切换屏幕").performClick();
+         awaitLabel(card,"连接虚拟屏 · 短暂重连").performClick();assertEquals(StreamProfile.VIRTUAL,applied.output);assertEquals(0,privacyCalls);
+@@ -123,6 +135,20 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+         assertTrue(frame.getChildAt(0).performClick()); shadowOf(Looper.getMainLooper()).idle();
+         Dialog d=ShadowDialog.getLatestDialog(); assertTrue(d.isShowing()); return d.getWindow().getDecorView();
+     }
++    @Test public void inputPassthroughTogglesAreExplicitAndNeverReconnect() {
++        View card = open();
++        assertNotNull(find(card, "键鼠直通 · 关"));
++        assertNotNull(find(card, "键盘 1 · 鼠标 1"));
++        find(card, "键鼠直通 · 关").performClick(); assertTrue(through);
++        assertNotNull(find(card, "键鼠直通 · 开"));
++        find(card, "鼠标 · 开").performClick(); assertFalse(captured);
++        assertNotNull(find(card, "鼠标 · 关"));
++        find(card, "全键盘 · 关").performClick(); assertTrue(full);
++        find(card, "按键替代 · 关").performClick(); assertTrue(subs);
++        assertNotNull(find(card, "按键替代 · 开"));
++        assertNull(applied);
++        assertTrue(ShadowDialog.getLatestDialog().isShowing());
++    }
+     @Test public void chooseOnlyAnObservedAlternativeAndRetainTheWorkingQuality() throws Exception {
+         initial=new StreamProfile(2,4); screens=CaptureDisplays.parse("4","1080","1920","4,1");
+         View card=open(); assertEquals(0,reads); find(card,"切换屏幕").performClick();

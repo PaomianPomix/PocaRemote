@@ -1,0 +1,11 @@
+services:
+  pocad:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    container_name: pocad
+    ports:
+      - "127.0.0.1:8080:8080"        # HTTP API + panel + ws
+    volumes:
+      - ./data:/data
+    restart: unless-stopped

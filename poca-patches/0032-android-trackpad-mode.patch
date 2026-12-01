@@ -1,0 +1,2590 @@
+diff --git a/app/build.gradle b/app/build.gradle
+index b7dbe6f..3e8e088 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -11,8 +11,8 @@ android {
+         minSdk 21
+         targetSdk 36
+ 
+-        versionName "12.2-poca.p2p.9"
+-        versionCode = 335
++        versionName "12.2-poca.p2p.10"
++        versionCode = 336
+ 
+         // Generate native debug symbols to allow Google Play to symbolicate our native crashes
+         ndk.debugSymbolLevel = 'FULL'
+diff --git a/app/src/main/java/com/limelight/Game.java b/app/src/main/java/com/limelight/Game.java
+index ec0437a..a2d4bb3 100644
+--- a/app/src/main/java/com/limelight/Game.java
++++ b/app/src/main/java/com/limelight/Game.java
+@@ -28,8 +28,8 @@ import com.limelight.nvstream.input.KeyboardPacket;
+ import com.limelight.nvstream.input.MouseButtonPacket;
+ import com.limelight.nvstream.jni.MoonBridge;
+ import com.limelight.poca.InputPassthrough;
+-import com.limelight.poca.VirtualMouse;
+-import com.limelight.poca.VirtualMouseLayer;
++import com.limelight.poca.TrackpadLayer;
++import com.limelight.poca.TrackpadMode;
+ import com.limelight.preferences.GlPreferences;
+ import com.limelight.preferences.PreferenceConfiguration;
+ import com.limelight.ui.GameGestures;
+@@ -115,10 +115,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+     private ControllerHandler controllerHandler;
+     private KeyboardTranslator keyboardTranslator;
+     private InputPassthrough inputPassthrough;
+-    private VirtualMouseLayer virtualMouse;
+-    private boolean virtualMouseHintShown;
+-    /** 开启指针模式前物理鼠标是否被捕获；关闭时原样还回去。 */
+-    private boolean virtualMouseRestoreCapture;
++    private TrackpadLayer trackpad;
++    private boolean trackpadHintShown;
++    /** 开启触控板模式前物理鼠标是否被捕获；关闭时原样还回去。 */
++    private boolean trackpadRestoreCapture;
+     private int lastInputDevices;
+     private VirtualController virtualController;
+ 
+@@ -524,7 +524,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+                 });
+             }
+             // 直通关掉时，新插入的鼠标也不应被输入层自动捕获。
+-            if (connected && (!inputPassthrough() || virtualMouse()) && mice > 0) {
++            if (connected && (!inputPassthrough() || trackpad()) && mice > 0) {
+                 runOnUiThread(() -> {
+                     if (connected && !isFinishing() && !isDestroyed()) setMouseCaptured(false);
+                 });
+@@ -1109,13 +1109,13 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+         // Destroy the capture provider
+         if (inputCaptureProvider != null) inputCaptureProvider.destroy();
+         if (inputPassthrough != null) inputPassthrough.destroy();
+-        if (virtualMouse != null) {
+-            streamView.removeOnLayoutChangeListener(virtualMouseBounds);
+-            endVirtualMouse();
+-            if (virtualMouse.getParent() instanceof FrameLayout) {
+-                ((FrameLayout) virtualMouse.getParent()).removeView(virtualMouse);
++        if (trackpad != null) {
++            streamView.removeOnLayoutChangeListener(trackpadBounds);
++            endTrackpad();
++            if (trackpad.getParent() instanceof FrameLayout) {
++                ((FrameLayout) trackpad.getParent()).removeView(trackpad);
+             }
+-            virtualMouse = null;
++            trackpad = null;
+         }
+     }
+ 
+@@ -1132,7 +1132,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+             setInputPassthroughSession(false);
+         }
+         if (inputPassthrough != null) inputPassthrough.releaseHeldKeys();
+-        pauseVirtualMouse();
++        pauseTrackpad();
+ 
+         super.onPause();
+     }
+@@ -1140,9 +1140,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+     @Override
+     protected void onResume() {
+         super.onResume();
+-        if (virtualMouseActiveForOverlays()) {
+-            syncVirtualMouseBounds();
+-            if (virtualMouse != null) virtualMouse.resyncPointer();
++        if (trackpadActiveForOverlays()) {
++            syncTrackpadBounds();
++            if (trackpad != null) trackpad.resyncPointer();
+         }
+     }
+ 
+@@ -1221,8 +1221,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+     private void setInputGrabState(boolean grab) {
+         // Grab/ungrab the mouse cursor
+         if (grab) {
+-            // 指针模式下物理鼠标必须让位，否则它的相对移动会把被控端光标挪离客户端指针。
+-            if (!virtualMouse()) {
++            // 触控板模式下物理鼠标必须让位，否则它的相对移动会把被控端光标挪离客户端指针。
++            if (!trackpad()) {
+                 inputCaptureProvider.enableCapture();
+             }
+ 
+@@ -2406,11 +2406,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+         return inputCaptureProvider != null && inputCaptureProvider.isCapturingEnabled();
+     }
+ 
+-    /** 只释放/重新捕获物理鼠标，不改变触控与会话键盘。指针模式期间禁止重新捕获。 */
++    /** 只释放/重新捕获物理鼠标，不改变触控与会话键盘。触控板模式期间禁止重新捕获。 */
+     protected final void setMouseCaptured(boolean capture) {
+         if (inputCaptureProvider == null || !connected) return;
+         if (capture) {
+-            if (virtualMouse()) return;
++            if (trackpad()) return;
+             if (inputCaptureProvider.isCapturingEnabled()) return;
+             cursorVisible = false;
+             inputCaptureProvider.enableCapture();
+@@ -2425,16 +2425,16 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+         setMouseCaptured(!mouseCaptured());
+     }
+ 
+-    // ---- 虚拟鼠标（指针模式）----
++    // ---- 触控板模式 ----
+ 
+     /**
+-     * 会话工具层就绪后创建虚拟鼠标浮层。浮层默认关闭（GONE），开关在「工具 → 虚拟鼠标」。
++     * 会话工具层就绪后创建触控板模式浮层。浮层默认关闭（GONE），开关在「工具 → 触控板模式」。
+      * 由账号会话在创建 SessionToolbar 之后调用，并把工具栏手柄重新提到最上层。
+      */
+-    protected final void attachVirtualMouseLayer() {
+-        if (virtualMouse != null || streamView == null || !(streamView.getParent() instanceof FrameLayout)) return;
++    protected final void attachTrackpadLayer() {
++        if (trackpad != null || streamView == null || !(streamView.getParent() instanceof FrameLayout)) return;
+         final FrameLayout frame = (FrameLayout) streamView.getParent();
+-        virtualMouse = new VirtualMouseLayer(this, new VirtualMouse.Sink() {
++        trackpad = new TrackpadLayer(this, new TrackpadMode.Sink() {
+             @Override public void move(int x, int y, int width, int height) {
+                 if (!connected || conn == null) return;
+                 conn.sendMousePosition((short) x, (short) y, (short) width, (short) height);
+@@ -2443,8 +2443,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+             @Override public void button(int button, boolean down) {
+                 if (!connected || conn == null) return;
+                 byte index;
+-                if (button == VirtualMouse.BUTTON_LEFT) index = MouseButtonPacket.BUTTON_LEFT;
+-                else if (button == VirtualMouse.BUTTON_RIGHT) index = MouseButtonPacket.BUTTON_RIGHT;
++                if (button == TrackpadMode.BUTTON_LEFT) index = MouseButtonPacket.BUTTON_LEFT;
++                else if (button == TrackpadMode.BUTTON_RIGHT) index = MouseButtonPacket.BUTTON_RIGHT;
+                 else index = MouseButtonPacket.BUTTON_MIDDLE;
+                 if (down) conn.sendMouseButtonDown(index);
+                 else conn.sendMouseButtonUp(index);
+@@ -2460,95 +2460,100 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+                 toggleKeyboard();
+             }
+         });
+-        frame.addView(virtualMouse, new FrameLayout.LayoutParams(
++        frame.addView(trackpad, new FrameLayout.LayoutParams(
+                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+-        virtualMouse.setVisibility(View.GONE);
+-        virtualMouse.enableUnbufferedDispatch();
+-        virtualMouseHintShown = false;
+-        streamView.addOnLayoutChangeListener(virtualMouseBounds);
+-        syncVirtualMouseBounds();
++        trackpad.setVisibility(View.GONE);
++        trackpad.enableUnbufferedDispatch();
++        trackpadHintShown = false;
++        streamView.addOnLayoutChangeListener(trackpadBounds);
++        syncTrackpadBounds();
+     }
+ 
+     private static short clampShort(int value) {
+         return (short) Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, value));
+     }
+ 
+-    private final View.OnLayoutChangeListener virtualMouseBounds =
+-            (v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> syncVirtualMouseBounds();
++    private final View.OnLayoutChangeListener trackpadBounds =
++            (v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> syncTrackpadBounds();
+ 
+-    /** 虚拟鼠标浮层铺满整个内容区，指针坐标要换算成 StreamView（画面）内的坐标。 */
+-    private void syncVirtualMouseBounds() {
+-        if (virtualMouse == null || streamView == null) return;
+-        virtualMouse.setVideoBounds(streamView.getLeft(), streamView.getTop(),
++    /** 触控板模式浮层铺满整个内容区，指针坐标要换算成 StreamView（画面）内的坐标。 */
++    private void syncTrackpadBounds() {
++        if (trackpad == null || streamView == null) return;
++        trackpad.setVideoBounds(streamView.getLeft(), streamView.getTop(),
+                 streamView.getWidth(), streamView.getHeight());
+     }
+ 
+-    public final boolean virtualMouse() {
+-        return virtualMouse != null && virtualMouse.mouseEnabled();
++    public final boolean trackpad() {
++        return trackpad != null && trackpad.mouseEnabled();
+     }
+ 
+-    public final int virtualMouseSensitivity() {
+-        return virtualMouse == null ? VirtualMouse.SENSITIVITY_STANDARD : virtualMouse.sensitivity();
++    public final int trackpadSensitivity() {
++        return trackpad == null ? TrackpadMode.SENSITIVITY_STANDARD : trackpad.sensitivity();
+     }
+ 
+-    public final void setVirtualMouseSensitivity(int level) {
+-        if (virtualMouse != null) virtualMouse.setSensitivity(level);
++    public final void setTrackpadSensitivity(int level) {
++        if (trackpad != null) trackpad.setSensitivity(level);
+     }
+ 
+-    public final String virtualMouseStatus() {
+-        if (virtualMouse == null) return "指针模式不可用";
+-        String text = virtualMouse.status();
+-        if (inputMice() > 0 && virtualMouse()) text += " · 物理鼠标已让位";
++    public final String trackpadStatus() {
++        if (trackpad == null) return "触控板模式不可用";
++        String text = trackpad.status();
++        if (inputMice() > 0 && trackpad()) text += " · 物理鼠标已让位";
+         return text;
+     }
+ 
+-    public final void toggleVirtualMouse() {
+-        setVirtualMouseEnabled(!virtualMouse());
++    public final void toggleTrackpad() {
++        setTrackpadEnabled(!trackpad());
+     }
+ 
+-    public final void centerVirtualMouse() {
+-        if (virtualMouse != null) virtualMouse.centerPointer();
++    public final void centerTrackpad() {
++        if (trackpad != null) trackpad.centerPointer();
+     }
+ 
+-    /** 关掉指针模式后，如果开着直通且有物理鼠标，把捕获还给物理鼠标。 */
+-    protected final void setVirtualMouseEnabled(boolean on) {
+-        if (virtualMouse == null) return;
+-        if (virtualMouse.mouseEnabled() == on) return;
++    /** 把按键条放回默认位置（画面底部居中）并清掉记住的位置。 */
++    public final void resetTrackpadPad() {
++        if (trackpad != null) trackpad.resetPadPosition();
++    }
++
++    /** 关掉触控板模式后，如果开着直通且有物理鼠标，把捕获还给物理鼠标。 */
++    protected final void setTrackpadEnabled(boolean on) {
++        if (trackpad == null) return;
++        if (trackpad.mouseEnabled() == on) return;
+         if (on) {
+-            syncVirtualMouseBounds();
++            syncTrackpadBounds();
+             // 物理鼠标的相对移动不经过客户端指针，会让两边位置分叉；先记住捕获状态再释放。
+-            virtualMouseRestoreCapture = inputCaptureProvider != null && inputCaptureProvider.isCapturingEnabled();
++            trackpadRestoreCapture = inputCaptureProvider != null && inputCaptureProvider.isCapturingEnabled();
+             if (inputCaptureProvider != null && inputCaptureProvider.isCapturingEnabled()) setMouseCaptured(false);
+-            virtualMouse.setMouseEnabled(true);
+-            if (!virtualMouseHintShown) {
+-                virtualMouseHintShown = true;
+-                Toast.makeText(this, "虚拟鼠标：滑动移动指针，轻点左键，长按右键；按键条可拖动窗口", Toast.LENGTH_LONG).show();
++            trackpad.setMouseEnabled(true);
++            if (!trackpadHintShown) {
++                trackpadHintShown = true;
++                Toast.makeText(this, "触控板模式：滑动移动指针，轻点左键，长按右键；按住按键条顶部的手柄可拖动位置", Toast.LENGTH_LONG).show();
+             }
+         } else {
+-            virtualMouse.setMouseEnabled(false);
+-            // 指针模式期间 setMouseCaptured(true) 被拦下；这里把关闭前的物理鼠标状态还回去。
+-            if (virtualMouseRestoreCapture) setMouseCaptured(true);
+-            virtualMouseRestoreCapture = false;
++            trackpad.setMouseEnabled(false);
++            // 触控板模式期间 setMouseCaptured(true) 被拦下；这里把关闭前的物理鼠标状态还回去。
++            if (trackpadRestoreCapture) setMouseCaptured(true);
++            trackpadRestoreCapture = false;
+         }
+     }
+ 
+-    /** 会话断开/销毁：松开虚拟鼠标按键并关闭，避免远端留下按住的左键。 */
+-    protected final void endVirtualMouse() {
+-        if (virtualMouse != null) virtualMouse.endSession();
++    /** 会话断开/销毁：松开触控板模式按键并关闭，避免远端留下按住的左键。 */
++    protected final void endTrackpad() {
++        if (trackpad != null) trackpad.endSession();
+     }
+ 
+     /** 暂停/切后台：只松开按住的键，保留开关与指针位置。 */
+-    protected final void pauseVirtualMouse() {
+-        if (virtualMouse != null) virtualMouse.releaseButtons();
++    protected final void pauseTrackpad() {
++        if (trackpad != null) trackpad.releaseButtons();
+     }
+ 
+     /** PiP 或工具栏隐藏时一起藏浮层；恢复时按开关状态重新显示。 */
+-    protected final void setVirtualMouseOverlayVisible(boolean visible) {
+-        if (virtualMouse != null) virtualMouse.setOverlayVisible(visible);
++    protected final void setTrackpadOverlayVisible(boolean visible) {
++        if (trackpad != null) trackpad.setOverlayVisible(visible);
+     }
+ 
+-    private boolean virtualMouseActiveForOverlays() {
+-        return virtualMouse != null && virtualMouse.mouseEnabled();
++    private boolean trackpadActiveForOverlays() {
++        return trackpad != null && trackpad.mouseEnabled();
+     }
+ 
+     /** Submit a draft only through this already-connected stream; never queue it for reconnect. */
+@@ -2575,7 +2580,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+     protected final void stopConnection(Runnable afterStopped) {
+         streamClosing();
+         setInputPassthroughSession(false);
+-        endVirtualMouse();
++        endTrackpad();
+         if (connecting || connected) {
+             // A late termination callback must not finish the Activity before the change result is delivered.
+             if (afterStopped != null) displayedFailureDialog = true;
+diff --git a/app/src/main/java/com/limelight/poca/AccountGame.java b/app/src/main/java/com/limelight/poca/AccountGame.java
+index a2e1837..6073f3e 100644
+--- a/app/src/main/java/com/limelight/poca/AccountGame.java
++++ b/app/src/main/java/com/limelight/poca/AccountGame.java
+@@ -46,14 +46,14 @@ public final class AccountGame extends Game implements SessionToolbar.Actions {
+         if (isFinishing() || isDestroyed()) return;
+         if (toolbar == null) {
+             toolbar = new SessionToolbar((FrameLayout)findViewById(R.id.surfaceView).getParent(),this);
+-            attachVirtualMouseLayer();
++            attachTrackpadLayer();
+             toolbar.bringHandleToFront();
+             if(profile.output==StreamProfile.VIRTUAL) privacyTimer.scheduleWithFixedDelay(()->{
+                 if(foreground && privacyRenewal.enabled() && hasRecentSessionFrame()) try { requestDisplayPrivacy("keep"); } catch(java.io.IOException ignored) { /* guard restores on timeout; keep never enables privacy */ }
+             },3,3,java.util.concurrent.TimeUnit.SECONDS);
+         }
+         toolbar.visible(!pip());
+-        setVirtualMouseOverlayVisible(!pip());
++        setTrackpadOverlayVisible(!pip());
+     }
+     @Override protected void streamError(boolean accessDenied) {
+         if (!switching && accessDenied) setResult(AccountStreamActivity.DENIED);
+@@ -62,7 +62,7 @@ public final class AccountGame extends Game implements SessionToolbar.Actions {
+     }
+     private void setToolsVisible(boolean visible) {
+         if (toolbar != null) toolbar.visible(visible);
+-        setVirtualMouseOverlayVisible(visible);
++        setTrackpadOverlayVisible(visible);
+     }
+     private boolean pip() { return Build.VERSION.SDK_INT >= 26 && isInPictureInPictureMode(); }
+     @Override public void onConfigurationChanged(Configuration c) {
+diff --git a/app/src/main/java/com/limelight/poca/SessionToolbar.java b/app/src/main/java/com/limelight/poca/SessionToolbar.java
+index c74d8fb..aea1d41 100644
+--- a/app/src/main/java/com/limelight/poca/SessionToolbar.java
++++ b/app/src/main/java/com/limelight/poca/SessionToolbar.java
+@@ -58,13 +58,14 @@ final class SessionToolbar {
+         default void toggleKeySubstitutions() {}
+         default boolean mouseCaptured() { return false; }
+         default void toggleMouseCapture() {}
+-        // 虚拟鼠标（指针模式）：非账号会话没有浮层时保持默认值。
+-        default boolean virtualMouse() { return false; }
+-        default void toggleVirtualMouse() {}
+-        default int virtualMouseSensitivity() { return VirtualMouse.SENSITIVITY_STANDARD; }
+-        default void setVirtualMouseSensitivity(int level) {}
+-        default String virtualMouseStatus() { return "指针模式不可用"; }
+-        default void centerVirtualMouse() {}
++        // 触控板模式：非账号会话没有浮层时保持默认值。
++        default boolean trackpad() { return false; }
++        default void toggleTrackpad() {}
++        default int trackpadSensitivity() { return TrackpadMode.SENSITIVITY_STANDARD; }
++        default void setTrackpadSensitivity(int level) {}
++        default String trackpadStatus() { return "触控板模式不可用"; }
++        default void centerTrackpad() {}
++        default void resetTrackpadPad() {}
+     }
+     private final FrameLayout frame;
+     private final Actions actions;
+@@ -73,8 +74,8 @@ final class SessionToolbar {
+     private SessionKeyboard keyboard;
+     private TextView stats;
+     private TextView inputState;
+-    private TextView virtualState;
+-    private final List<Button> virtualSensitivity = new ArrayList<>();
++    private TextView trackpadState;
++    private final List<Button> trackpadSensitivityChips = new ArrayList<>();
+     private final ExecutorService displayIO = Executors.newSingleThreadExecutor();
+     private final Handler main = new Handler(Looper.getMainLooper());
+     private Future<?> displayQuery;
+@@ -90,7 +91,7 @@ final class SessionToolbar {
+             String text = actions.metrics();
+             if (!text.contentEquals(stats.getText())) stats.setText(text);
+             refreshInput();
+-            refreshVirtualMouse();
++            refreshTrackpad();
+             stats.postDelayed(this, 1000);
+         }
+     };
+@@ -214,7 +215,7 @@ final class SessionToolbar {
+             b.setMinWidth(0); b.setMinimumWidth(0); b.setPadding(dp(6),0,dp(6),0);
+         };
+         update.run();
+-        b.setOnClickListener(v -> { action.run(); update.run(); refreshInput(); refreshVirtualMouse(); });
++        b.setOnClickListener(v -> { action.run(); update.run(); refreshInput(); refreshTrackpad(); });
+         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,dp(PocaTokens.CONTROL_H),1);
+         if (row.getChildCount() > 0) lp.setMargins(dp(PocaTokens.SPACE_1),0,0,0);
+         row.addView(b,lp);
+@@ -225,14 +226,14 @@ final class SessionToolbar {
+         String text = actions.inputStatus();
+         if (!text.contentEquals(inputState.getText())) inputState.setText(text);
+     }
+-    /** 虚拟鼠标状态行与灵敏度选中态；面板关闭后不再写视图。 */
+-    private void refreshVirtualMouse() {
+-        if (virtualState == null) return;
+-        String text = actions.virtualMouseStatus();
+-        if (!text.contentEquals(virtualState.getText())) virtualState.setText(text);
+-        int current = actions.virtualMouseSensitivity();
+-        for (int i = 0; i < virtualSensitivity.size(); i++) {
+-            Button button = virtualSensitivity.get(i);
++    /** 触控板模式状态行与灵敏度选中态；面板关闭后不再写视图。 */
++    private void refreshTrackpad() {
++        if (trackpadState == null) return;
++        String text = actions.trackpadStatus();
++        if (!text.contentEquals(trackpadState.getText())) trackpadState.setText(text);
++        int current = actions.trackpadSensitivity();
++        for (int i = 0; i < trackpadSensitivityChips.size(); i++) {
++            Button button = trackpadSensitivityChips.get(i);
+             boolean selected = i == current;
+             if ((button.getTag() instanceof Boolean) && ((Boolean) button.getTag()) == selected) continue;
+             button.setTag(selected);
+@@ -242,15 +243,15 @@ final class SessionToolbar {
+         }
+     }
+     /** 灵敏度三选一：只改下一次滑动的手感，不重连。 */
+-    private Button virtualSensitivityChip(LinearLayout row, int level) {
++    private Button trackpadSensitivityChip(LinearLayout row, int level) {
+         Button button = new Button(row.getContext());
+-        button.setText(VirtualMouse.sensitivityLabel(level));
++        button.setText(TrackpadMode.sensitivityLabel(level));
+         button.setTag(null);
+-        button.setOnClickListener(v -> { actions.setVirtualMouseSensitivity(level); refreshVirtualMouse(); });
++        button.setOnClickListener(v -> { actions.setTrackpadSensitivity(level); refreshTrackpad(); });
+         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(40), 1);
+         if (row.getChildCount() > 0) lp.setMargins(dp(PocaTokens.SPACE_1), 0, 0, 0);
+         row.addView(button, lp);
+-        virtualSensitivity.add(button);
++        trackpadSensitivityChips.add(button);
+         return button;
+     }
+     /** 浮层插入会话视图后，把工具栏手柄提到最上层，保证手柄始终可点。 */
+@@ -376,17 +377,21 @@ final class SessionToolbar {
+         toggle(keys,"全键盘",actions::fullKeyboardControl,actions::toggleFullKeyboardControl);
+         toggle(keys,"按键替代",actions::keySubstitutions,actions::toggleKeySubstitutions);
+         inputState=statusRow(box,actions.inputStatus(),PocaTokens.TONE_INFO);
+-        section(box,"虚拟鼠标");
++        section(box,"触控板模式");
+         LinearLayout mouseRow = new LinearLayout(themed); mouseRow.setGravity(Gravity.CENTER_VERTICAL); box.addView(mouseRow);
+-        toggle(mouseRow,"虚拟鼠标",actions::virtualMouse,actions::toggleVirtualMouse);
++        toggle(mouseRow,"触控板模式",actions::trackpad,actions::toggleTrackpad);
+         LinearLayout sensitivityRow = new LinearLayout(themed); box.addView(sensitivityRow);
+-        virtualSensitivity.clear();
+-        for (int level = 0; level < 3; level++) virtualSensitivityChip(sensitivityRow, level);
+-        TextView hint = label(box,"轻点=左键，长按不动=右键，长按后滑动=拖动；双指滑动=滚轮，三指轻点=键盘。按键条「拖」=拖动锁。",
++        trackpadSensitivityChips.clear();
++        for (int level = 0; level < 3; level++) trackpadSensitivityChip(sensitivityRow, level);
++        TextView hint = label(box,"轻点=左键，长按不动=右键，长按后滑动=拖动；双指滑动=滚轮，三指轻点=键盘。"
++                        + "按键条「拖」=拖动锁；按住按键条顶部的横条可拖动位置。",
+                 (int)PocaTokens.TYPE_CAPTION,PocaTokens.TEXT_MUTED);
+         hint.setLineSpacing(dp(2),1f);
+-        virtualState=statusRow(box,actions.virtualMouseStatus(),PocaTokens.TONE_INFO);
+-        button(box,"指针居中",actions::centerVirtualMouse);
++        trackpadState=statusRow(box,actions.trackpadStatus(),PocaTokens.TONE_INFO);
++        LinearLayout centerRow = new LinearLayout(themed); box.addView(centerRow);
++        button(centerRow,"指针居中",actions::centerTrackpad);
++        button(centerRow,"复位位置",actions::resetTrackpadPad);
++
+         section(box,"屏幕");
+         LinearLayout screens=new LinearLayout(themed); screens.setOrientation(LinearLayout.VERTICAL);
+         button(box,"切换屏幕",() -> showDisplays(dialog,screens)); box.addView(screens);
+@@ -403,7 +408,7 @@ final class SessionToolbar {
+         button(box,"收起工具栏",this::close);
+         dialog.setContentView(scroll); dialog.setCanceledOnTouchOutside(true);
+         Window w=dialog.getWindow(); w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT)); w.setDimAmount(.20f);
+-        dialog.setOnDismissListener(d -> { if (panel == dialog) { cancelDisplays(); if (stats!=null) stats.removeCallbacks(refresh); stats=null; inputState=null; virtualState=null; virtualSensitivity.clear(); panel=null; } });
++        dialog.setOnDismissListener(d -> { if (panel == dialog) { cancelDisplays(); if (stats!=null) stats.removeCallbacks(refresh); stats=null; inputState=null; trackpadState=null; trackpadSensitivityChips.clear(); panel=null; } });
+         dialog.show(); resizePanel(); refresh.run();
+     }
+ }
+diff --git a/app/src/main/java/com/limelight/poca/VirtualMouseCursor.java b/app/src/main/java/com/limelight/poca/TrackpadCursor.java
+similarity index 97%
+rename from app/src/main/java/com/limelight/poca/VirtualMouseCursor.java
+rename to app/src/main/java/com/limelight/poca/TrackpadCursor.java
+index ebf8e93..5a0b038 100644
+--- a/app/src/main/java/com/limelight/poca/VirtualMouseCursor.java
++++ b/app/src/main/java/com/limelight/poca/TrackpadCursor.java
+@@ -9,16 +9,16 @@ import android.os.SystemClock;
+ import android.view.View;
+ 
+ /**
+- * 指针模式里的客户端指针与放大滚轮指示。
++ * 触控板模式里的客户端指针与放大滚轮指示。
+  *
+- * <p>指针画在客户端，被控端光标由绝对鼠标位置同步到同一处（见 {@link VirtualMouse}），
++ * <p>指针画在客户端，被控端光标由绝对鼠标位置同步到同一处（见 {@link TrackpadMode}），
+  * 所以拖动时没有「看到的指针」和「实际点击位置」分叉。指针比被控端自带光标更大、带
+  * 深色描边，缩放到手机上后仍然看得清小白箭头落在哪个按钮上。
+  *
+  * <p>滚轮指示只在滚动时短暂出现：滚动条里的小滚轮在手机上几乎看不见，这里按 UU 指针
+  * 模式的做法把它放大成一个大号滚轮，便于判断滚了几格。
+  */
+-final class VirtualMouseCursor extends View {
++final class TrackpadCursor extends View {
+ 
+     /** 滚轮指示出现的总时长与开始淡出的时刻。 */
+     private static final long WHEEL_SHOW_MS = 1500;
+@@ -28,7 +28,7 @@ final class VirtualMouseCursor extends View {
+     /** 指针画得比被控端自带光标略大，缩放到手机上仍然看得清落点。 */
+     private static final float CURSOR_SCALE = 1.3f;
+ 
+-    private final VirtualMouse mouse;
++    private final TrackpadMode mouse;
+     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+     private final Path arrow = new Path();
+     private final RectF video = new RectF();
+@@ -40,7 +40,7 @@ final class VirtualMouseCursor extends View {
+     private boolean wheelShown;
+     private boolean wheelHorizontal;
+ 
+-    VirtualMouseCursor(Context context, VirtualMouse mouse) {
++    TrackpadCursor(Context context, TrackpadMode mouse) {
+         super(context);
+         this.mouse = mouse;
+         setWillNotDraw(false);
+diff --git a/app/src/main/java/com/limelight/poca/TrackpadLayer.java b/app/src/main/java/com/limelight/poca/TrackpadLayer.java
+new file mode 100644
+index 0000000..cebaf52
+--- /dev/null
++++ b/app/src/main/java/com/limelight/poca/TrackpadLayer.java
+@@ -0,0 +1,233 @@
++package com.limelight.poca;
++
++import android.content.Context;
++import android.os.Build;
++import android.view.InputDevice;
++import android.view.MotionEvent;
++import android.view.View;
++import android.widget.FrameLayout;
++
++/**
++ * 触控板模式的会话浮层：画面手势区 + 鼠标按键条 + 客户端指针。
++ *
++ * <p>整层盖在 {@code StreamView} 之上、工具栏手柄之下：开启时拦截画面触摸并把光标
++ * 位置换算成绝对鼠标位置发给被控端；关闭时整层 {@code GONE}，把触摸还给原来的触控
++ * 直点链路，不改变任何既有输入行为。三指轻点仍然打开会话键盘。
++ *
++ * <p>按键条是**有实际尺寸的子 View**（不是铺满整层的覆盖层）：条内的手指归按键条，
++ * 条外的任何手指归手势区，因此「一根手指按住左键、另一根手指拖动指针」在两种落指
++ * 顺序下都能工作。条的位置由 {@link TrackpadPadPlacement} 管理：按住条顶部的拖动手柄
++ * 可把按键条挪到内容区任意位置，松手吸附并写入偏好，旋转/尺寸变化后重新钳制；关闭
++ * 触控板模式或会话结束时清掉拖动状态。指针层铺满整层但不处理触摸，只负责绘制。
++ */
++public final class TrackpadLayer extends FrameLayout {
++
++    private final TrackpadMode mode;
++    private final TrackpadCursor cursor;
++    private final TrackpadPad pad;
++    private final GestureSurface gestures;
++    private final TrackpadPadPlacement padPlacement;
++    private int videoLeft;
++    private int videoTop;
++
++    public TrackpadLayer(Context context, TrackpadMode.Sink sink) {
++        super(context);
++        mode = new TrackpadMode(context, sink);
++        gestures = new GestureSurface(context, mode);
++        pad = new TrackpadPad(context, mode);
++        cursor = new TrackpadCursor(context, mode);
++        float density = context.getResources().getDisplayMetrics().density;
++        int padWidth = Math.max(1, Math.round(TrackpadPad.barWidthDp() * density));
++        int padHeight = Math.max(1, Math.round(TrackpadPad.barHeightDp() * density));
++        padPlacement = new TrackpadPadPlacement(padWidth, padHeight,
++                Math.round(TrackpadPad.bottomMarginDp() * density),
++                Math.round(TrackpadPad.snapDp() * density));
++        padPlacement.attachPrefs(context.getSharedPreferences(
++                TrackpadPadPlacement.PREFS, Context.MODE_PRIVATE));
++        pad.setDragListener(new TrackpadPad.DragListener() {
++            @Override public void onPadDragStart() {
++                pad.invalidate();
++            }
++
++            @Override public void onPadDrag(float dx, float dy) {
++                padPlacement.moveBy(dx, dy);
++                applyPadPosition();
++            }
++
++            @Override public void onPadDragEnd() {
++                // 松手才吸附/保存：拖动过程中保持跟手，不反复写偏好。
++                padPlacement.finishDrag();
++                padPlacement.save();
++                applyPadPosition();
++                pad.invalidate();
++            }
++        });
++        addView(gestures, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
++        // 位置由 TrackpadPadPlacement 算出后用平移摆放，不依赖 gravity，拖动时无需反复 requestLayout。
++        addView(pad, new LayoutParams(padWidth, padHeight));
++        addView(cursor, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
++        mode.setListener(new TrackpadMode.Listener() {
++            @Override public void onTrackpadChanged() {
++                cursor.invalidate();
++                pad.invalidate();
++            }
++
++            @Override public void onTrackpadScroll(int vertical, int horizontal) {
++                cursor.showWheel(vertical, horizontal);
++            }
++        });
++        setVisibility(GONE);
++    }
++
++    @Override
++    protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
++        super.onLayout(changed, left, top, right, bottom);
++        // 内容区尺寸变化（首帧、旋转、分屏、PiP）时重新钳制按键条；首次布局会恢复保存的位置。
++        if (getWidth() > 0 && getHeight() > 0) {
++            padPlacement.setContentBounds(getWidth(), getHeight());
++            applyPadPosition();
++        }
++    }
++
++    private void applyPadPosition() {
++        pad.setX(padPlacement.x());
++        pad.setY(padPlacement.y());
++    }
++
++    /** 画面在整层里的位置；Game 在 StreamView 布局变化时同步。 */
++    public void setVideoBounds(int left, int top, int width, int height) {
++        videoLeft = left;
++        videoTop = top;
++        cursor.setVideoBounds(left, top, width, height);
++        mode.setViewport(width, height);
++        // 画面尺寸变了（旋转/多窗口/PiP）被控端光标会停在旧的归一化位置：重新对齐一次。
++        if (mode.enabled()) mode.resync();
++    }
++
++    /** 让画面手势区拿到非缓冲输入（与 StreamView 的既有设置一致，减少一帧输入延迟）。 */
++    public void enableUnbufferedDispatch() {
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return;
++        int classes = InputDevice.SOURCE_CLASS_POINTER;
++        gestures.requestUnbufferedDispatch(classes);
++        pad.requestUnbufferedDispatch(classes);
++    }
++
++    public boolean mouseEnabled() {
++        return mode.enabled();
++    }
++
++    public void setMouseEnabled(boolean on) {
++        mode.setEnabled(on);
++        setVisibility(on ? VISIBLE : GONE);
++        if (on) {
++            pad.invalidate();
++            cursor.invalidate();
++        } else {
++            // 关掉时结束可能残留的拖动，避免下次开启还停在半途状态。
++            pad.cancelGesture();
++        }
++    }
++
++    /** PiP/后台时把浮层藏起来但保留开关状态；恢复时重新显示。 */
++    public void setOverlayVisible(boolean visible) {
++        boolean show = visible && mode.enabled();
++        setVisibility(show ? VISIBLE : GONE);
++        if (!visible) {
++            pad.cancelGesture();
++            mode.releaseAll();
++        } else if (show) {
++            mode.resync();
++        }
++    }
++
++    /** 会话结束：松开所有按键并关闭模式。 */
++    public void endSession() {
++        pad.cancelGesture();
++        mode.releaseAll();
++        mode.setEnabled(false);
++        setVisibility(GONE);
++    }
++
++    /** 暂停时只松开按键，避免远端卡键；开关与指针位置保留（拖动锁会一起清掉）。 */
++    public void releaseButtons() {
++        pad.cancelGesture();
++        mode.releaseAll();
++    }
++
++    public int sensitivity() {
++        return mode.sensitivity();
++    }
++
++    public void setSensitivity(int level) {
++        mode.setSensitivity(level);
++    }
++
++    public String status() {
++        return mode.status();
++    }
++
++    public void centerPointer() {
++        mode.centerPointer();
++        cursor.invalidate();
++    }
++
++    /** 把按键条放回默认位置（底部居中）并清掉保存的位置。 */
++    public void resetPadPosition() {
++        padPlacement.reset();
++        applyPadPosition();
++        pad.invalidate();
++    }
++
++    /** 回到前台后把被控端光标重新对齐到客户端指针。 */
++    public void resyncPointer() {
++        mode.resync();
++    }
++
++    TrackpadMode controllerForTest() {
++        return mode;
++    }
++
++    /** 夹具用：拿到按键条，按坐标注入真实触摸。 */
++    TrackpadPad padForTest() {
++        return pad;
++    }
++
++    /** 夹具用：按键条左上角在浮层里的坐标与浮层尺寸。 */
++    int[] padBoundsForTest() {
++        return new int[] {Math.round(padPlacement.x()), Math.round(padPlacement.y()),
++                getWidth(), getHeight(), Math.round(padPlacement.maxX()), Math.round(padPlacement.maxY())};
++    }
++
++    /** 夹具用：画面矩形（left, top, width, height），与生产里 StreamView 的 letterbox 一致。 */
++    int[] videoBoundsForTest() {
++        return new int[] {videoLeft, videoTop, mode.viewportWidth(), mode.viewportHeight()};
++    }
++
++    /** 夹具用：放大滚轮指示是否正在显示。 */
++    boolean wheelIndicatorShowing() {
++        return cursor.wheelShowing();
++    }
++
++    /** 夹具用：距上次滚轮事件的时间。 */
++    long wheelIndicatorAge() {
++        return cursor.wheelAge();
++    }
++
++    /** 画面手势区：铺满整层的最底层，按键条与指针层不处理触摸时就落到这里。 */
++    private static final class GestureSurface extends View {
++        private final TrackpadMode mode;
++
++        GestureSurface(Context context, TrackpadMode mode) {
++            super(context);
++            this.mode = mode;
++            setClickable(false);
++            setFocusable(false);
++            setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
++        }
++
++        @Override
++        public boolean onTouchEvent(MotionEvent event) {
++            return mode.onTouchEvent(event);
++        }
++    }
++}
+diff --git a/app/src/main/java/com/limelight/poca/VirtualMouse.java b/app/src/main/java/com/limelight/poca/TrackpadMode.java
+similarity index 92%
+rename from app/src/main/java/com/limelight/poca/VirtualMouse.java
+rename to app/src/main/java/com/limelight/poca/TrackpadMode.java
+index 72b183f..d2eb9b6 100644
+--- a/app/src/main/java/com/limelight/poca/VirtualMouse.java
++++ b/app/src/main/java/com/limelight/poca/TrackpadMode.java
+@@ -5,10 +5,10 @@ import android.content.SharedPreferences;
+ import android.view.MotionEvent;
+ 
+ /**
+- * 会话内「虚拟鼠标」的纯逻辑状态机（指针模式）。
++ * 会话内「触控板模式」的纯逻辑状态机（相对移动 + 客户端指针）。
+  *
+  * <p>行为对照本机 UU远程 4.48.1 的手机端指针模式：屏幕上常驻一个可控指针，手指滑动
+- * 相对移动指针，轻点左键、长按右键，并通过界面上的左键/右键/中键/滚轮虚拟按键完成
++ * 相对移动指针，轻点左键、长按右键，并通过界面上的左键/右键/中键/滚轮按键条完成
+  * 办公里常用的精确点击与滚动（UU 的 gv_pb 用 {@code VirtualMouseSwitchRequest} 在
+  * Windows 侧切换虚拟鼠标设备；本仓库不改 GameStream 协议，改用协议已有的
+  * {@code MOUSE_MOVE_ABS} 绝对位置包 + 客户端指针，旧版被控端同样可用）。
+@@ -21,7 +21,7 @@ import android.view.MotionEvent;
+  * 发送绝对位置时带上该尺寸，Sunshine 会按归一化坐标把 Windows 光标放到同一处，因此
+  * 客户端画的指针与被控端光标重合，不需要宿主回传光标位置。
+  */
+-public final class VirtualMouse {
++public final class TrackpadMode {
+ 
+     /** 接收鼠标动作的出口；实现方负责会话存活判断与网络发送。 */
+     public interface Sink {
+@@ -41,10 +41,10 @@ public final class VirtualMouse {
+     /** 视觉状态变化（指针位置、滚轮、拖动锁）；界面据此重绘。 */
+     public interface Listener {
+         /** 指针位置或拖动锁状态变化。 */
+-        void onVirtualMouseChanged();
++        void onTrackpadChanged();
+ 
+         /** 收到滚轮增量，界面显示放大的滚轮指示。 */
+-        void onVirtualMouseScroll(int vertical, int horizontal);
++        void onTrackpadScroll(int vertical, int horizontal);
+     }
+ 
+     public static final int BUTTON_LEFT = 0;
+@@ -55,7 +55,9 @@ public final class VirtualMouse {
+     public static final int SENSITIVITY_STANDARD = 1;
+     public static final int SENSITIVITY_FAST = 2;
+ 
+-    static final String PREFS = "poca_virtual_mouse";
++    static final String PREFS = "poca_trackpad";
++    /** 335 的旧偏好文件名；重命名/改版后沿用用户已经选过的灵敏度。 */
++    static final String LEGACY_PREFS = "poca_virtual_mouse";
+     static final String KEY_SENSITIVITY = "sensitivity";
+ 
+     /** 轻点判定：按下后位移不超过这个距离才算点击（同时是滑动死区）。 */
+@@ -113,12 +115,26 @@ public final class VirtualMouse {
+     private float lastCentroidX;
+     private float lastCentroidY;
+ 
+-    public VirtualMouse(Context context, Sink sink) {
+-        this(sink, context.getSharedPreferences(PREFS, Context.MODE_PRIVATE), dp(context, TAP_SLOP_DP),
+-                dp(context, MULTI_TAP_SLOP_DP));
++    public TrackpadMode(Context context, Sink sink) {
++        this(sink, prefsMigratingLegacy(context), dp(context, TAP_SLOP_DP), dp(context, MULTI_TAP_SLOP_DP));
+     }
+ 
+-    VirtualMouse(Sink sink, SharedPreferences prefs, int slopPx, int multiSlopPx) {
++    /**
++     * 335 的偏好文件叫 {@code poca_virtual_mouse}；改名后第一次构造时把灵敏度搬过来，
++     * 预览版用户不必重新选一遍。只在新偏好还没有该键时迁移，之后不再读旧文件。
++     */
++    private static SharedPreferences prefsMigratingLegacy(Context context) {
++        SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
++        if (!prefs.contains(KEY_SENSITIVITY)) {
++            SharedPreferences legacy = context.getSharedPreferences(LEGACY_PREFS, Context.MODE_PRIVATE);
++            if (legacy.contains(KEY_SENSITIVITY)) {
++                prefs.edit().putInt(KEY_SENSITIVITY, legacy.getInt(KEY_SENSITIVITY, SENSITIVITY_STANDARD)).apply();
++            }
++        }
++        return prefs;
++    }
++
++    TrackpadMode(Sink sink, SharedPreferences prefs, int slopPx, int multiSlopPx) {
+         this.sink = sink;
+         this.prefs = prefs;
+         this.slopPx = Math.max(1, slopPx);
+@@ -236,9 +252,9 @@ public final class VirtualMouse {
+     }
+ 
+     public String status() {
+-        if (!enabled) return "关闭 · 触控按在画面位置";
+-        if (dragLocked) return "拖动锁定 · 点「拖」松开左键";
+-        return "指针可见 · 轻点左键 · 长按右键";
++        if (!enabled) return "触控板 · 关闭 · 触摸按在画面位置";
++        if (dragLocked) return "触控板 · 拖动锁定 · 点「拖」松开左键";
++        return "触控板 · 指针可见 · 轻点左键 · 长按右键";
+     }
+ 
+     // ---- 虚拟按键（屏幕上的鼠标按键条）----
+@@ -298,7 +314,7 @@ public final class VirtualMouse {
+         if (vertical != 0 || horizontal != 0) {
+             syncPosition();
+             sink.scroll(vertical, horizontal);
+-            if (listener != null) listener.onVirtualMouseScroll(vertical, horizontal);
++            if (listener != null) listener.onTrackpadScroll(vertical, horizontal);
+         }
+     }
+ 
+@@ -613,7 +629,7 @@ public final class VirtualMouse {
+         scrollRemainderH -= h;
+         if (v != 0 || h != 0) {
+             sink.scroll(v, h);
+-            if (listener != null) listener.onVirtualMouseScroll(v, h);
++            if (listener != null) listener.onTrackpadScroll(v, h);
+         }
+     }
+ 
+@@ -625,7 +641,7 @@ public final class VirtualMouse {
+     }
+ 
+     private void changed() {
+-        if (listener != null) listener.onVirtualMouseChanged();
++        if (listener != null) listener.onTrackpadChanged();
+     }
+ 
+     private static float centroidX(MotionEvent event) {
+diff --git a/app/src/main/java/com/limelight/poca/VirtualMousePad.java b/app/src/main/java/com/limelight/poca/TrackpadPad.java
+similarity index 66%
+rename from app/src/main/java/com/limelight/poca/VirtualMousePad.java
+rename to app/src/main/java/com/limelight/poca/TrackpadPad.java
+index 387b170..57d30f0 100644
+--- a/app/src/main/java/com/limelight/poca/VirtualMousePad.java
++++ b/app/src/main/java/com/limelight/poca/TrackpadPad.java
+@@ -9,17 +9,22 @@ import android.view.MotionEvent;
+ import android.view.View;
+ 
+ /**
+- * 指针模式下的鼠标按键条：左键 / 右键 / 中键 / 拖动锁 / 滚轮。
++ * 触控板模式下的鼠标按键条：拖动位置 + 左键 / 右键 / 中键 / 拖动锁 / 滚轮。
+  *
+- * <p>办公场景里手指直接点画面容易点到相邻的小按钮，这里把鼠标键做成固定位置的实体
+- * 按键条：点一下=单击，按住不放=按住该键（配合另一根手指移动指针即可拖选文字、拖
+- * 窗口或滚动条）；「拖」是拖动锁，点一次按住左键、再点一次松开，单手也能连续拖动。
+- * 滚轮条上下滑滚动，轻点上半/下半各滚一格。
++ * <p>办公场景里手指直接点画面容易点到相邻的小按钮，这里把鼠标键做成一条实体按键条：
++ * 点一下=单击，按住不放=按住该键（配合另一根手指移动指针即可拖选文字、拖窗口或滚动
++ * 条）；「拖」是拖动锁，点一次按住左键、再点一次松开，单手也能连续拖动。滚轮条上下滑
++ * 滚动，轻点上半/下半各滚一格。
+  *
+- * <p>本 View 铺满整个会话层，但只有按键条区域接收触摸；条外的触摸返回 false，交给
++ * <p>条顶部是一条 12dp 高的**拖动手柄**：按住手柄只移动按键条本身，永远不会触发鼠标
++ * 按键（与「按住按键=按住鼠标键」的手势完全分开）。拖动位移用屏幕原始坐标算，避免
++ * View 自己移动后本地坐标跟着变、形成反馈抖动；松手吸附/钳制/持久化由
++ * {@link TrackpadLayer} 与 {@link TrackpadPadPlacement} 处理。
++ *
++ * <p>本 View 铺满整个会话层，但只有按键条矩形接收触摸；条外的触摸返回 false，交给
+  * 下层的画面手势 View。
+  */
+-final class VirtualMousePad extends View {
++final class TrackpadPad extends View {
+ 
+     private static final int TARGET_NONE = -1;
+     private static final int TARGET_LEFT = 0;
+@@ -27,19 +32,36 @@ final class VirtualMousePad extends View {
+     private static final int TARGET_MIDDLE = 2;
+     private static final int TARGET_DRAG = 3;
+     private static final int TARGET_WHEEL = 4;
++    /** 条顶部的拖动手柄；不属于任何鼠标键。 */
++    static final int TARGET_GRIP = 5;
+ 
+     private static final float PAD_DP = 8f;
++    /** 顶部拖动手柄的高度：足够放下手指，又不会让按键条明显变高。 */
++    private static final float GRIP_DP = 12f;
+     private static final float BUTTON_DP = 46f;
+     private static final float GAP_DP = 6f;
+     private static final float WHEEL_W_DP = 38f;
+     private static final float WHEEL_H_DP = 66f;
+-    private static final float BAR_H_DP = WHEEL_H_DP + PAD_DP * 2f;
++    private static final float BAR_H_DP = GRIP_DP + WHEEL_H_DP + PAD_DP * 2f;
+     private static final float BAR_W_DP = PAD_DP * 2f + BUTTON_DP * 4f + GAP_DP * 3f + GAP_DP + WHEEL_W_DP;
+-    /** 按键条离画面底边的距离；由浮层在布局参数里使用。 */
++    /** 按键条离画面底边的默认距离；由浮层在布局参数里使用。 */
+     private static final float BOTTOM_MARGIN_DP = 18f;
++    /** 松手时离边缘这个距离以内就吸附到边上。 */
++    private static final float SNAP_DP = 12f;
+     /** 滚轮条每滑 1 画面像素对应 3 个高精度滚轮单位（与画面双指滚动一致）。 */
+     private static final float WHEEL_SCROLL_PER_PX = 3f;
+ 
++    /** 拖动按键条位置的出口；由浮层实现（真正改布局并持久化）。 */
++    interface DragListener {
++        void onPadDragStart();
++
++        /** 相对上一次回调的屏幕像素位移（右/下为正）。 */
++        void onPadDrag(float dx, float dy);
++
++        /** 松手：吸附并保存位置。 */
++        void onPadDragEnd();
++    }
++
+     static float barWidthDp() {
+         return BAR_W_DP;
+     }
+@@ -52,38 +74,51 @@ final class VirtualMousePad extends View {
+         return BOTTOM_MARGIN_DP;
+     }
+ 
+-    private final VirtualMouse mouse;
++    static float snapDp() {
++        return SNAP_DP;
++    }
++
++    private final TrackpadMode mouse;
+     private final float density;
+     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+     private final Path triangle = new Path();
+     private final RectF bar = new RectF();
++    private final RectF grip = new RectF();
+     private final RectF[] buttons = new RectF[4];
+     private final RectF wheel = new RectF();
+     private final String[] labels = {"左", "右", "中", "拖"};
+ 
++    private DragListener dragListener;
+     private int activePointerId = -1;
+     private int target = TARGET_NONE;
+     private boolean pressed;
++    private boolean dragging;
++    private float dragLastRawX;
++    private float dragLastRawY;
+     private float wheelLastY;
+     private boolean wheelMoved;
+     private float wheelVisual;
+     private float lastX;
+     private float lastY;
+ 
+-    VirtualMousePad(Context context, VirtualMouse mouse) {
++    TrackpadPad(Context context, TrackpadMode mouse) {
+         super(context);
+         this.mouse = mouse;
+         this.density = context.getResources().getDisplayMetrics().density;
+         for (int i = 0; i < buttons.length; i++) buttons[i] = new RectF();
+         setWillNotDraw(false);
+         setClickable(true);
+-        setContentDescription("虚拟鼠标按键条：左键、右键、中键、拖动锁、滚轮");
++        setContentDescription("触控板模式按键条：左键、右键、中键、拖动锁、滚轮；顶部的横条按住可拖动位置");
+     }
+ 
+     private float dp(float value) {
+         return value * density;
+     }
+ 
++    void setDragListener(DragListener listener) {
++        this.dragListener = listener;
++    }
++
+     @Override
+     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+         // 按键条只占自己的矩形：条外的触摸会落到下层的画面手势区（多指同时按住+拖动靠这个）。
+@@ -95,8 +130,11 @@ final class VirtualMousePad extends View {
+     private void layoutBar() {
+         // View 尺寸就是按键条尺寸，绘制与命中都用同一块矩形。
+         bar.set(0, 0, getWidth(), getHeight());
++        grip.set(bar.left, bar.top, bar.right, bar.top + dp(GRIP_DP));
++        // 按键与滚轮在「手柄下方的内容区」里垂直居中，手柄只负责拖动。
++        float contentTop = grip.bottom;
++        float centerY = contentTop + (bar.bottom - contentTop) / 2f;
+         float x = bar.left + dp(PAD_DP);
+-        float centerY = bar.centerY();
+         for (int i = 0; i < buttons.length; i++) {
+             float r = dp(BUTTON_DP) / 2f;
+             float cx = x + r;
+@@ -110,6 +148,8 @@ final class VirtualMousePad extends View {
+ 
+     private int hitTarget(float x, float y) {
+         if (!bar.contains(x, y)) return TARGET_NONE;
++        // 手柄优先：它在条的最上方，不与按键/滚轮重叠，但没有它就会被当成条内空白。
++        if (grip.contains(x, y)) return TARGET_GRIP;
+         for (int i = 0; i < buttons.length; i++) {
+             if (buttons[i].contains(x, y)) return i;
+         }
+@@ -119,9 +159,9 @@ final class VirtualMousePad extends View {
+ 
+     private static int mouseButton(int target) {
+         switch (target) {
+-            case TARGET_LEFT: return VirtualMouse.BUTTON_LEFT;
+-            case TARGET_RIGHT: return VirtualMouse.BUTTON_RIGHT;
+-            default: return VirtualMouse.BUTTON_MIDDLE;
++            case TARGET_LEFT: return TrackpadMode.BUTTON_LEFT;
++            case TARGET_RIGHT: return TrackpadMode.BUTTON_RIGHT;
++            default: return TrackpadMode.BUTTON_MIDDLE;
+         }
+     }
+ 
+@@ -138,13 +178,29 @@ final class VirtualMousePad extends View {
+         canvas.drawRoundRect(bar, dp(PocaTokens.RADIUS_PANEL), dp(PocaTokens.RADIUS_PANEL), paint);
+         paint.setStyle(Paint.Style.STROKE);
+         paint.setStrokeWidth(dp(1f));
+-        paint.setColor(0x40FFFFFF);
++        paint.setColor(dragging ? 0x99ADE6EF : 0x40FFFFFF);
+         canvas.drawRoundRect(bar, dp(PocaTokens.RADIUS_PANEL), dp(PocaTokens.RADIUS_PANEL), paint);
+ 
++        drawGrip(canvas);
+         for (int i = 0; i < buttons.length; i++) drawButton(canvas, i);
+         drawWheel(canvas);
+     }
+ 
++    /** 顶部手柄：一条短横线 + 左右两个小圆点，提示「这里可以按住拖动」。 */
++    private void drawGrip(Canvas canvas) {
++        float cx = grip.centerX();
++        float cy = grip.centerY();
++        paint.setStyle(Paint.Style.FILL);
++        paint.setColor(dragging ? PocaTokens.WATER_2 : 0x80FFFFFF);
++        float halfWidth = dp(17f);
++        RectF line = new RectF(cx - halfWidth, cy - dp(1.5f), cx + halfWidth, cy + dp(1.5f));
++        canvas.drawRoundRect(line, dp(2f), dp(2f), paint);
++        paint.setColor(dragging ? PocaTokens.WATER_1 : 0x59FFFFFF);
++        float dotR = dp(1.6f);
++        canvas.drawCircle(cx - halfWidth - dp(6f), cy, dotR, paint);
++        canvas.drawCircle(cx + halfWidth + dp(6f), cy, dotR, paint);
++    }
++
+     private void drawButton(Canvas canvas, int index) {
+         RectF bounds = buttons[index];
+         boolean isPressed = pressed && target == index;
+@@ -232,7 +288,12 @@ final class VirtualMousePad extends View {
+                 wheelVisual = 0;
+                 lastX = event.getX();
+                 lastY = event.getY();
+-                if (hit <= TARGET_MIDDLE) {
++                if (hit == TARGET_GRIP) {
++                    dragging = true;
++                    dragLastRawX = event.getRawX();
++                    dragLastRawY = event.getRawY();
++                    if (dragListener != null) dragListener.onPadDragStart();
++                } else if (hit <= TARGET_MIDDLE) {
+                     mouse.buttonDown(mouseButton(hit));
+                 } else if (hit == TARGET_WHEEL) {
+                     wheelLastY = event.getY();
+@@ -241,8 +302,24 @@ final class VirtualMousePad extends View {
+                 return true;
+             }
+             case MotionEvent.ACTION_POINTER_DOWN:
++                // 手柄拖动期间不接受第二根手指（避免位移基线混乱）；按键手势原本就忽略。
+                 return true;
+             case MotionEvent.ACTION_MOVE: {
++                if (target == TARGET_GRIP) {
++                    if (!dragging) return true;
++                    // 用屏幕原始坐标算位移：按键条自己会跟着移动，本地坐标会抵消掉真实位移。
++                    float rawX = event.getRawX();
++                    float rawY = event.getRawY();
++                    float dx = rawX - dragLastRawX;
++                    float dy = rawY - dragLastRawY;
++                    dragLastRawX = rawX;
++                    dragLastRawY = rawY;
++                    if ((dx != 0f || dy != 0f) && dragListener != null) {
++                        dragListener.onPadDrag(dx, dy);
++                        invalidate();
++                    }
++                    return true;
++                }
+                 int index = event.findPointerIndex(activePointerId);
+                 if (index < 0) return true;
+                 lastX = event.getX(index);
+@@ -267,6 +344,10 @@ final class VirtualMousePad extends View {
+                     lastX = event.getX(index);
+                     lastY = event.getY(index);
+                 }
++                // 拖动手柄的手指先抬起（还有别的手指在屏幕上）：结束拖动，别把按键状态弄乱。
++                if (event.getActionIndex() == index && target == TARGET_GRIP) {
++                    finishPadGesture(false);
++                }
+                 return true;
+             }
+             case MotionEvent.ACTION_UP:
+@@ -278,7 +359,7 @@ final class VirtualMousePad extends View {
+         }
+     }
+ 
+-    /** 浮层被隐藏/会话结束时收尾：松开按住键、清掉按压绘制，不触发「拖」开关。 */
++    /** 浮层被隐藏/会话结束时收尾：松开按住键、结束拖动、清掉按压绘制。 */
+     void cancelGesture() {
+         finishPadGesture(false);
+     }
+@@ -286,6 +367,11 @@ final class VirtualMousePad extends View {
+     /** 收尾一次按键条手势；cancel 或手指已不在条上时不触发「拖」开关与滚轮轻点。 */
+     private void finishPadGesture(boolean allowTap) {
+         if (activePointerId == -1) return;
++        if (dragging) {
++            // 拖动位置已经实时应用；松手只负责吸附与保存，不产生任何鼠标按键。
++            dragging = false;
++            if (dragListener != null) dragListener.onPadDragEnd();
++        }
+         boolean inside = allowTap && hitTarget(lastX, lastY) == target;
+         if (target == TARGET_DRAG) {
+             if (inside) mouse.toggleDragLock();
+@@ -293,7 +379,7 @@ final class VirtualMousePad extends View {
+             if (allowTap && !wheelMoved) {
+                 mouse.scrollBy(lastY < wheel.centerY() ? 120 : -120, 0);
+             }
+-        } else if (pressed) {
++        } else if (target != TARGET_GRIP && pressed) {
+             mouse.buttonUp(mouseButton(target));
+         }
+         activePointerId = -1;
+@@ -311,6 +397,12 @@ final class VirtualMousePad extends View {
+         return new RectF(bar);
+     }
+ 
++    /** 顶部拖动手柄的外框。 */
++    RectF gripBoundsForTest() {
++        layoutBar();
++        return new RectF(grip);
++    }
++
+     /** 单个按键的圆心与外框，供夹具点击。 */
+     RectF buttonBoundsForTest(int index) {
+         layoutBar();
+@@ -323,12 +415,16 @@ final class VirtualMousePad extends View {
+         return new RectF(wheel);
+     }
+ 
+-    /** -1=条外，0=左键，1=右键，2=中键，3=拖动锁，4=滚轮。 */
++    /** -1=条外，0=左键，1=右键，2=中键，3=拖动锁，4=滚轮，5=拖动手柄。 */
+     int targetAtForTest(float x, float y) {
+         layoutBar();
+         return hitTarget(x, y);
+     }
+ 
++    boolean draggingForTest() {
++        return dragging;
++    }
++
+     float wheelScrollPerPxForTest() {
+         return WHEEL_SCROLL_PER_PX;
+     }
+diff --git a/app/src/main/java/com/limelight/poca/TrackpadPadPlacement.java b/app/src/main/java/com/limelight/poca/TrackpadPadPlacement.java
+new file mode 100644
+index 0000000..370ed23
+--- /dev/null
++++ b/app/src/main/java/com/limelight/poca/TrackpadPadPlacement.java
+@@ -0,0 +1,167 @@
++package com.limelight.poca;
++
++import android.content.SharedPreferences;
++
++/**
++ * 触控板模式按键条的浮层位置（纯逻辑，不依赖 View）。
++ *
++ * <p>按键条原本固定在画面底部居中。做成可拖动后位置要跨会话记住、旋转/分屏后重新钳制，
++ * 所以把「内容区尺寸 + 按键条尺寸 + 左上角坐标」抽成这个类：
++ *
++ * <ul>
++ *   <li>坐标以浮层内容区（含 letterbox 黑边）的像素为单位，左上角为原点；</li>
++ *   <li>边界钳制始终保证整条按键条落在内容区内（内容区比按键条还小时钉在左上角）；</li>
++ *   <li>松手时靠近某条边（默认 12dp 内）就吸附到边上，避免半条悬在外面；</li>
++ *   <li>持久化用「可用行程的比例」而不是绝对像素，换分辨率/旋转后仍落在画面内同一相对
++ *       位置；没有保存过位置时用默认位置（底部居中，离底边 18dp）。</li>
++ * </ul>
++ */
++final class TrackpadPadPlacement {
++
++    static final String PREFS = "poca_trackpad_pad";
++    static final String KEY_X = "pad_x_fraction";
++    static final String KEY_Y = "pad_y_fraction";
++
++    private final int padWidth;
++    private final int padHeight;
++    private final int bottomMargin;
++    private final int snapPx;
++
++    private SharedPreferences prefs;
++    private int contentWidth;
++    private int contentHeight;
++    private float x;
++    private float y;
++    /** 首次拿到内容区尺寸前读到的旧位置（比例）；-1 表示没有保存过。 */
++    private float savedFractionX = -1f;
++    private float savedFractionY = -1f;
++    private boolean boundsReady;
++
++    TrackpadPadPlacement(int padWidth, int padHeight, int bottomMargin, int snapPx) {
++        this.padWidth = Math.max(1, padWidth);
++        this.padHeight = Math.max(1, padHeight);
++        this.bottomMargin = Math.max(0, bottomMargin);
++        this.snapPx = Math.max(0, snapPx);
++    }
++
++    /** 绑定偏好并读出上次保存的位置；必须在 {@link #setContentBounds} 之前调用才能恢复。 */
++    void attachPrefs(SharedPreferences prefs) {
++        this.prefs = prefs;
++        if (prefs == null) return;
++        savedFractionX = prefs.getFloat(KEY_X, -1f);
++        savedFractionY = prefs.getFloat(KEY_Y, -1f);
++        if (savedFractionX < 0f || savedFractionY < 0f) {
++            savedFractionX = savedFractionY = -1f;
++        }
++    }
++
++    /** 浮层内容区尺寸（旋转/分屏/首帧布局都会调用）。首次调用时恢复保存的位置。 */
++    void setContentBounds(int width, int height) {
++        contentWidth = Math.max(0, width);
++        contentHeight = Math.max(0, height);
++        if (contentWidth <= 0 || contentHeight <= 0) return;
++        if (!boundsReady) {
++            boundsReady = true;
++            if (savedFractionX >= 0f && savedFractionY >= 0f) {
++                x = savedFractionX * maxX();
++                y = savedFractionY * maxY();
++            } else {
++                defaultPosition();
++            }
++        }
++        clamp();
++    }
++
++    /** 底部居中、离底边 {@code bottomMargin}：与 335 的固定位置一致。 */
++    void defaultPosition() {
++        x = maxX() / 2f;
++        y = maxY() - bottomMargin;
++        clamp();
++    }
++
++    void moveBy(float dx, float dy) {
++        x += dx;
++        y += dy;
++        clamp();
++    }
++
++    /** 松手：先吸附到相近的边，再钳制。保存由宿主显式调用 {@link #save()}。 */
++    void finishDrag() {
++        if (snapPx > 0) {
++            if (x <= snapPx) x = 0f;
++            else if (x >= maxX() - snapPx) x = maxX();
++            if (y <= snapPx) y = 0f;
++            else if (y >= maxY() - snapPx) y = maxY();
++        }
++        clamp();
++    }
++
++    /** 清掉保存的位置并回到默认位置。 */
++    void reset() {
++        savedFractionX = savedFractionY = -1f;
++        if (prefs != null) {
++            prefs.edit().remove(KEY_X).remove(KEY_Y).apply();
++        }
++        defaultPosition();
++    }
++
++    void save() {
++        if (prefs == null) return;
++        prefs.edit()
++                .putFloat(KEY_X, fractionX())
++                .putFloat(KEY_Y, fractionY())
++                .apply();
++    }
++
++    void clamp() {
++        x = Math.max(0f, Math.min(maxX(), x));
++        y = Math.max(0f, Math.min(maxY(), y));
++    }
++
++    float x() {
++        return x;
++    }
++
++    float y() {
++        return y;
++    }
++
++    int padWidth() {
++        return padWidth;
++    }
++
++    int padHeight() {
++        return padHeight;
++    }
++
++    int contentWidth() {
++        return contentWidth;
++    }
++
++    int contentHeight() {
++        return contentHeight;
++    }
++
++    float maxX() {
++        return Math.max(0f, contentWidth - padWidth);
++    }
++
++    float maxY() {
++        return Math.max(0f, contentHeight - padHeight);
++    }
++
++    /** 当前左上角在可用行程里的比例，用于持久化。 */
++    float fractionX() {
++        float max = maxX();
++        return max <= 0f ? 0f : Math.max(0f, Math.min(1f, x / max));
++    }
++
++    float fractionY() {
++        float max = maxY();
++        return max <= 0f ? 0f : Math.max(0f, Math.min(1f, y / max));
++    }
++
++    boolean boundsReady() {
++        return boundsReady;
++    }
++}
+diff --git a/app/src/main/java/com/limelight/poca/VirtualMouseLayer.java b/app/src/main/java/com/limelight/poca/VirtualMouseLayer.java
+deleted file mode 100644
+index 4d0c181..0000000
+--- a/app/src/main/java/com/limelight/poca/VirtualMouseLayer.java
++++ /dev/null
+@@ -1,179 +0,0 @@
+-package com.limelight.poca;
+-
+-import android.content.Context;
+-import android.os.Build;
+-import android.view.Gravity;
+-import android.view.InputDevice;
+-import android.view.MotionEvent;
+-import android.view.View;
+-import android.widget.FrameLayout;
+-
+-/**
+- * 指针模式的会话浮层：画面手势区 + 鼠标按键条 + 客户端指针。
+- *
+- * <p>整层盖在 {@code StreamView} 之上、工具栏手柄之下：开启时拦截画面触摸并把光标
+- * 位置换算成绝对鼠标位置发给被控端；关闭时整层 {@code GONE}，把触摸还给原来的触控
+- * 直点链路，不改变任何既有输入行为。三指轻点仍然打开会话键盘。
+- *
+- * <p>按键条是**有实际尺寸的子 View**（不是铺满整层的覆盖层）：条内的手指归按键条，
+- * 条外的任何手指归手势区，因此「一根手指按住左键、另一根手指拖动指针」在两种落指
+- * 顺序下都能工作。指针层铺满整层但不处理触摸，只负责绘制。
+- */
+-public final class VirtualMouseLayer extends FrameLayout {
+-
+-    private final VirtualMouse mouse;
+-    private final VirtualMouseCursor cursor;
+-    private final VirtualMousePad pad;
+-    private final GestureSurface gestures;
+-    private int videoLeft;
+-    private int videoTop;
+-
+-    public VirtualMouseLayer(Context context, VirtualMouse.Sink sink) {
+-        super(context);
+-        mouse = new VirtualMouse(context, sink);
+-        gestures = new GestureSurface(context, mouse);
+-        pad = new VirtualMousePad(context, mouse);
+-        cursor = new VirtualMouseCursor(context, mouse);
+-        float density = context.getResources().getDisplayMetrics().density;
+-        addView(gestures, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+-        LayoutParams padParams = new LayoutParams(
+-                Math.max(1, Math.round(VirtualMousePad.barWidthDp() * density)),
+-                Math.max(1, Math.round(VirtualMousePad.barHeightDp() * density)),
+-                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+-        padParams.bottomMargin = Math.round(VirtualMousePad.bottomMarginDp() * density);
+-        addView(pad, padParams);
+-        addView(cursor, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+-        mouse.setListener(new VirtualMouse.Listener() {
+-            @Override public void onVirtualMouseChanged() {
+-                cursor.invalidate();
+-                pad.invalidate();
+-            }
+-
+-            @Override public void onVirtualMouseScroll(int vertical, int horizontal) {
+-                cursor.showWheel(vertical, horizontal);
+-            }
+-        });
+-        setVisibility(GONE);
+-    }
+-
+-    /** 画面在整层里的位置；Game 在 StreamView 布局变化时同步。 */
+-    public void setVideoBounds(int left, int top, int width, int height) {
+-        videoLeft = left;
+-        videoTop = top;
+-        cursor.setVideoBounds(left, top, width, height);
+-        mouse.setViewport(width, height);
+-        // 画面尺寸变了（旋转/多窗口/PiP）被控端光标会停在旧的归一化位置：重新对齐一次。
+-        if (mouse.enabled()) mouse.resync();
+-    }
+-
+-    /** 让画面手势区拿到非缓冲输入（与 StreamView 的既有设置一致，减少一帧输入延迟）。 */
+-    public void enableUnbufferedDispatch() {
+-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return;
+-        int classes = InputDevice.SOURCE_CLASS_POINTER;
+-        gestures.requestUnbufferedDispatch(classes);
+-        pad.requestUnbufferedDispatch(classes);
+-    }
+-
+-    public boolean mouseEnabled() {
+-        return mouse.enabled();
+-    }
+-
+-    public void setMouseEnabled(boolean on) {
+-        mouse.setEnabled(on);
+-        setVisibility(on ? VISIBLE : GONE);
+-        if (on) {
+-            pad.invalidate();
+-            cursor.invalidate();
+-        }
+-    }
+-
+-    /** PiP/后台时把浮层藏起来但保留开关状态；恢复时重新显示。 */
+-    public void setOverlayVisible(boolean visible) {
+-        boolean show = visible && mouse.enabled();
+-        setVisibility(show ? VISIBLE : GONE);
+-        if (!visible) {
+-            pad.cancelGesture();
+-            mouse.releaseAll();
+-        } else if (show) {
+-            mouse.resync();
+-        }
+-    }
+-
+-    /** 会话结束：松开所有按键并关闭模式。 */
+-    public void endSession() {
+-        pad.cancelGesture();
+-        mouse.releaseAll();
+-        mouse.setEnabled(false);
+-        setVisibility(GONE);
+-    }
+-
+-    /** 暂停时只松开按键，避免远端卡键；开关与指针位置保留（拖动锁会一起清掉）。 */
+-    public void releaseButtons() {
+-        pad.cancelGesture();
+-        mouse.releaseAll();
+-    }
+-
+-    public int sensitivity() {
+-        return mouse.sensitivity();
+-    }
+-
+-    public void setSensitivity(int level) {
+-        mouse.setSensitivity(level);
+-    }
+-
+-    public String status() {
+-        return mouse.status();
+-    }
+-
+-    public void centerPointer() {
+-        mouse.centerPointer();
+-        cursor.invalidate();
+-    }
+-
+-    /** 回到前台后把被控端光标重新对齐到客户端指针。 */
+-    public void resyncPointer() {
+-        mouse.resync();
+-    }
+-
+-    VirtualMouse controllerForTest() {
+-        return mouse;
+-    }
+-
+-    /** 夹具用：拿到按键条，按坐标注入真实触摸。 */
+-    VirtualMousePad padForTest() {
+-        return pad;
+-    }
+-
+-    /** 夹具用：画面矩形（left, top, width, height），与生产里 StreamView 的 letterbox 一致。 */
+-    int[] videoBoundsForTest() {
+-        return new int[] {videoLeft, videoTop, mouse.viewportWidth(), mouse.viewportHeight()};
+-    }
+-
+-    /** 夹具用：放大滚轮指示是否正在显示。 */
+-    boolean wheelIndicatorShowing() {
+-        return cursor.wheelShowing();
+-    }
+-
+-    /** 夹具用：距上次滚轮事件的时间。 */
+-    long wheelIndicatorAge() {
+-        return cursor.wheelAge();
+-    }
+-
+-    /** 画面手势区：铺满整层的最底层，按键条与指针层不处理触摸时就落到这里。 */
+-    private static final class GestureSurface extends View {
+-        private final VirtualMouse mouse;
+-
+-        GestureSurface(Context context, VirtualMouse mouse) {
+-            super(context);
+-            this.mouse = mouse;
+-            setClickable(false);
+-            setFocusable(false);
+-            setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+-        }
+-
+-        @Override
+-        public boolean onTouchEvent(MotionEvent event) {
+-            return mouse.onTouchEvent(event);
+-        }
+-    }
+-}
+diff --git a/app/src/test/java/com/limelight/poca/SessionToolbarTest.java b/app/src/test/java/com/limelight/poca/SessionToolbarTest.java
+index 123bd86..f54cfc7 100644
+--- a/app/src/test/java/com/limelight/poca/SessionToolbarTest.java
++++ b/app/src/test/java/com/limelight/poca/SessionToolbarTest.java
+@@ -42,15 +42,17 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+     private volatile int privacyCalls;
+     private boolean through, full, subs, captured = true;
+     private int mice = 1;
+-    private boolean virtualMouse;
+-    private int virtualSensitivity = VirtualMouse.SENSITIVITY_STANDARD;
++    private boolean trackpad;
++    private int virtualSensitivity = TrackpadMode.SENSITIVITY_STANDARD;
+     private int virtualCenters;
+-    @Override public boolean virtualMouse() { return virtualMouse; }
+-    @Override public void toggleVirtualMouse() { virtualMouse = !virtualMouse; }
+-    @Override public int virtualMouseSensitivity() { return virtualSensitivity; }
+-    @Override public void setVirtualMouseSensitivity(int level) { virtualSensitivity = level; }
+-    @Override public String virtualMouseStatus() { return virtualMouse ? "指针可见 · 轻点左键 · 长按右键" : "关闭 · 触控按在画面位置"; }
+-    @Override public void centerVirtualMouse() { virtualCenters++; }
++    private int virtualResets;
++    @Override public boolean trackpad() { return trackpad; }
++    @Override public void toggleTrackpad() { trackpad = !trackpad; }
++    @Override public int trackpadSensitivity() { return virtualSensitivity; }
++    @Override public void setTrackpadSensitivity(int level) { virtualSensitivity = level; }
++    @Override public String trackpadStatus() { return trackpad ? "触控板 · 指针可见 · 轻点左键 · 长按右键" : "触控板 · 关闭 · 触摸按在画面位置"; }
++    @Override public void centerTrackpad() { virtualCenters++; }
++    @Override public void resetTrackpadPad() { virtualResets++; }
+     @Override public void setSessionPrivacy(boolean on) { privacyCalls++; }
+     @Override public boolean inputPassthrough() { return through; }
+     @Override public void toggleInputPassthrough() { through = !through; }
+@@ -158,20 +160,22 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+         assertNull(applied);
+         assertTrue(ShadowDialog.getLatestDialog().isShowing());
+     }
+-    @Test public void virtualMouseSectionTogglesSensitivityAndCentersWithoutReconnect() {
++    @Test public void trackpadSectionTogglesSensitivityAndCentersWithoutReconnect() {
+         View card = open();
+-        assertNotNull(find(card, "虚拟鼠标 · 关"));
+-        assertNotNull(find(card, "关闭 · 触控按在画面位置"));
+-        find(card, "虚拟鼠标 · 关").performClick();
+-        assertTrue(virtualMouse);
+-        assertNotNull(find(card, "虚拟鼠标 · 开"));
+-        assertNotNull(find(card, "指针可见 · 轻点左键 · 长按右键"));
++        assertNotNull(find(card, "触控板模式 · 关"));
++        assertNotNull(find(card, "触控板 · 关闭 · 触摸按在画面位置"));
++        find(card, "触控板模式 · 关").performClick();
++        assertTrue(trackpad);
++        assertNotNull(find(card, "触控板模式 · 开"));
++        assertNotNull(find(card, "触控板 · 指针可见 · 轻点左键 · 长按右键"));
+         find(card, "快").performClick();
+-        assertEquals(VirtualMouse.SENSITIVITY_FAST, virtualSensitivity);
++        assertEquals(TrackpadMode.SENSITIVITY_FAST, virtualSensitivity);
+         find(card, "慢").performClick();
+-        assertEquals(VirtualMouse.SENSITIVITY_SLOW, virtualSensitivity);
++        assertEquals(TrackpadMode.SENSITIVITY_SLOW, virtualSensitivity);
+         find(card, "指针居中").performClick();
+         assertEquals(1, virtualCenters);
++        find(card, "复位位置").performClick();
++        assertEquals(1, virtualResets);
+         assertNull(applied);
+         assertTrue(ShadowDialog.getLatestDialog().isShowing());
+     }
+diff --git a/app/src/test/java/com/limelight/poca/VirtualMouseLayerTest.java b/app/src/test/java/com/limelight/poca/TrackpadLayerTest.java
+similarity index 59%
+rename from app/src/test/java/com/limelight/poca/VirtualMouseLayerTest.java
+rename to app/src/test/java/com/limelight/poca/TrackpadLayerTest.java
+index f96161f..a3de4e3 100644
+--- a/app/src/test/java/com/limelight/poca/VirtualMouseLayerTest.java
++++ b/app/src/test/java/com/limelight/poca/TrackpadLayerTest.java
+@@ -31,16 +31,16 @@ import static org.junit.Assert.assertTrue;
+  * 浮层级回归：用真实 View 分发（FrameLayout + 子 View）验证多指落点。
+  *
+  * <p>关键场景是「一根手指按住按键条，另一根手指在画面拖动」：这要求按键条有实际边界、
+- * 条外手指由画面手势区接手。单独对 {@code VirtualMouse} 或 {@code VirtualMousePad}
++ * 条外手指由画面手势区接手。单独对 {@code trackpad} 或 {@code TrackpadPad}
+  * 调方法无法覆盖这条路径，所以这里直接往根 FrameLayout 派发多点事件。
+  */
+ @RunWith(RobolectricTestRunner.class)
+ @Config(sdk = 28, application = Application.class)
+-public class VirtualMouseLayerTest {
++public class TrackpadLayerTest {
+     private static final int WIDTH = 800;
+     private static final int HEIGHT = 400;
+ 
+-    static final class Recorder implements VirtualMouse.Sink {
++    static final class Recorder implements TrackpadMode.Sink {
+         final List<String> events = new ArrayList<>();
+ 
+         @Override public void move(int x, int y, int width, int height) {
+@@ -75,18 +75,19 @@ public class VirtualMouseLayerTest {
+     private ActivityController<Activity> owner;
+     private FrameLayout root;
+     private Recorder sink;
+-    private VirtualMouseLayer layer;
++    private TrackpadLayer layer;
+ 
+     @Before
+     public void setUp() {
+         owner = Robolectric.buildActivity(Activity.class).setup();
+         Context context = owner.get();
+-        SharedPreferences prefs = context.getSharedPreferences("virtual-mouse-layer-test", Context.MODE_PRIVATE);
++        SharedPreferences prefs = context.getSharedPreferences("trackpad-layer-test", Context.MODE_PRIVATE);
+         prefs.edit().clear().commit();
++        context.getSharedPreferences(TrackpadPadPlacement.PREFS, Context.MODE_PRIVATE).edit().clear().commit();
+         root = new FrameLayout(context);
+         owner.get().setContentView(root);
+         sink = new Recorder();
+-        layer = new VirtualMouseLayer(context, sink);
++        layer = new TrackpadLayer(context, sink);
+         root.addView(layer, new FrameLayout.LayoutParams(
+                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+         layer.setMouseEnabled(true);
+@@ -111,10 +112,23 @@ public class VirtualMouseLayerTest {
+ 
+     /** 按键条第 index 个按键在根容器里的中心坐标。 */
+     private float[] padButtonCenter(int index) {
+-        VirtualMousePad pad = layer.padForTest();
++        TrackpadPad pad = layer.padForTest();
+         RectF bounds = pad.buttonBoundsForTest(index);
+-        return new float[] {layer.getLeft() + pad.getLeft() + bounds.centerX(),
+-                layer.getTop() + pad.getTop() + bounds.centerY()};
++        return new float[] {layer.getLeft() + pad.getX() + bounds.centerX(),
++                layer.getTop() + pad.getY() + bounds.centerY()};
++    }
++
++    /** 按键条拖动手柄在根容器里的中心坐标。 */
++    private float[] padGripCenter() {
++        TrackpadPad pad = layer.padForTest();
++        RectF bounds = pad.gripBoundsForTest();
++        return new float[] {layer.getLeft() + pad.getX() + bounds.centerX(),
++                layer.getTop() + pad.getY() + bounds.centerY()};
++    }
++
++    private int[] padPosition() {
++        int[] bounds = layer.padBoundsForTest();
++        return new int[] {bounds[0], bounds[1]};
+     }
+ 
+     private static MotionEvent multi(long downTime, long time, int action, float[]... points) {
+@@ -146,7 +160,7 @@ public class VirtualMouseLayerTest {
+ 
+     @Test
+     public void padButtonBoundsLeaveTheRestOfTheScreenToTheStream() {
+-        VirtualMousePad pad = layer.padForTest();
++        TrackpadPad pad = layer.padForTest();
+         assertTrue(pad.getWidth() > 0 && pad.getHeight() > 0);
+         assertTrue(pad.getWidth() < WIDTH);
+         assertTrue(pad.getHeight() < HEIGHT);
+@@ -215,4 +229,101 @@ public class VirtualMouseLayerTest {
+         dispatch(multi(1000, 1050, MotionEvent.ACTION_UP, new float[] {600, 200}));
+         assertTrue(sink.events.isEmpty());
+     }
++
++    @Test
++    public void draggingTheGripMovesTheBarWithoutPressingButtons() {
++        int[] start = padPosition();
++        float[] grip = padGripCenter();
++        dispatch(multi(1000, 1000, MotionEvent.ACTION_DOWN, grip));
++        dispatch(multi(1000, 1040, MotionEvent.ACTION_MOVE,
++                new float[] {grip[0] + 100, grip[1] - 40}));
++        dispatch(multi(1000, 1080, MotionEvent.ACTION_UP,
++                new float[] {grip[0] + 100, grip[1] - 40}));
++
++        int[] moved = padPosition();
++        assertEquals(start[0] + 100, moved[0]);
++        assertEquals(start[1] - 40, moved[1]);
++        // 拖动不能碰任何鼠标键。
++        assertTrue(sink.buttons().isEmpty());
++        assertFalse(layer.controllerForTest().leftHeld());
++
++        // 挪完位置后按键条仍然可用：左键点击在条的新位置生效。
++        float[] left = padButtonCenter(0);
++        dispatch(multi(2000, 2000, MotionEvent.ACTION_DOWN, left));
++        dispatch(multi(2000, 2060, MotionEvent.ACTION_UP, left));
++        List<String> buttons = sink.buttons();
++        assertEquals(2, buttons.size());
++        assertEquals("button 0 down", buttons.get(0));
++
++        // 条外触摸仍然回到画面手势区（轻点=左键）。
++        sink.events.clear();
++        dispatch(multi(3000, 3000, MotionEvent.ACTION_DOWN, new float[] {600, 200}));
++        dispatch(multi(3000, 3060, MotionEvent.ACTION_UP, new float[] {600, 200}));
++        assertEquals(2, sink.buttons().size());
++    }
++
++    @Test
++    public void draggingPastTheEdgeClampsInsideTheContentArea() {
++        float[] grip = padGripCenter();
++        dispatch(multi(1000, 1000, MotionEvent.ACTION_DOWN, grip));
++        dispatch(multi(1000, 1040, MotionEvent.ACTION_MOVE,
++                new float[] {grip[0] + 5000, grip[1] + 5000}));
++        dispatch(multi(1000, 1080, MotionEvent.ACTION_UP,
++                new float[] {grip[0] + 5000, grip[1] + 5000}));
++        int[] bounds = layer.padBoundsForTest();
++        assertEquals(bounds[4], bounds[0]); // 贴右边缘
++        assertEquals(bounds[5], bounds[1]); // 贴下边缘
++    }
++
++    @Test
++    public void padPositionSurvivesARelayoutAndResetsToDefault() {
++        float[] grip = padGripCenter();
++        dispatch(multi(1000, 1000, MotionEvent.ACTION_DOWN, grip));
++        dispatch(multi(1000, 1040, MotionEvent.ACTION_MOVE,
++                new float[] {grip[0] - 120, grip[1] - 30}));
++        dispatch(multi(1000, 1080, MotionEvent.ACTION_UP,
++                new float[] {grip[0] - 120, grip[1] - 30}));
++        int[] moved = padPosition();
++
++        // 同一棵树上再布局一次（旋转/分屏后 Game 会触发）：位置由缓存恢复，不跳回默认。
++        layout();
++        assertEquals(moved[0], padPosition()[0]);
++        assertEquals(moved[1], padPosition()[1]);
++
++        layer.resetPadPosition();
++        int[] bounds = layer.padBoundsForTest();
++        assertEquals(bounds[4] / 2f, padPosition()[0], 1f); // 水平居中
++        assertEquals(bounds[5] - 18, padPosition()[1], 1f); // 离底边 18dp（mdpi 下 18px）
++    }
++
++    @Test
++    public void shrinkingTheContentAreaReclampsTheBar() {
++        float[] grip = padGripCenter();
++        dispatch(multi(1000, 1000, MotionEvent.ACTION_DOWN, grip));
++        dispatch(multi(1000, 1040, MotionEvent.ACTION_MOVE,
++                new float[] {grip[0] + 900, grip[1] + 200}));
++        dispatch(multi(1000, 1080, MotionEvent.ACTION_UP,
++                new float[] {grip[0] + 900, grip[1] + 200}));
++
++        // 模拟旋转到更小的窗口：浮层变小后按键条必须重新钳制在内容区内。
++        root.measure(View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY),
++                View.MeasureSpec.makeMeasureSpec(300, View.MeasureSpec.EXACTLY));
++        root.layout(0, 0, 400, 300);
++        int[] bounds = layer.padBoundsForTest();
++        assertTrue(bounds[0] <= bounds[4]);
++        assertTrue(bounds[1] <= bounds[5]);
++        assertTrue(bounds[0] >= 0);
++        assertTrue(bounds[1] >= 0);
++    }
++
++    @Test
++    public void closingTheModeEndsAnyPadDrag() {
++        float[] grip = padGripCenter();
++        dispatch(multi(1000, 1000, MotionEvent.ACTION_DOWN, grip));
++        dispatch(multi(1000, 1040, MotionEvent.ACTION_MOVE,
++                new float[] {grip[0] + 20, grip[1]}));
++        layer.setMouseEnabled(false);
++        assertFalse(layer.padForTest().draggingForTest());
++        assertTrue(sink.buttons().isEmpty());
++    }
+ }
+diff --git a/app/src/test/java/com/limelight/poca/VirtualMouseTest.java b/app/src/test/java/com/limelight/poca/TrackpadModeTest.java
+similarity index 82%
+rename from app/src/test/java/com/limelight/poca/VirtualMouseTest.java
+rename to app/src/test/java/com/limelight/poca/TrackpadModeTest.java
+index cd7a94e..41df551 100644
+--- a/app/src/test/java/com/limelight/poca/VirtualMouseTest.java
++++ b/app/src/test/java/com/limelight/poca/TrackpadModeTest.java
+@@ -21,17 +21,17 @@ import static org.junit.Assert.assertFalse;
+ import static org.junit.Assert.assertTrue;
+ 
+ /**
+- * 虚拟鼠标（指针模式）的手势回归：开关/居中、轻点、长按右键、长按拖动、双指滚动、双指/三指
++ * 触控板模式（指针模式）的手势回归：开关/居中、轻点、长按右键、长按拖动、双指滚动、双指/三指
+  * 轻点、拖动锁、按键条出口、边缘钳制、灵敏度与持久化。不启动会话，也不发送真实网络包。
+  */
+ @RunWith(RobolectricTestRunner.class)
+ @Config(sdk = 28, application = Application.class)
+-public class VirtualMouseTest {
++public class TrackpadModeTest {
+     private static final float SLOP = 10f;
+     private static final float MULTI_SLOP = 20f;
+ 
+     /** 记录 Sink 收到的每个动作，断言顺序用。 */
+-    static final class Recorder implements VirtualMouse.Sink {
++    static final class Recorder implements TrackpadMode.Sink {
+         final List<String> events = new ArrayList<>();
+ 
+         @Override public void move(int x, int y, int width, int height) {
+@@ -69,15 +69,15 @@ public class VirtualMouseTest {
+ 
+     private SharedPreferences prefs;
+     private Recorder sink;
+-    private VirtualMouse mouse;
++    private TrackpadMode mouse;
+ 
+     @Before
+     public void setUp() {
+         Context context = RuntimeEnvironment.getApplication();
+-        prefs = context.getSharedPreferences("virtual-mouse-test", Context.MODE_PRIVATE);
++        prefs = context.getSharedPreferences("trackpad-mode-test", Context.MODE_PRIVATE);
+         prefs.edit().clear().commit();
+         sink = new Recorder();
+-        mouse = new VirtualMouse(sink, prefs, (int) SLOP, (int) MULTI_SLOP);
++        mouse = new TrackpadMode(sink, prefs, (int) SLOP, (int) MULTI_SLOP);
+         mouse.setViewport(200, 100);
+     }
+ 
+@@ -126,12 +126,12 @@ public class VirtualMouseTest {
+         assertEquals(50, mouse.pointerY());
+         assertEquals(1, sink.moves());
+         assertTrue(sink.events.get(0).startsWith("move 100,50 200x100"));
+-        assertEquals("指针可见 · 轻点左键 · 长按右键", mouse.status());
++        assertEquals("触控板 · 指针可见 · 轻点左键 · 长按右键", mouse.status());
+     }
+ 
+     @Test
+     public void viewportArrivingAfterEnableAlsoCentersAndSyncs() {
+-        VirtualMouse fresh = new VirtualMouse(sink, prefs, (int) SLOP, (int) MULTI_SLOP);
++        TrackpadMode fresh = new TrackpadMode(sink, prefs, (int) SLOP, (int) MULTI_SLOP);
+         fresh.setEnabled(true);
+         assertTrue(sink.events.isEmpty() || !sink.events.get(0).startsWith("move"));
+         sink.clear();
+@@ -280,20 +280,20 @@ public class VirtualMouseTest {
+     public void sensitivityScalesPointerTravelAndPersists() {
+         moveBy(24);
+         int standard = mouse.pointerX();
+-        mouse.setSensitivity(VirtualMouse.SENSITIVITY_SLOW);
++        mouse.setSensitivity(TrackpadMode.SENSITIVITY_SLOW);
+         mouse.centerPointer();
+         sink.clear();
+         moveBy(24);
+         int slow = mouse.pointerX();
+-        mouse.setSensitivity(VirtualMouse.SENSITIVITY_FAST);
++        mouse.setSensitivity(TrackpadMode.SENSITIVITY_FAST);
+         mouse.centerPointer();
+         sink.clear();
+         moveBy(24);
+         int fast = mouse.pointerX();
+         assertTrue("slow " + slow + " < standard " + standard, slow < standard);
+         assertTrue("fast " + fast + " > standard " + standard, fast > standard);
+-        assertEquals(VirtualMouse.SENSITIVITY_FAST, new VirtualMouse(sink, prefs, 10, 20).sensitivity());
+-        assertEquals("快", VirtualMouse.sensitivityLabel(VirtualMouse.SENSITIVITY_FAST));
++        assertEquals(TrackpadMode.SENSITIVITY_FAST, new TrackpadMode(sink, prefs, 10, 20).sensitivity());
++        assertEquals("快", TrackpadMode.sensitivityLabel(TrackpadMode.SENSITIVITY_FAST));
+     }
+ 
+     private void moveBy(int distance) {
+@@ -306,10 +306,10 @@ public class VirtualMouseTest {
+     @Test
+     public void padButtonsHoldAndReleaseTheRealMouseButtons() {
+         enable();
+-        mouse.buttonDown(VirtualMouse.BUTTON_RIGHT);
+-        mouse.buttonDown(VirtualMouse.BUTTON_RIGHT); // 重复按下不重复发包
+-        mouse.buttonUp(VirtualMouse.BUTTON_RIGHT);
+-        mouse.buttonUp(VirtualMouse.BUTTON_RIGHT);
++        mouse.buttonDown(TrackpadMode.BUTTON_RIGHT);
++        mouse.buttonDown(TrackpadMode.BUTTON_RIGHT); // 重复按下不重复发包
++        mouse.buttonUp(TrackpadMode.BUTTON_RIGHT);
++        mouse.buttonUp(TrackpadMode.BUTTON_RIGHT);
+         List<String> buttons = sink.buttons();
+         assertEquals(2, buttons.size());
+         assertEquals("button 2 down", buttons.get(0));
+@@ -324,8 +324,8 @@ public class VirtualMouseTest {
+         assertTrue(mouse.leftHeld());
+         assertEquals("button 0 down", sink.buttons().get(0));
+         // 锁住时按键条的左键让位，不会把锁顶掉。
+-        mouse.buttonDown(VirtualMouse.BUTTON_LEFT);
+-        mouse.buttonUp(VirtualMouse.BUTTON_LEFT);
++        mouse.buttonDown(TrackpadMode.BUTTON_LEFT);
++        mouse.buttonUp(TrackpadMode.BUTTON_LEFT);
+         assertEquals(1, sink.buttons().size());
+         mouse.onTouchEvent(single(1000, 1000, MotionEvent.ACTION_DOWN, 20, 50));
+         mouse.onTouchEvent(single(1000, 1016, MotionEvent.ACTION_MOVE, 60, 50));
+@@ -341,8 +341,8 @@ public class VirtualMouseTest {
+     @Test
+     public void disablingOrEndingSessionReleasesHeldButtons() {
+         enable();
+-        mouse.buttonDown(VirtualMouse.BUTTON_LEFT);
+-        mouse.buttonDown(VirtualMouse.BUTTON_MIDDLE);
++        mouse.buttonDown(TrackpadMode.BUTTON_LEFT);
++        mouse.buttonDown(TrackpadMode.BUTTON_MIDDLE);
+         mouse.setEnabled(false);
+         assertFalse(mouse.enabled());
+         List<String> buttons = sink.buttons();
+@@ -352,7 +352,7 @@ public class VirtualMouseTest {
+         sink.clear();
+         mouse.setEnabled(true);
+         sink.clear();
+-        mouse.buttonDown(VirtualMouse.BUTTON_RIGHT);
++        mouse.buttonDown(TrackpadMode.BUTTON_RIGHT);
+         mouse.releaseAll();
+         assertEquals("button 2 up", sink.buttons().get(sink.buttons().size() - 1));
+     }
+@@ -424,9 +424,9 @@ public class VirtualMouseTest {
+     public void releaseAllClearsTheDragLockAndReportsTheChange() {
+         enable();
+         final int[] changes = {0};
+-        mouse.setListener(new VirtualMouse.Listener() {
+-            @Override public void onVirtualMouseChanged() { changes[0]++; }
+-            @Override public void onVirtualMouseScroll(int vertical, int horizontal) { }
++        mouse.setListener(new TrackpadMode.Listener() {
++            @Override public void onTrackpadChanged() { changes[0]++; }
++            @Override public void onTrackpadScroll(int vertical, int horizontal) { }
+         });
+         mouse.toggleDragLock();
+         assertTrue(mouse.dragLocked());
+@@ -454,8 +454,46 @@ public class VirtualMouseTest {
+     public void statusMentionsTheDragLock() {
+         enable();
+         mouse.toggleDragLock();
+-        assertTrue(mouse.status().startsWith("拖动锁定"));
++        assertTrue(mouse.status().startsWith("触控板 · 拖动锁定"));
+         mouse.toggleDragLock();
+-        assertFalse(mouse.status().startsWith("拖动锁定"));
++        assertFalse(mouse.status().startsWith("触控板 · 拖动锁定"));
++    }
++
++    @Test
++    public void disabledStatusStillNamesTheMode() {
++        assertTrue(mouse.status().startsWith("触控板 · 关闭"));
++    }
++
++    @Test
++    public void sensitivityMigratesFromThe335PreferenceFileOnce() {
++        Context context = RuntimeEnvironment.getApplication();
++        context.getSharedPreferences(TrackpadMode.PREFS, Context.MODE_PRIVATE).edit().clear().commit();
++        context.getSharedPreferences(TrackpadMode.LEGACY_PREFS, Context.MODE_PRIVATE).edit()
++                .putInt(TrackpadMode.KEY_SENSITIVITY, TrackpadMode.SENSITIVITY_FAST).commit();
++        try {
++            assertEquals(TrackpadMode.SENSITIVITY_FAST, new TrackpadMode(context, sink).sensitivity());
++            // 迁移只发生一次：之后再改 335 的旧偏好，不会覆盖已迁移的新偏好。
++            context.getSharedPreferences(TrackpadMode.LEGACY_PREFS, Context.MODE_PRIVATE).edit()
++                    .putInt(TrackpadMode.KEY_SENSITIVITY, TrackpadMode.SENSITIVITY_SLOW).commit();
++            assertEquals(TrackpadMode.SENSITIVITY_FAST, new TrackpadMode(context, sink).sensitivity());
++        } finally {
++            context.getSharedPreferences(TrackpadMode.PREFS, Context.MODE_PRIVATE).edit().clear().commit();
++            context.getSharedPreferences(TrackpadMode.LEGACY_PREFS, Context.MODE_PRIVATE).edit().clear().commit();
++        }
++    }
++
++    @Test
++    public void newPreferenceFileWinsOverTheLegacyOne() {
++        Context context = RuntimeEnvironment.getApplication();
++        context.getSharedPreferences(TrackpadMode.PREFS, Context.MODE_PRIVATE).edit()
++                .putInt(TrackpadMode.KEY_SENSITIVITY, TrackpadMode.SENSITIVITY_SLOW).commit();
++        context.getSharedPreferences(TrackpadMode.LEGACY_PREFS, Context.MODE_PRIVATE).edit()
++                .putInt(TrackpadMode.KEY_SENSITIVITY, TrackpadMode.SENSITIVITY_FAST).commit();
++        try {
++            assertEquals(TrackpadMode.SENSITIVITY_SLOW, new TrackpadMode(context, sink).sensitivity());
++        } finally {
++            context.getSharedPreferences(TrackpadMode.PREFS, Context.MODE_PRIVATE).edit().clear().commit();
++            context.getSharedPreferences(TrackpadMode.LEGACY_PREFS, Context.MODE_PRIVATE).edit().clear().commit();
++        }
+     }
+ }
+diff --git a/app/src/test/java/com/limelight/poca/TrackpadPadPlacementTest.java b/app/src/test/java/com/limelight/poca/TrackpadPadPlacementTest.java
+new file mode 100644
+index 0000000..97d3d79
+--- /dev/null
++++ b/app/src/test/java/com/limelight/poca/TrackpadPadPlacementTest.java
+@@ -0,0 +1,153 @@
++package com.limelight.poca;
++
++import android.app.Application;
++import android.content.Context;
++import android.content.SharedPreferences;
++
++import org.junit.Before;
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.RuntimeEnvironment;
++import org.robolectric.annotation.Config;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertTrue;
++
++/**
++ * 按键条位置的回归：默认位置、边界钳制、松手吸附、持久化恢复、复位、内容区变化重钳制。
++ *
++ * <p>位置类不依赖 View；这里只验证浮层会传入的那些尺寸组合，真实布局/触摸在
++ * {@link TrackpadLayerTest} 里覆盖。
++ */
++@RunWith(RobolectricTestRunner.class)
++@Config(sdk = 28, application = Application.class)
++public class TrackpadPadPlacementTest {
++    private static final int PAD_W = 260;
++    private static final int PAD_H = 94;
++    private static final int BOTTOM_MARGIN = 18;
++    private static final int SNAP = 12;
++
++    private SharedPreferences prefs;
++
++    @Before
++    public void setUp() {
++        Context context = RuntimeEnvironment.getApplication();
++        prefs = context.getSharedPreferences(TrackpadPadPlacement.PREFS, Context.MODE_PRIVATE);
++        prefs.edit().clear().commit();
++    }
++
++    private TrackpadPadPlacement placement(int width, int height) {
++        TrackpadPadPlacement placement = new TrackpadPadPlacement(PAD_W, PAD_H, BOTTOM_MARGIN, SNAP);
++        placement.attachPrefs(prefs);
++        placement.setContentBounds(width, height);
++        return placement;
++    }
++
++    @Test
++    public void defaultPositionIsBottomCentered() {
++        TrackpadPadPlacement placement = placement(800, 400);
++        assertEquals((800 - PAD_W) / 2f, placement.x(), 0.01f);
++        assertEquals(400 - PAD_H - BOTTOM_MARGIN, placement.y(), 0.01f);
++        assertEquals(0.5f, placement.fractionX(), 0.01f);
++        assertEquals((400 - PAD_H - BOTTOM_MARGIN) / (float) (400 - PAD_H), placement.fractionY(), 0.01f);
++    }
++
++    @Test
++    public void moveByClampsInsideTheContentArea() {
++        TrackpadPadPlacement placement = placement(800, 400);
++        placement.moveBy(-5000, -5000);
++        assertEquals(0f, placement.x(), 0.01f);
++        assertEquals(0f, placement.y(), 0.01f);
++        placement.moveBy(5000, 5000);
++        assertEquals(800 - PAD_W, placement.x(), 0.01f);
++        assertEquals(400 - PAD_H, placement.y(), 0.01f);
++    }
++
++    @Test
++    public void finishDragSnapsNearEdges() {
++        TrackpadPadPlacement placement = placement(800, 400);
++        placement.moveBy(-5000, -5000); // 先贴左上角
++        placement.moveBy(8, 6);        // 往右下偏 8/6px，仍在 12px 吸附范围内
++        placement.finishDrag();
++        assertEquals(0f, placement.x(), 0.01f);
++        assertEquals(0f, placement.y(), 0.01f);
++
++        placement.moveBy(5000, 5000);  // 贴右下角后再往左上偏几像素
++        placement.moveBy(-5, -4);
++        placement.finishDrag();
++        assertEquals(800 - PAD_W, placement.x(), 0.01f);
++        assertEquals(400 - PAD_H, placement.y(), 0.01f);
++    }
++
++    @Test
++    public void savedFractionRestoresAfterResolutionChange() {
++        TrackpadPadPlacement first = placement(800, 400);
++        first.moveBy(100, -60);
++        first.finishDrag();
++        first.save();
++        float savedX = first.x();
++        float savedY = first.y();
++        float fractionX = first.fractionX();
++        float fractionY = first.fractionY();
++
++        // 换一个分辨率（例如旋转）：位置按可用行程比例恢复，仍落在内容区内。
++        TrackpadPadPlacement rotated = placement(1200, 500);
++        assertEquals(fractionX * (1200 - PAD_W), rotated.x(), 0.5f);
++        assertEquals(fractionY * (500 - PAD_H), rotated.y(), 0.5f);
++
++        // 同分辨率重开则逐像素还原。
++        TrackpadPadPlacement again = placement(800, 400);
++        assertEquals(savedX, again.x(), 0.5f);
++        assertEquals(savedY, again.y(), 0.5f);
++    }
++
++    @Test
++    public void resetClearsTheSavedPosition() {
++        TrackpadPadPlacement first = placement(800, 400);
++        first.moveBy(-100, -80);
++        first.save();
++        assertTrue(prefs.contains(TrackpadPadPlacement.KEY_X));
++
++        first.reset();
++        assertFalse(prefs.contains(TrackpadPadPlacement.KEY_X));
++        assertFalse(prefs.contains(TrackpadPadPlacement.KEY_Y));
++        assertEquals((800 - PAD_W) / 2f, first.x(), 0.01f);
++        assertEquals(400 - PAD_H - BOTTOM_MARGIN, first.y(), 0.01f);
++
++        // 复位后重新开浮层也是默认位置，而不是旧位置。
++        TrackpadPadPlacement reopened = placement(800, 400);
++        assertEquals((800 - PAD_W) / 2f, reopened.x(), 0.01f);
++    }
++
++    @Test
++    public void contentAreaSmallerThanTheBarPinsItToTheTopLeft() {
++        TrackpadPadPlacement placement = placement(200, 60);
++        assertEquals(0f, placement.maxX(), 0.01f);
++        assertEquals(0f, placement.maxY(), 0.01f);
++        placement.moveBy(50, 50);
++        assertEquals(0f, placement.x(), 0.01f);
++        assertEquals(0f, placement.y(), 0.01f);
++    }
++
++    @Test
++    public void shrinkingTheContentAreaReclampsAnExistingPosition() {
++        TrackpadPadPlacement placement = placement(800, 400);
++        placement.moveBy(400, 200);
++        placement.setContentBounds(400, 300);
++        assertEquals(400 - PAD_W, placement.x(), 0.01f);
++        assertEquals(300 - PAD_H, placement.y(), 0.01f);
++    }
++
++    @Test
++    public void firstBoundsRestoresTheSavedFractionExactly() {
++        prefs.edit()
++                .putFloat(TrackpadPadPlacement.KEY_X, 0.25f)
++                .putFloat(TrackpadPadPlacement.KEY_Y, 0.75f)
++                .commit();
++        TrackpadPadPlacement placement = placement(800, 400);
++        assertEquals((800 - PAD_W) * 0.25f, placement.x(), 0.01f);
++        assertEquals((400 - PAD_H) * 0.75f, placement.y(), 0.01f);
++    }
++}
+diff --git a/app/src/test/java/com/limelight/poca/VirtualMousePadTest.java b/app/src/test/java/com/limelight/poca/TrackpadPadTest.java
+similarity index 69%
+rename from app/src/test/java/com/limelight/poca/VirtualMousePadTest.java
+rename to app/src/test/java/com/limelight/poca/TrackpadPadTest.java
+index 4b8163f..01ce171 100644
+--- a/app/src/test/java/com/limelight/poca/VirtualMousePadTest.java
++++ b/app/src/test/java/com/limelight/poca/TrackpadPadTest.java
+@@ -23,15 +23,15 @@ import static org.junit.Assert.assertFalse;
+ import static org.junit.Assert.assertTrue;
+ 
+ /**
+- * 虚拟鼠标按键条的回归：命中区域、单击/按住、拖动锁、滚轮条拖动与轻点、条外触摸透传。
++ * 触控板模式按键条的回归：命中区域、单击/按住、拖动锁、滚轮条拖动与轻点、条外触摸透传。
+  */
+ @RunWith(RobolectricTestRunner.class)
+ @Config(sdk = 28, application = Application.class)
+-public class VirtualMousePadTest {
++public class TrackpadPadTest {
+     private static final int WIDTH = 800;
+     private static final int HEIGHT = 400;
+ 
+-    static final class Recorder implements VirtualMouse.Sink {
++    static final class Recorder implements TrackpadMode.Sink {
+         final List<String> events = new ArrayList<>();
+ 
+         @Override public void move(int x, int y, int width, int height) {
+@@ -64,20 +64,35 @@ public class VirtualMousePadTest {
+     }
+ 
+     private Recorder sink;
+-    private VirtualMouse mouse;
+-    private VirtualMousePad pad;
++    private TrackpadMode mouse;
++    private TrackpadPad pad;
++    private final List<String> drags = new ArrayList<>();
+ 
+     @Before
+     public void setUp() {
+         Context context = RuntimeEnvironment.getApplication();
+-        SharedPreferences prefs = context.getSharedPreferences("virtual-mouse-pad-test", Context.MODE_PRIVATE);
++        SharedPreferences prefs = context.getSharedPreferences("trackpad-pad-test", Context.MODE_PRIVATE);
+         prefs.edit().clear().commit();
+         sink = new Recorder();
+-        mouse = new VirtualMouse(sink, prefs, 10, 20);
++        mouse = new TrackpadMode(sink, prefs, 10, 20);
+         mouse.setViewport(200, 100);
+         mouse.setEnabled(true);
+         sink.events.clear();
+-        pad = new VirtualMousePad(context, mouse);
++        drags.clear();
++        pad = new TrackpadPad(context, mouse);
++        pad.setDragListener(new TrackpadPad.DragListener() {
++            @Override public void onPadDragStart() {
++                drags.add("start");
++            }
++
++            @Override public void onPadDrag(float dx, float dy) {
++                drags.add("drag " + Math.round(dx) + "," + Math.round(dy));
++            }
++
++            @Override public void onPadDragEnd() {
++                drags.add("end");
++            }
++        });
+         // 按键条只有自己的矩形大小；条外触摸由父容器交给画面手势区。
+         pad.measure(View.MeasureSpec.makeMeasureSpec(WIDTH, View.MeasureSpec.AT_MOST),
+                 View.MeasureSpec.makeMeasureSpec(HEIGHT, View.MeasureSpec.AT_MOST));
+@@ -96,24 +111,67 @@ public class VirtualMousePadTest {
+     }
+ 
+     @Test
+-    public void hitTargetsCoverFourButtonsAndTheWheel() {
++    public void hitTargetsCoverTheGripFourButtonsAndTheWheel() {
+         RectF bar = pad.barBoundsForTest();
+         assertEquals(0f, bar.left, 0.01f);
+         assertEquals(0f, bar.top, 0.01f);
+         assertEquals(pad.getWidth(), bar.width(), 0.01f);
+         assertEquals(pad.getHeight(), bar.height(), 0.01f);
++        RectF grip = pad.gripBoundsForTest();
++        assertEquals(TrackpadPad.TARGET_GRIP, pad.targetAtForTest(grip.centerX(), grip.centerY()));
+         for (int i = 0; i < 4; i++) {
+             RectF button = pad.buttonBoundsForTest(i);
+             assertEquals(i, pad.targetAtForTest(button.centerX(), button.centerY()));
+         }
+         RectF wheel = pad.wheelBoundsForTest();
+         assertEquals(4, pad.targetAtForTest(wheel.centerX(), wheel.centerY()));
+-        assertEquals(-1, pad.targetAtForTest(1, 1)); // 条内边距不属于任何按键
++        // 条内底部边距不属于任何按键/手柄。
++        assertEquals(-1, pad.targetAtForTest(1, bar.bottom - 1));
+     }
+ 
+     @Test
+     public void touchOutsideTheBarFallsThroughToTheStream() {
+-        assertFalse(pad.dispatchTouchEvent(event(MotionEvent.ACTION_DOWN, 10, 10)));
++        assertFalse(pad.dispatchTouchEvent(event(MotionEvent.ACTION_DOWN, 10, pad.getHeight() + 20)));
++        assertTrue(sink.events.isEmpty());
++    }
++
++    @Test
++    public void gripDragMovesTheBarWithoutTouchingAnyMouseButton() {
++        RectF grip = pad.gripBoundsForTest();
++        pad.dispatchTouchEvent(event(MotionEvent.ACTION_DOWN, grip.centerX(), grip.centerY()));
++        assertTrue(pad.draggingForTest());
++        pad.dispatchTouchEvent(event(MotionEvent.ACTION_MOVE, grip.centerX() + 30, grip.centerY() + 12));
++        pad.dispatchTouchEvent(event(MotionEvent.ACTION_MOVE, grip.centerX() + 50, grip.centerY() + 30));
++        pad.dispatchTouchEvent(event(MotionEvent.ACTION_UP, grip.centerX() + 50, grip.centerY() + 30));
++        assertFalse(pad.draggingForTest());
++        assertEquals(4, drags.size());
++        assertEquals("start", drags.get(0));
++        assertEquals("drag 30,12", drags.get(1));
++        assertEquals("drag 20,18", drags.get(2));
++        assertEquals("end", drags.get(3));
++        // 拖动只移动位置：不产生任何鼠标按键/滚轮/拖动锁。
++        assertTrue(sink.events.isEmpty());
++        assertFalse(mouse.dragLocked());
++    }
++
++    @Test
++    public void tappingTheGripIsNotAClick() {
++        RectF grip = pad.gripBoundsForTest();
++        tap(grip.centerX(), grip.centerY());
++        assertTrue(sink.events.isEmpty());
++        assertEquals(2, drags.size()); // start + end，没有拖动位移
++        assertEquals("start", drags.get(0));
++        assertEquals("end", drags.get(1));
++    }
++
++    @Test
++    public void cancelledGripDragStillEndsCleanly() {
++        RectF grip = pad.gripBoundsForTest();
++        pad.dispatchTouchEvent(event(MotionEvent.ACTION_DOWN, grip.centerX(), grip.centerY()));
++        pad.dispatchTouchEvent(event(MotionEvent.ACTION_MOVE, grip.centerX() + 10, grip.centerY()));
++        pad.dispatchTouchEvent(event(MotionEvent.ACTION_CANCEL, grip.centerX() + 10, grip.centerY()));
++        assertFalse(pad.draggingForTest());
++        assertEquals("end", drags.get(drags.size() - 1));
+         assertTrue(sink.events.isEmpty());
+     }
+ 
+diff --git a/settings.gradle b/settings.gradle
+index 3391bab..c934834 100644
+--- a/settings.gradle
++++ b/settings.gradle
+@@ -1,5 +1,5 @@
+ include ':app'
+ // Isolated, no-network IME smoke fixture (never a dependency of :app).
+ if (providers.gradleProperty('keyboardSmoke').isPresent()) include ':keyboardSmoke'
+-// Isolated, no-network virtual mouse UI fixture (never a dependency of :app).
+-if (providers.gradleProperty('virtualMouseSmoke').isPresent()) include ':virtualMouseSmoke'
++// Isolated, no-network trackpad-mode UI fixture (never a dependency of :app).
++if (providers.gradleProperty('trackpadSmoke').isPresent()) include ':trackpadSmoke'
+diff --git a/virtualMouseSmoke/build.gradle b/trackpadSmoke/build.gradle
+similarity index 70%
+rename from virtualMouseSmoke/build.gradle
+rename to trackpadSmoke/build.gradle
+index 5eb1aa5..bb5eda5 100644
+--- a/virtualMouseSmoke/build.gradle
++++ b/trackpadSmoke/build.gradle
+@@ -4,8 +4,9 @@ apply plugin: 'com.android.application'
+ def fixtureViews = layout.buildDirectory.dir('generated/fixtureViews')
+ def copyViews = tasks.register('copyFixtureViews', Sync) {
+     from('../app/src/main/java') {
+-        include 'com/limelight/poca/VirtualMouse.java', 'com/limelight/poca/VirtualMouseLayer.java',
+-                'com/limelight/poca/VirtualMouseCursor.java', 'com/limelight/poca/VirtualMousePad.java',
++        include 'com/limelight/poca/TrackpadMode.java', 'com/limelight/poca/TrackpadLayer.java',
++                'com/limelight/poca/TrackpadCursor.java', 'com/limelight/poca/TrackpadPad.java',
++                'com/limelight/poca/TrackpadPadPlacement.java',
+                 'com/limelight/poca/PocaTokens.java', 'com/limelight/poca/SessionToolbar.java',
+                 'com/limelight/poca/SessionKeyboard.java', 'com/limelight/poca/CaptureDisplays.java',
+                 'com/limelight/poca/StreamProfile.java', 'com/limelight/ui/StreamView.java'
+@@ -13,10 +14,10 @@ def copyViews = tasks.register('copyFixtureViews', Sync) {
+     into fixtureViews
+ }
+ android {
+-    namespace 'io.pocaremote.fixture.virtualmouse'
++    namespace 'io.pocaremote.fixture.trackpad'
+     compileSdk 37
+     defaultConfig {
+-        applicationId 'io.pocaremote.fixture.virtualmouse'
++        applicationId 'io.pocaremote.fixture.trackpad'
+         minSdk 30
+         targetSdk 36
+     }
+diff --git a/virtualMouseSmoke/src/main/AndroidManifest.xml b/trackpadSmoke/src/main/AndroidManifest.xml
+similarity index 90%
+rename from virtualMouseSmoke/src/main/AndroidManifest.xml
+rename to trackpadSmoke/src/main/AndroidManifest.xml
+index 5668753..e63060a 100644
+--- a/virtualMouseSmoke/src/main/AndroidManifest.xml
++++ b/trackpadSmoke/src/main/AndroidManifest.xml
+@@ -3,5 +3,5 @@
+         <activity android:name="com.limelight.poca.SmokeScreen" android:screenOrientation="landscape" android:exported="false" android:enableOnBackInvokedCallback="false"
+             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden" />
+     </application>
+-    <instrumentation android:name="com.limelight.poca.SmokeRun" android:targetPackage="io.pocaremote.fixture.virtualmouse" />
++    <instrumentation android:name="com.limelight.poca.SmokeRun" android:targetPackage="io.pocaremote.fixture.trackpad" />
+ </manifest>
+diff --git a/virtualMouseSmoke/src/main/java/com/limelight/R.java b/trackpadSmoke/src/main/java/com/limelight/R.java
+similarity index 85%
+rename from virtualMouseSmoke/src/main/java/com/limelight/R.java
+rename to trackpadSmoke/src/main/java/com/limelight/R.java
+index 71c58fa..2d0388b 100644
+--- a/virtualMouseSmoke/src/main/java/com/limelight/R.java
++++ b/trackpadSmoke/src/main/java/com/limelight/R.java
+@@ -3,7 +3,7 @@ package com.limelight;
+ /** 夹具专用：主工程里由 AAPT 生成，这里只映射被复制视图用到的 theme。 */
+ public final class R {
+     public static final class style {
+-        public static final int PocaDialogTheme = io.pocaremote.fixture.virtualmouse.R.style.PocaDialogTheme;
++        public static final int PocaDialogTheme = io.pocaremote.fixture.trackpad.R.style.PocaDialogTheme;
+     }
+ 
+     private R() {}
+diff --git a/virtualMouseSmoke/src/main/java/com/limelight/poca/FakeDesktop.java b/trackpadSmoke/src/main/java/com/limelight/poca/FakeDesktop.java
+similarity index 95%
+rename from virtualMouseSmoke/src/main/java/com/limelight/poca/FakeDesktop.java
+rename to trackpadSmoke/src/main/java/com/limelight/poca/FakeDesktop.java
+index 240f6da..1b2e146 100644
+--- a/virtualMouseSmoke/src/main/java/com/limelight/poca/FakeDesktop.java
++++ b/trackpadSmoke/src/main/java/com/limelight/poca/FakeDesktop.java
+@@ -7,7 +7,7 @@ import android.graphics.RectF;
+ import android.view.View;
+ 
+ /**
+- * 夹具背景：画一块「模拟桌面」，让虚拟鼠标指针/按键条/放大滚轮在截图里对得上真实画面。
++ * 夹具背景：画一块「模拟桌面」，让触控板模式指针/按键条/放大滚轮在截图里对得上真实画面。
+  * 不含任何真实桌面内容，也不申请网络权限。
+  *
+  * <p>画面按 16:9 居中放在深色 letterbox 里，与真实串流里 {@code StreamView} 的布局一致。
+@@ -29,7 +29,7 @@ final class FakeDesktop extends View {
+         invalidate();
+     }
+ 
+-    /** 虚拟鼠标要落到的那个小按钮在屏幕上的中心。 */
++    /** 触控板模式要落到的那个小按钮在屏幕上的中心。 */
+     int[] targetCenterOnScreen() {
+         float density = getResources().getDisplayMetrics().density;
+         layoutRects(density);
+diff --git a/virtualMouseSmoke/src/main/java/com/limelight/poca/SmokeRun.java b/trackpadSmoke/src/main/java/com/limelight/poca/SmokeRun.java
+similarity index 90%
+rename from virtualMouseSmoke/src/main/java/com/limelight/poca/SmokeRun.java
+rename to trackpadSmoke/src/main/java/com/limelight/poca/SmokeRun.java
+index 1acee70..3d9ebce 100644
+--- a/virtualMouseSmoke/src/main/java/com/limelight/poca/SmokeRun.java
++++ b/trackpadSmoke/src/main/java/com/limelight/poca/SmokeRun.java
+@@ -22,7 +22,7 @@ import java.util.concurrent.atomic.AtomicReference;
+ import java.util.function.Supplier;
+ 
+ /**
+- * 一次性 AOSP AVD 里的虚拟鼠标夹具：注入真实触摸事件并截图，覆盖开关、拖指针、轻点、
++ * 一次性 AOSP AVD 里的触控板模式夹具：注入真实触摸事件并截图，覆盖开关、拖指针、轻点、
+  * 长按右键、双指滚动、三指键盘、按键条、滚轮放大指示与关闭后触摸归还。
+  */
+ public final class SmokeRun extends Instrumentation {
+@@ -42,9 +42,9 @@ public final class SmokeRun extends Instrumentation {
+             activity = (SmokeScreen) startActivitySync(intent);
+             awaitSizes();
+ 
+-            // 工具 → 虚拟鼠标 开：真实点击工具栏按钮，验证浮层接入。
++            // 工具 → 触控板模式 开：真实点击工具栏按钮，验证浮层接入。
+             tap("工具");
+-            tap("虚拟鼠标 · 关");
++            tap("触控板模式 · 关");
+             await("layer visible and enabled", () -> activity.layer.mouseEnabled()
+                     && activity.layer.getVisibility() == View.VISIBLE && activity.layer.getWidth() > 400);
+             tap("收起工具栏");
+@@ -84,6 +84,30 @@ public final class SmokeRun extends Instrumentation {
+             // 一根手指按住按键条左键、另一根手指拖指针：多指分别落在按键条与画面手势区。
+             holdPadLeftAndDrag();
+ 
++            // 按键条可拖动：按住顶部手柄挪位，松手后在新位置点左键，最后用工具栏「复位位置」还原。
++            int clicksBeforePadDrag = activity.clicksLeft();
++            int[] padBefore = ui(activity::padTopLeftOnScreen);
++            int[] grip = activity.padGripCenterOnScreen();
++            drag(grip[0], grip[1], grip[0] - 120, grip[1] - 170, 6, 40);
++            SystemClock.sleep(150);
++            int[] padAfter = ui(activity::padTopLeftOnScreen);
++            check(Math.abs(padAfter[0] - padBefore[0]) > 40 || Math.abs(padAfter[1] - padBefore[1]) > 40,
++                    "pad did not move: before=" + padBefore[0] + "," + padBefore[1]
++                            + " after=" + padAfter[0] + "," + padAfter[1]);
++            check(activity.clicksLeft() == clicksBeforePadDrag, "dragging the pad pressed a mouse button");
++            int[] movedLeft = activity.padButtonCenterOnScreen(0);
++            touch(movedLeft[0], movedLeft[1]);
++            await("pad button works after moving", () -> activity.clicksLeft() == clicksBeforePadDrag + 1);
++            shot("poca-trackpad-pad-moved.png");
++            tap("工具");
++            tap("复位位置");
++            SystemClock.sleep(200);
++            int[] padReset = ui(activity::padTopLeftOnScreen);
++            check(padReset[1] > padAfter[1] + 40, "reset did not return the pad to the bottom: reset="
++                    + padReset[0] + "," + padReset[1] + " moved=" + padAfter[0] + "," + padAfter[1]);
++            tap("收起工具栏");
++            SystemClock.sleep(150);
++
+             // 拖动锁：点一次按住左键，拖动，再点一次松开。
+             int[] lock = activity.padButtonCenterOnScreen(3);
+             touch(lock[0], lock[1]);
+@@ -111,16 +135,16 @@ public final class SmokeRun extends Instrumentation {
+             // 灵敏度 chip 只改手感，不重连。
+             tap("工具");
+             tap("快");
+-            await("sensitivity fast", () -> activity.layer.sensitivity() == VirtualMouse.SENSITIVITY_FAST);
++            await("sensitivity fast", () -> activity.layer.sensitivity() == TrackpadMode.SENSITIVITY_FAST);
+             tap("慢");
+-            await("sensitivity slow", () -> activity.layer.sensitivity() == VirtualMouse.SENSITIVITY_SLOW);
++            await("sensitivity slow", () -> activity.layer.sensitivity() == TrackpadMode.SENSITIVITY_SLOW);
+             tap("标准");
+             tap("收起工具栏");
+             SystemClock.sleep(150);
+ 
+             // 关闭：浮层隐藏，触摸归还给原来的触控链路。
+             tap("工具");
+-            tap("虚拟鼠标 · 开");
++            tap("触控板模式 · 开");
+             await("layer disabled", () -> !activity.layer.mouseEnabled()
+                     && activity.layer.getVisibility() == View.GONE);
+             tap("收起工具栏");
+@@ -133,7 +157,7 @@ public final class SmokeRun extends Instrumentation {
+             shot("poca-vmouse-off.png");
+ 
+             result.putString("stream", "PASS: toggle, drag pointer, tap=left, long press=right, pad button, "
+-                    + "pad hold + second finger drag, wheel strip, magnified wheel, drag lock, two-finger scroll, "
++                    + "pad hold + second finger drag, pad grip drag + reset, wheel strip, magnified wheel, drag lock, two-finger scroll, "
+                     + "three-finger keyboard, sensitivity chips, disable returns touch. shots=" + shots
+                     + activity.diagnostics());
+             finish(Activity.RESULT_OK, result);
+diff --git a/virtualMouseSmoke/src/main/java/com/limelight/poca/SmokeScreen.java b/trackpadSmoke/src/main/java/com/limelight/poca/SmokeScreen.java
+similarity index 81%
+rename from virtualMouseSmoke/src/main/java/com/limelight/poca/SmokeScreen.java
+rename to trackpadSmoke/src/main/java/com/limelight/poca/SmokeScreen.java
+index 6001701..8dc2041 100644
+--- a/virtualMouseSmoke/src/main/java/com/limelight/poca/SmokeScreen.java
++++ b/trackpadSmoke/src/main/java/com/limelight/poca/SmokeScreen.java
+@@ -12,12 +12,12 @@ import java.util.ArrayList;
+ import java.util.Collections;
+ import java.util.List;
+ 
+-/** 测试 APK 专用：在一次性 AVD 里真实验证虚拟鼠标浮层的触摸与截图，不连接任何主机。 */
++/** 测试 APK 专用：在一次性 AVD 里真实验证触控板模式浮层的触摸与截图，不连接任何主机。 */
+ public final class SmokeScreen extends Activity implements SessionToolbar.Actions {
+     final List<String> events = Collections.synchronizedList(new ArrayList<String>());
+     FrameLayout root;
+     FakeDesktop desktop;
+-    VirtualMouseLayer layer;
++    TrackpadLayer layer;
+     SessionToolbar toolbar;
+     private long lastScrollAt;
+ 
+@@ -36,7 +36,7 @@ public final class SmokeScreen extends Activity implements SessionToolbar.Action
+         desktop = new FakeDesktop(this);
+         root.addView(desktop, new FrameLayout.LayoutParams(
+                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+-        layer = new VirtualMouseLayer(this, new VirtualMouse.Sink() {
++        layer = new TrackpadLayer(this, new TrackpadMode.Sink() {
+             @Override public void move(int x, int y, int width, int height) {
+                 events.add("move " + x + "," + y + " " + width + "x" + height);
+             }
+@@ -88,10 +88,10 @@ public final class SmokeScreen extends Activity implements SessionToolbar.Action
+         super.onDestroy();
+     }
+ 
+-    // ---- SessionToolbar.Actions：只有会话工具与虚拟鼠标两节被夹具使用 ----
++    // ---- SessionToolbar.Actions：只有会话工具与触控板模式两节被夹具使用 ----
+ 
+     @Override public StreamProfile profile() { return StreamProfile.INITIAL; }
+-    @Override public String metrics() { return "虚拟鼠标夹具：无网络、无真实会话"; }
++    @Override public String metrics() { return "触控板模式夹具：无网络、无真实会话"; }
+     @Override public boolean muted() { return false; }
+     @Override public void toggleMute() { }
+     @Override public boolean perf() { return false; }
+@@ -100,12 +100,13 @@ public final class SmokeScreen extends Activity implements SessionToolbar.Action
+     @Override public boolean sendKeyboardText(String text) { return true; }
+     @Override public boolean tapKeyboardKey(int androidKeyCode) { return true; }
+ 
+-    @Override public boolean virtualMouse() { return layer.mouseEnabled(); }
+-    @Override public void toggleVirtualMouse() { layer.setMouseEnabled(!layer.mouseEnabled()); }
+-    @Override public int virtualMouseSensitivity() { return layer.sensitivity(); }
+-    @Override public void setVirtualMouseSensitivity(int level) { layer.setSensitivity(level); }
+-    @Override public String virtualMouseStatus() { return layer.status(); }
+-    @Override public void centerVirtualMouse() { layer.centerPointer(); }
++    @Override public boolean trackpad() { return layer.mouseEnabled(); }
++    @Override public void toggleTrackpad() { layer.setMouseEnabled(!layer.mouseEnabled()); }
++    @Override public int trackpadSensitivity() { return layer.sensitivity(); }
++    @Override public void setTrackpadSensitivity(int level) { layer.setSensitivity(level); }
++    @Override public String trackpadStatus() { return layer.status(); }
++    @Override public void centerTrackpad() { layer.centerPointer(); }
++    @Override public void resetTrackpadPad() { layer.resetPadPosition(); }
+ 
+     // ---- 供 SmokeRun 断言/换算 ----
+ 
+@@ -178,7 +179,7 @@ public final class SmokeScreen extends Activity implements SessionToolbar.Action
+ 
+     /** 按键条第 index 个按键的屏幕中心（按键条是有边界的子 View，要加上它自己的位置）。 */
+     int[] padButtonCenterOnScreen(int index) {
+-        VirtualMousePad pad = layer.padForTest();
++        TrackpadPad pad = layer.padForTest();
+         Rect bounds = new Rect();
+         pad.buttonBoundsForTest(index).round(bounds);
+         int[] at = new int[2];
+@@ -188,11 +189,29 @@ public final class SmokeScreen extends Activity implements SessionToolbar.Action
+ 
+     /** 滚轮条的屏幕中心。 */
+     int[] padWheelCenterOnScreen() {
+-        VirtualMousePad pad = layer.padForTest();
++        TrackpadPad pad = layer.padForTest();
+         Rect bounds = new Rect();
+         pad.wheelBoundsForTest().round(bounds);
+         int[] at = new int[2];
+         pad.getLocationOnScreen(at);
+         return new int[] {at[0] + bounds.centerX(), at[1] + bounds.centerY()};
+     }
++
++    /** 按键条拖动手柄的屏幕中心。 */
++    int[] padGripCenterOnScreen() {
++        TrackpadPad pad = layer.padForTest();
++        Rect bounds = new Rect();
++        pad.gripBoundsForTest().round(bounds);
++        int[] at = new int[2];
++        pad.getLocationOnScreen(at);
++        return new int[] {at[0] + bounds.centerX(), at[1] + bounds.centerY()};
++    }
++
++    /** 按键条左上角的屏幕坐标（拖动/复位断言用）。 */
++    int[] padTopLeftOnScreen() {
++        TrackpadPad pad = layer.padForTest();
++        int[] at = new int[2];
++        pad.getLocationOnScreen(at);
++        return at;
++    }
+ }
+diff --git a/virtualMouseSmoke/src/main/res/values/styles.xml b/trackpadSmoke/src/main/res/values/styles.xml
+similarity index 100%
+rename from virtualMouseSmoke/src/main/res/values/styles.xml
+rename to trackpadSmoke/src/main/res/values/styles.xml

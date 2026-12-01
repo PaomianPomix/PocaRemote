@@ -1,0 +1,1225 @@
+diff --git a/app/build.gradle b/app/build.gradle
+index 3f8a17d..40f2812 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -11,8 +11,8 @@ android {
+         minSdk 21
+         targetSdk 36
+ 
+-        versionName "12.2-poca.p2p.11"
+-        versionCode = 337
++        versionName "12.2-poca.p2p.12"
++        versionCode = 338
+ 
+         // Generate native debug symbols to allow Google Play to symbolicate our native crashes
+         ndk.debugSymbolLevel = 'FULL'
+diff --git a/app/src/main/java/com/limelight/Game.java b/app/src/main/java/com/limelight/Game.java
+index 303a94f..1101ce5 100644
+--- a/app/src/main/java/com/limelight/Game.java
++++ b/app/src/main/java/com/limelight/Game.java
+@@ -2702,6 +2702,19 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+                 handleKeyUp(new KeyEvent(KeyEvent.ACTION_UP, keyCode), true);
+     }
+     protected final boolean setLocalMute(boolean mute) { return sessionAudio != null && sessionAudio.setMuted(mute); }
++    /** 主机是否支持会话内热切画质（码率/帧率，不重连；LI_FF_LIVE_VIDEO_PARAMS）。 */
++    public final boolean liveVideoParamsSupported() {
++        return conn != null && conn.supportsLiveVideoParams();
++    }
++    /**
++     * 在已经连接的会话里下发画质热切请求（不重连）。
++     *
++     * @return 0 表示已排队；LI_ERR_UNSUPPORTED 表示旧主机不支持；其余负数表示发送失败。
++     */
++    public final int sendLiveVideoParams(int requestId, int bitrateKbps, int fpsX100) {
++        if (conn == null || !connected) return -1;
++        return conn.sendVideoParams(requestId, bitrateKbps, fpsX100);
++    }
+     protected final boolean hasRecentSessionFrame() { return decoderRenderer != null && decoderRenderer.hasRecentSurfaceFrame(); }
+     protected final String observedPicture() { return decoderRenderer.getObservedPicture(); }
+     protected final int observedVideoKbps() { return decoderRenderer.getObservedVideoKbps(); }
+diff --git a/app/src/main/java/com/limelight/nvstream/NvConnection.java b/app/src/main/java/com/limelight/nvstream/NvConnection.java
+index a3c8153..0cfd613 100644
+--- a/app/src/main/java/com/limelight/nvstream/NvConnection.java
++++ b/app/src/main/java/com/limelight/nvstream/NvConnection.java
+@@ -580,6 +580,29 @@ public class NvConnection {
+         return (getHostFeatureFlags() & MoonBridge.LI_FF_PEN_TOUCH_EVENTS) != 0;
+     }
+ 
++    /** 主机是否支持会话内热切画面参数（码率/帧率，LI_FF_LIVE_VIDEO_PARAMS）。 */
++    public boolean supportsLiveVideoParams() {
++        return (getHostFeatureFlags() & MoonBridge.LI_FF_LIVE_VIDEO_PARAMS) != 0;
++    }
++
++    /**
++     * 请求主机在运行中的会话里改码率/帧率，不重连。
++     *
++     * @return 0 表示已排队（结果通过 {@link NvConnectionListener#videoParamsResult} 异步回调），
++     *         LI_ERR_UNSUPPORTED 表示旧主机/不支持，其余负数为发送失败。
++     */
++    public int sendVideoParams(int requestId, int bitrateKbps, int fpsX100) {
++        if (isMonkey) {
++            return MoonBridge.LI_ERR_UNSUPPORTED;
++        }
++        try {
++            return MoonBridge.sendVideoParams(requestId, bitrateKbps, fpsX100);
++        } catch (UnsatisfiedLinkError e) {
++            // 单元测试/降级环境没有 libmoonlight-core：按不支持处理，让 UI 回退短暂重连。
++            return MoonBridge.LI_ERR_UNSUPPORTED;
++        }
++    }
++
+     public int sendPenEvent(byte eventType, byte toolType, byte penButtons, float x, float y,
+                             float pressureOrDistance, float contactAreaMajor, float contactAreaMinor,
+                             short rotation, byte tilt) {
+diff --git a/app/src/main/java/com/limelight/nvstream/NvConnectionListener.java b/app/src/main/java/com/limelight/nvstream/NvConnectionListener.java
+index a6109db..62cfac1 100644
+--- a/app/src/main/java/com/limelight/nvstream/NvConnectionListener.java
++++ b/app/src/main/java/com/limelight/nvstream/NvConnectionListener.java
+@@ -20,4 +20,13 @@ public interface NvConnectionListener {
+     void setMotionEventState(short controllerNumber, byte motionType, short reportRateHz);
+ 
+     void setControllerLED(short controllerNumber, byte r, byte g, byte b);
++
++    /**
++     * Sunshine 会话内热切画面参数（码率/帧率）的终态回执。
++     * 在 moonlight 控制流的异步回调线程上调用，不能阻塞；UI 操作请自行切主线程。
++     * status/reason/flags 取值见 MoonBridge.LI_VIDEO_PARAMS_*。
++     */
++    default void videoParamsResult(int requestId, int status, int reason, int flags,
++                                   int effectiveBitrateKbps, int effectiveFpsX100,
++                                   int effectiveWidth, int effectiveHeight) {}
+ }
+diff --git a/app/src/main/java/com/limelight/nvstream/jni/MoonBridge.java b/app/src/main/java/com/limelight/nvstream/jni/MoonBridge.java
+index d2eaf67..962f893 100644
+--- a/app/src/main/java/com/limelight/nvstream/jni/MoonBridge.java
++++ b/app/src/main/java/com/limelight/nvstream/jni/MoonBridge.java
+@@ -83,6 +83,31 @@ public class MoonBridge {
+     /** LiGetHostFeatureFlags 的 LI_FF_PEN_TOUCH_EVENTS：主机支持 LiSendTouchEvent/LiSendPenEvent。 */
+     public static final int LI_FF_PEN_TOUCH_EVENTS = 0x01;
+ 
++    /** LiGetHostFeatureFlags 的 LI_FF_LIVE_VIDEO_PARAMS：主机支持会话内热切码率/帧率。 */
++    public static final int LI_FF_LIVE_VIDEO_PARAMS = 0x04;
++
++    /** LiSendVideoParams 回执的状态（与 common/Limelight.h 保持一致，单条终态）。 */
++    public static final int LI_VIDEO_PARAMS_STATUS_APPLIED = 0;
++    public static final int LI_VIDEO_PARAMS_STATUS_ACCEPTED = 1;
++    public static final int LI_VIDEO_PARAMS_STATUS_REJECTED = 2;
++
++    /** LiSendVideoParams 回执的原因码。 */
++    public static final int LI_VIDEO_PARAMS_REASON_NONE = 0;
++    public static final int LI_VIDEO_PARAMS_REASON_UNSUPPORTED = 1;
++    public static final int LI_VIDEO_PARAMS_REASON_INVALID_VALUE = 2;
++    public static final int LI_VIDEO_PARAMS_REASON_BUSY = 3;
++    public static final int LI_VIDEO_PARAMS_REASON_DUPLICATE_REQUEST = 4;
++    public static final int LI_VIDEO_PARAMS_REASON_STALE_REQUEST = 5;
++    public static final int LI_VIDEO_PARAMS_REASON_ENCODER_ERROR = 6;
++    public static final int LI_VIDEO_PARAMS_REASON_NOT_STREAMING = 7;
++    public static final int LI_VIDEO_PARAMS_REASON_INTERNAL_ERROR = 8;
++    public static final int LI_VIDEO_PARAMS_REASON_RESOLUTION_UNSUPPORTED = 9;
++
++    /** LiSendVideoParams 回执的 flags 位。 */
++    public static final int LI_VP_RESULT_FLAG_APPLIED_IN_PLACE = 0x01;
++    public static final int LI_VP_RESULT_FLAG_NEEDS_ENCODER_RESTART = 0x02;
++    public static final int LI_VP_RESULT_FLAG_RESOLUTION_UNSUPPORTED = 0x04;
++
+     public static final byte LI_TOUCH_EVENT_HOVER       = 0x00;
+     public static final byte LI_TOUCH_EVENT_DOWN        = 0x01;
+     public static final byte LI_TOUCH_EVENT_UP          = 0x02;
+@@ -333,6 +358,16 @@ public class MoonBridge {
+         }
+     }
+ 
++    /** common 的 ConnListenerVideoParamsResult 回执：只转终态参数，文本由 Java 按原因码映射。 */
++    public static void bridgeClVideoParamsResult(int requestId, int status, int reason, int flags,
++                                                 int effectiveBitrateKbps, int effectiveFpsX100,
++                                                 int effectiveWidth, int effectiveHeight) {
++        if (connectionListener != null) {
++            connectionListener.videoParamsResult(requestId, status, reason, flags,
++                    effectiveBitrateKbps, effectiveFpsX100, effectiveWidth, effectiveHeight);
++        }
++    }
++
+     public static void setupBridge(VideoDecoderRenderer videoRenderer, AudioRenderer audioRenderer, NvConnectionListener connectionListener) {
+         MoonBridge.videoRenderer = videoRenderer;
+         MoonBridge.audioRenderer = audioRenderer;
+@@ -379,6 +414,12 @@ public class MoonBridge {
+     /** 主机在 RTSP 握手里通告的扩展能力位（LiGetHostFeatureFlags）。 */
+     public static native int getHostFeatureFlags();
+ 
++    /**
++     * LiSendVideoParams：会话内热切码率/帧率（0x0303），不重连。
++     * 结果通过 ConnListenerVideoParamsResult 异步回调；未连接/旧主机返回 LI_ERR_UNSUPPORTED。
++     */
++    public static native int sendVideoParams(int requestId, int bitrateKbps, int fpsX100);
++
+     public static native int sendPenEvent(byte eventType, byte toolType, byte penButtons, float x, float y,
+                                           float pressure, float contactAreaMajor, float contactAreaMinor,
+                                           short rotation, byte tilt);
+diff --git a/app/src/main/java/com/limelight/poca/AccountGame.java b/app/src/main/java/com/limelight/poca/AccountGame.java
+index 6073f3e..3098e32 100644
+--- a/app/src/main/java/com/limelight/poca/AccountGame.java
++++ b/app/src/main/java/com/limelight/poca/AccountGame.java
+@@ -20,6 +20,11 @@ public final class AccountGame extends Game implements SessionToolbar.Actions {
+     private final java.util.concurrent.ScheduledExecutorService privacyTimer=java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
+     private final PrivacyRenewal privacyRenewal = new PrivacyRenewal();
+     private volatile boolean foreground;
++    /** 会话内热切画质（码率/帧率，不重连）的状态机；由 NvConnection 的能力位决定是否可用。 */
++    private final LiveVideoParams liveParams = new LiveVideoParams(this::sendLiveQuality);
++    private StreamProfile pendingLiveProfile;
++    private String liveNote;
++    private int originalKbps, originalFps;
+     @Override protected void onResume(){super.onResume();foreground=true;}
+     @Override public void setSessionPrivacy(boolean on) throws java.io.IOException {
+         long request = privacyRenewal.stopRenewing(); // Even if an OFF request is lost, the Windows lease must expire.
+@@ -34,8 +39,10 @@ public final class AccountGame extends Game implements SessionToolbar.Actions {
+     @Override protected void configureSessionPreferences(PreferenceConfiguration p) {
+         Intent i=getIntent();
+         profile = new StreamProfile(i.getIntExtra(AccountStreamActivity.SIZE,0), i.getIntExtra(AccountStreamActivity.RATE,0),
+-                i.getIntExtra(AccountStreamActivity.OUTPUT,0));
+-        p.width=profile.width(p.width); p.height=profile.height(p.height); targetKbps=p.bitrate=profile.bitrate(p.bitrate);
++                i.getIntExtra(AccountStreamActivity.FPS,0), i.getIntExtra(AccountStreamActivity.OUTPUT,0));
++        originalKbps=p.bitrate; originalFps=p.fps;
++        p.width=profile.width(p.width); p.height=profile.height(p.height);
++        p.fps=profile.framerate(p.fps); targetKbps=p.bitrate=profile.bitrate(p.bitrate);
+         targetPicture=p.width + " × " + p.height;
+         muted=i.getBooleanExtra(AccountStreamActivity.MUTED,false);
+         perf=p.enablePerfOverlay=i.getBooleanExtra(AccountStreamActivity.PERF,p.enablePerfOverlay);
+@@ -48,6 +55,18 @@ public final class AccountGame extends Game implements SessionToolbar.Actions {
+             toolbar = new SessionToolbar((FrameLayout)findViewById(R.id.surfaceView).getParent(),this);
+             attachTrackpadLayer();
+             toolbar.bringHandleToFront();
++            // 热切回执到达（主线程）：成功则把新画质提交进 profile，失败/超时保持旧画质并保留原因。
++            liveParams.setListener(state -> {
++                LiveVideoParams.Snapshot snapshot = state.current();
++                if (snapshot != null && snapshot.applied() && pendingLiveProfile != null) {
++                    profile = pendingLiveProfile;
++                    targetKbps = profile.bitrate(originalKbps);
++                    pendingLiveProfile = null;
++                } else if (snapshot != null && snapshot.terminal) {
++                    pendingLiveProfile = null;
++                }
++                if (toolbar != null) toolbar.refreshLiveQuality();
++            });
+             if(profile.output==StreamProfile.VIRTUAL) privacyTimer.scheduleWithFixedDelay(()->{
+                 if(foreground && privacyRenewal.enabled() && hasRecentSessionFrame()) try { requestDisplayPrivacy("keep"); } catch(java.io.IOException ignored) { /* guard restores on timeout; keep never enables privacy */ }
+             },3,3,java.util.concurrent.TimeUnit.SECONDS);
+@@ -74,9 +93,9 @@ public final class AccountGame extends Game implements SessionToolbar.Actions {
+         if (toolbar != null) toolbar.close();
+         super.onPause();
+     }
+-    @Override protected void streamClosing() { privacyRenewal.stopRenewing(); setToolsVisible(false); }
++    @Override protected void streamClosing() { privacyRenewal.stopRenewing(); liveParams.cancel(); setToolsVisible(false); }
+     @Override protected void onStop() { setToolsVisible(false); super.onStop(); }
+-    @Override protected void onDestroy() { privacyRenewal.stopRenewing();privacyTimer.shutdownNow(); if (toolbar!=null) { toolbar.detach(); toolbar=null; } super.onDestroy(); }
++    @Override protected void onDestroy() { privacyRenewal.stopRenewing();liveParams.cancel();liveParams.setListener(null);privacyTimer.shutdownNow(); if (toolbar!=null) { toolbar.detach(); toolbar=null; } super.onDestroy(); }
+     @Override public StreamProfile profile() { return profile; }
+     @Override public String metrics() {
+         String picture=observedPicture(); int kbps=observedVideoKbps();
+@@ -97,6 +116,44 @@ public final class AccountGame extends Game implements SessionToolbar.Actions {
+         }
+     }
+     @Override public void apply(StreamProfile next) { changeProfile(next, 0); }
++
++    /** 会话内热切：只改码率/帧率，分辨率仍要求短暂重连。 */
++    @Override public boolean applyLiveQuality(StreamProfile next) {
++        if (next == null || switching || !streamIsConnected()) {
++            liveNote="当前串流未连接，暂时不能热切画质。";
++            return false;
++        }
++        if (next.size != profile.size) {
++            liveNote="分辨率变更需要短暂重连，请用「短暂重连应用」。";
++            return false;
++        }
++        liveNote=null;
++        boolean queued=liveParams.request(next.bitrate(originalKbps), next.framerate(originalFps)*100);
++        if (queued) pendingLiveProfile=next;
++        return queued;
++    }
++
++    @Override public boolean liveQualitySupported() { return liveVideoParamsSupported(); }
++
++    @Override public String liveQualityStatus() {
++        if (liveNote != null) return liveNote;
++        if (!liveVideoParamsSupported()) return "本主机不支持会话内热切；请用「短暂重连应用」。";
++        String text=liveParams.statusText();
++        return text==null || text.isEmpty() ? "码率/帧率可直接应用，不需要重连；分辨率变更仍需「短暂重连应用」。" : text;
++    }
++
++    /** NvConnectionListener 的终态回执（moonlight 回调线程）；切主线程后再更新 UI。 */
++    @Override public void videoParamsResult(int requestId, int status, int reason, int flags,
++                                           int effectiveBitrateKbps, int effectiveFpsX100,
++                                           int effectiveWidth, int effectiveHeight) {
++        liveParams.postResult(requestId,status,reason,flags,effectiveBitrateKbps,effectiveFpsX100,
++                effectiveWidth,effectiveHeight);
++    }
++
++    private int sendLiveQuality(int requestId, int bitrateKbps, int fpsX100) {
++        return sendLiveVideoParams(requestId,bitrateKbps,fpsX100);
++    }
++
+     @Override public void selectDisplay(int observed, int target) {
+         if (target != observed || profile.output == StreamProfile.VIRTUAL && target == 0) changeProfile(profile.withOutput(target), observed);
+     }
+@@ -107,7 +164,8 @@ public final class AccountGame extends Game implements SessionToolbar.Actions {
+         // Do not return CHANGE until native cleanup has finished; the next grant replaces the old one.
+         stopConnection(() -> {
+             setResult(AccountStreamActivity.CHANGE,new Intent().putExtra(AccountStreamActivity.SIZE,next.size)
+-                    .putExtra(AccountStreamActivity.RATE,next.rate).putExtra(AccountStreamActivity.OUTPUT,next.output)
++                    .putExtra(AccountStreamActivity.RATE,next.rate).putExtra(AccountStreamActivity.FPS,next.fps)
++                    .putExtra(AccountStreamActivity.OUTPUT,next.output)
+                     .putExtra(AccountStreamActivity.OBSERVED,observed).putExtra(AccountStreamActivity.MUTED,muted)
+                     .putExtra(AccountStreamActivity.PERF,perf)); finish();
+         });
+diff --git a/app/src/main/java/com/limelight/poca/AccountStreamActivity.java b/app/src/main/java/com/limelight/poca/AccountStreamActivity.java
+index cd37baf..7889d86 100644
+--- a/app/src/main/java/com/limelight/poca/AccountStreamActivity.java
++++ b/app/src/main/java/com/limelight/poca/AccountStreamActivity.java
+@@ -20,6 +20,7 @@ public class AccountStreamActivity extends Activity {
+     static final int CHANGE = RESULT_FIRST_USER, FAILED = RESULT_FIRST_USER + 1, DENIED = RESULT_FIRST_USER + 2;
+     static final String SIZE = "poca.profile.size", RATE = "poca.profile.rate", TRIAL = "poca.profile.trial";
+     static final String OUTPUT = "poca.profile.output", OBSERVED = "poca.profile.priorOutput";
++    static final String FPS = "poca.profile.fps";
+     static final String MUTED = "poca.stream.muted", PERF = "poca.stream.perf";
+     private final ExecutorService io = Executors.newSingleThreadExecutor();
+     private final StreamProfile.Trial trial = new StreamProfile.Trial();
+@@ -107,6 +108,7 @@ public class AccountStreamActivity extends Activity {
+                     job = null;
+                     if (!sameLogin()) { closePath(); message("登录状态已改变，请返回设备列表。", false, false); return; }
+                     intent.putExtra(SIZE, trial.current.size).putExtra(RATE, trial.current.rate)
++                            .putExtra(FPS, trial.current.fps)
+                             .putExtra(OUTPUT, trial.current.output).putExtra(TRIAL, trial.previous != null).putExtra(MUTED, muted);
+                     if (performance != null) intent.putExtra(PERF, performance.booleanValue());
+                     playing = true; startActivityForResult(intent, PLAY);
+@@ -131,9 +133,9 @@ public class AccountStreamActivity extends Activity {
+         playing = false; closePath();
+         if (result == CHANGE && data != null) {
+             int size = data.getIntExtra(SIZE, -1), rate = data.getIntExtra(RATE, -1);
+-            int output=data.getIntExtra(OUTPUT,0), observed=data.getIntExtra(OBSERVED,0);
+-            if (!StreamProfile.validOutput(output) || observed < 0 || observed > 9999 || size < 0 || size >= StreamProfile.sizes() || rate < 0 || rate >= StreamProfile.rates()) { finish(); return; }
+-            StreamProfile next = new StreamProfile(size, rate, output);
++            int output=data.getIntExtra(OUTPUT,0), observed=data.getIntExtra(OBSERVED,0), fps=data.getIntExtra(FPS,0);
++            if (!StreamProfile.validOutput(output) || observed < 0 || observed > 9999 || size < 0 || size >= StreamProfile.sizes() || rate < 0 || rate >= StreamProfile.rates() || fps < 0 || fps >= StreamProfile.framerates()) { finish(); return; }
++            StreamProfile next = new StreamProfile(size, rate, fps, output);
+             if (!trial.change(next, observed)) { finish(); return; }
+             muted = data.getBooleanExtra(MUTED, false); performance = data.getBooleanExtra(PERF, false);
+             queue(); // onResume starts it if the result arrived before the window resumed
+diff --git a/app/src/main/java/com/limelight/poca/LiveVideoParams.java b/app/src/main/java/com/limelight/poca/LiveVideoParams.java
+new file mode 100644
+index 0000000..202a68a
+--- /dev/null
++++ b/app/src/main/java/com/limelight/poca/LiveVideoParams.java
+@@ -0,0 +1,339 @@
++package com.limelight.poca;
++
++import android.os.Handler;
++import android.os.Looper;
++
++import java.util.Locale;
++
++/**
++ * 会话内热切画面参数的客户端状态机：码率/帧率直接下发给正在运行的串流会话，不重连。
++ *
++ * <p>协议（Sunshine 扩展 0x0303/0x0304，）每条请求只回
++ * 一条终态回执：applied（原地生效）/ accepted（主机重建编码器后生效，画面可能短暂停顿但客户端不重连）/
++ * rejected（未生效，旧参数继续）。主机 2 秒内没有回执时本类自行判定“未响应”，保持原画质并允许重试。
++ *
++ * <p>线程约定：{@link #request} 与 {@link #current} 只在主线程调用；原生回执经
++ * {@link #postResult} 从 moonlight 回调线程切回主线程。分辨率不在热切范围，面板应继续走“短暂重连”。
++ */
++public final class LiveVideoParams {
++    public static final int STATUS_APPLIED = 0;
++    public static final int STATUS_ACCEPTED = 1;
++    public static final int STATUS_REJECTED = 2;
++
++    public static final int REASON_NONE = 0;
++    public static final int REASON_UNSUPPORTED = 1;
++    public static final int REASON_INVALID_VALUE = 2;
++    public static final int REASON_BUSY = 3;
++    public static final int REASON_DUPLICATE_REQUEST = 4;
++    public static final int REASON_STALE_REQUEST = 5;
++    public static final int REASON_ENCODER_ERROR = 6;
++    public static final int REASON_NOT_STREAMING = 7;
++    public static final int REASON_INTERNAL_ERROR = 8;
++    public static final int REASON_RESOLUTION_UNSUPPORTED = 9;
++
++    public static final int FLAG_APPLIED_IN_PLACE = 0x01;
++    public static final int FLAG_NEEDS_ENCODER_RESTART = 0x02;
++    public static final int FLAG_RESOLUTION_UNSUPPORTED = 0x04;
++
++    /** 主机回执超时；超过即判定“未响应”，与主机侧 2 秒兜底一致。 */
++    public static final long TIMEOUT_MS = 2000;
++
++    /** 与 common/Limelight.h 一致的 LI_ERR_UNSUPPORTED。 */
++    private static final int LI_ERR_UNSUPPORTED = -5501;
++
++    /** 下发请求的通道：Game 实现为 NvConnection.sendVideoParams，返回 0 表示已排队。 */
++    public interface Sender {
++        int send(int requestId, int bitrateKbps, int fpsX100);
++    }
++
++    /** 状态变化回调（主线程），面板据此刷新“目标 → 生效/拒绝”文案。 */
++    public interface Listener {
++        void onLiveVideoParamsChanged(LiveVideoParams source);
++    }
++
++    /** 一次请求的快照，字段只读；UI 直接读它渲染状态。 */
++    public static final class Snapshot {
++        public final int requestId;
++        public final int targetBitrateKbps;
++        public final int targetFpsX100;
++        public final int status;
++        public final int reason;
++        public final int flags;
++        public final int effectiveBitrateKbps;
++        public final int effectiveFpsX100;
++        public final int effectiveWidth;
++        public final int effectiveHeight;
++        /** 是否已有终态（applied/accepted/rejected/超时/下发失败）。 */
++        public final boolean terminal;
++        /** 是否走了“主机未响应”本地兜底。 */
++        public final boolean timedOut;
++        /** 下发前就失败的本地原因（例如主机不支持），null 表示请求已真正发出。 */
++        public final String localError;
++
++        Snapshot(int requestId, int targetBitrateKbps, int targetFpsX100, int status, int reason,
++                 int flags, int effectiveBitrateKbps, int effectiveFpsX100, int effectiveWidth,
++                 int effectiveHeight, boolean terminal, boolean timedOut, String localError) {
++            this.requestId = requestId;
++            this.targetBitrateKbps = targetBitrateKbps;
++            this.targetFpsX100 = targetFpsX100;
++            this.status = status;
++            this.reason = reason;
++            this.flags = flags;
++            this.effectiveBitrateKbps = effectiveBitrateKbps;
++            this.effectiveFpsX100 = effectiveFpsX100;
++            this.effectiveWidth = effectiveWidth;
++            this.effectiveHeight = effectiveHeight;
++            this.terminal = terminal;
++            this.timedOut = timedOut;
++            this.localError = localError;
++        }
++
++        static Snapshot pending(int requestId, int bitrateKbps, int fpsX100) {
++            return new Snapshot(requestId, bitrateKbps, fpsX100, STATUS_REJECTED, REASON_NONE, 0,
++                    bitrateKbps, fpsX100, 0, 0, false, false, null);
++        }
++
++        static Snapshot localFailure(int requestId, int bitrateKbps, int fpsX100, String error) {
++            return new Snapshot(requestId, bitrateKbps, fpsX100, STATUS_REJECTED, REASON_UNSUPPORTED, 0,
++                    bitrateKbps, fpsX100, 0, 0, true, false, error);
++        }
++
++        static Snapshot timeout(int requestId, int bitrateKbps, int fpsX100) {
++            return new Snapshot(requestId, bitrateKbps, fpsX100, STATUS_REJECTED, REASON_NONE, 0,
++                    bitrateKbps, fpsX100, 0, 0, true, true, null);
++        }
++
++        Snapshot terminalResult(int status, int reason, int flags, int effectiveBitrateKbps,
++                                int effectiveFpsX100, int effectiveWidth, int effectiveHeight) {
++            return new Snapshot(requestId, targetBitrateKbps, targetFpsX100, status, reason, flags,
++                    effectiveBitrateKbps, effectiveFpsX100, effectiveWidth, effectiveHeight, true, false, null);
++        }
++
++        /** 是否是“已生效”类终态。 */
++        public boolean applied() {
++            return terminal && !timedOut && localError == null
++                    && (status == STATUS_APPLIED || status == STATUS_ACCEPTED);
++        }
++    }
++
++    private final Sender sender;
++    private final Handler handler;
++    private Listener listener;
++    private Snapshot current;
++    private boolean pending;
++    private int nextRequestId = 1;
++    private Runnable timeoutToken;
++
++    public LiveVideoParams(Sender sender) {
++        this(sender, new Handler(Looper.getMainLooper()));
++    }
++
++    LiveVideoParams(Sender sender, Handler handler) {
++        this.sender = sender;
++        this.handler = handler;
++    }
++
++    /** 注册状态回调；注册时若已有快照会立刻回调一次。 */
++    public void setListener(Listener listener) {
++        this.listener = listener;
++        if (listener != null && current != null) {
++            listener.onLiveVideoParamsChanged(this);
++        }
++    }
++
++    /** 最近一次请求的状态，未发过请求时为 null。 */
++    public Snapshot current() {
++        return current;
++    }
++
++    /** 是否有一条请求正在等待终态。 */
++    public boolean pending() {
++        return pending;
++    }
++
++    /**
++     * 发送一条热切请求。请求号由本类分配并回环；同一条请求在途时返回 false 并给出“处理中”状态。
++     *
++     * @param bitrateKbps 目标码率（kbps，>0）
++     * @param fpsX100 目标帧率（1/100 fps，>0）
++     * @return true 表示已排队等待主机回执
++     */
++    public boolean request(int bitrateKbps, int fpsX100) {
++        if (bitrateKbps <= 0 && fpsX100 <= 0) {
++            current = Snapshot.localFailure(0, bitrateKbps, fpsX100, "没有要修改的画质参数");
++            publish();
++            return false;
++        }
++        if (pending) {
++            if (current != null) {
++                current = Snapshot.localFailure(current.requestId, bitrateKbps, fpsX100,
++                        "上一条画质请求还在处理中");
++                publish();
++            }
++            return false;
++        }
++
++        final int requestId = nextRequestId;
++        nextRequestId = nextRequestId >= 0xFFFF ? 1 : nextRequestId + 1;
++
++        pending = true;
++        current = Snapshot.pending(requestId, bitrateKbps, fpsX100);
++        publish();
++        armTimeout(requestId);
++
++        int result = sender.send(requestId, bitrateKbps, fpsX100);
++        if (result != 0) {
++            pending = false;
++            clearTimeout();
++            current = Snapshot.localFailure(requestId, bitrateKbps, fpsX100,
++                    result == LI_ERR_UNSUPPORTED ? "当前主机不支持会话内热切" : "画质请求发送失败（" + result + "）");
++            publish();
++            return false;
++        }
++        return true;
++    }
++
++    /**
++     * 原生回执入口（moonlight 异步回调线程）：切主线程、按 requestId 过滤迟到回执。
++     */
++    public void postResult(int requestId, int status, int reason, int flags,
++                           int effectiveBitrateKbps, int effectiveFpsX100,
++                           int effectiveWidth, int effectiveHeight) {
++        handler.post(() -> handleResult(requestId, status, reason, flags,
++                effectiveBitrateKbps, effectiveFpsX100, effectiveWidth, effectiveHeight));
++    }
++
++    void handleResult(int requestId, int status, int reason, int flags,
++                      int effectiveBitrateKbps, int effectiveFpsX100,
++                      int effectiveWidth, int effectiveHeight) {
++        if (!pending || current == null || requestId != current.requestId) {
++            return; // 过期/未知回执直接丢弃
++        }
++        if (status != STATUS_APPLIED && status != STATUS_ACCEPTED && status != STATUS_REJECTED) {
++            return;
++        }
++        pending = false;
++        clearTimeout();
++        current = current.terminalResult(status, reason, flags, effectiveBitrateKbps,
++                effectiveFpsX100, effectiveWidth, effectiveHeight);
++        publish();
++    }
++
++    /** 会话结束时调用：取消在途请求和超时回调，保留最后一次快照。 */
++    public void cancel() {
++        pending = false;
++        clearTimeout();
++    }
++
++    void handleTimeout(int requestId) {
++        if (!pending || current == null || current.requestId != requestId) {
++            return;
++        }
++        pending = false;
++        current = Snapshot.timeout(requestId, current.targetBitrateKbps, current.targetFpsX100);
++        publish();
++    }
++
++    private void armTimeout(final int requestId) {
++        clearTimeout();
++        timeoutToken = () -> handleTimeout(requestId);
++        handler.postDelayed(timeoutToken, TIMEOUT_MS);
++    }
++
++    private void clearTimeout() {
++        if (timeoutToken != null) {
++            handler.removeCallbacks(timeoutToken);
++            timeoutToken = null;
++        }
++    }
++
++    private void publish() {
++        if (listener != null && current != null) {
++            listener.onLiveVideoParamsChanged(this);
++        }
++    }
++
++    /** 当前状态的单行中文文案，给面板状态行使用。 */
++    public String statusText() {
++        return statusText(current);
++    }
++
++    /** 把快照渲染成“目标 → 生效/拒绝(原因)”一行；无请求时返回空串。 */
++    public static String statusText(Snapshot snapshot) {
++        if (snapshot == null) {
++            return "";
++        }
++        String target = formatTarget(snapshot.targetBitrateKbps, snapshot.targetFpsX100);
++        if (!snapshot.terminal) {
++            return "目标 " + target + " · 生效中…";
++        }
++        if (snapshot.timedOut) {
++            return "目标 " + target + " · 未响应（超过 " + (TIMEOUT_MS / 1000) + " 秒），保持原画质；可重试或短暂重连";
++        }
++        if (snapshot.localError != null) {
++            return "目标 " + target + " · 未下发：" + snapshot.localError;
++        }
++        if (snapshot.status == STATUS_APPLIED) {
++            return "目标 " + target + " → 已生效" + effectiveSuffix(snapshot, "（原地）");
++        }
++        if (snapshot.status == STATUS_ACCEPTED) {
++            return "目标 " + target + " → 已生效" + effectiveSuffix(snapshot,
++                    "（主机会重建编码器，画面可能短暂停顿，不需要重连）");
++        }
++        return "目标 " + target + " → 被拒绝（" + reasonText(snapshot.reason) + "），原画质不变";
++    }
++
++    private static String effectiveSuffix(Snapshot snapshot, String how) {
++        boolean bitrateDiffers = snapshot.effectiveBitrateKbps > 0
++                && snapshot.effectiveBitrateKbps != snapshot.targetBitrateKbps;
++        boolean fpsDiffers = snapshot.effectiveFpsX100 > 0
++                && snapshot.effectiveFpsX100 != snapshot.targetFpsX100;
++        String suffix = how;
++        if (bitrateDiffers || fpsDiffers) {
++            suffix += "；实际生效 " + formatTarget(snapshot.effectiveBitrateKbps, snapshot.effectiveFpsX100);
++        }
++        if ((snapshot.flags & FLAG_RESOLUTION_UNSUPPORTED) != 0
++                || snapshot.reason == REASON_RESOLUTION_UNSUPPORTED) {
++            suffix += "；分辨率变更仍需「短暂重连」";
++        }
++        return suffix;
++    }
++
++    private static String formatTarget(int bitrateKbps, int fpsX100) {
++        String bitrate = bitrateKbps > 0
++                ? String.format(Locale.ROOT, "%.1f Mbps", bitrateKbps / 1000.0)
++                : "码率不变";
++        String fps = fpsX100 > 0
++                ? String.format(Locale.ROOT, "%.0f fps", fpsX100 / 100.0)
++                : "帧率不变";
++        return bitrate + " / " + fps;
++    }
++
++    /** 原因码 → 中文提示（主机只回原因码，文本在客户端映射）。 */
++    public static String reasonText(int reason) {
++        switch (reason) {
++            case REASON_NONE:
++                return "主机未给出原因";
++            case REASON_UNSUPPORTED:
++                return "主机或编码器不支持该参数";
++            case REASON_INVALID_VALUE:
++                return "参数超出范围";
++            case REASON_BUSY:
++                return "上一条请求还在处理";
++            case REASON_DUPLICATE_REQUEST:
++                return "重复的请求号";
++            case REASON_STALE_REQUEST:
++                return "请求号已过期";
++            case REASON_ENCODER_ERROR:
++                return "编码器应用失败";
++            case REASON_NOT_STREAMING:
++                return "当前没有视频流";
++            case REASON_INTERNAL_ERROR:
++                return "主机内部错误";
++            case REASON_RESOLUTION_UNSUPPORTED:
++                return "分辨率变更需短暂重连";
++            default:
++                return "未知原因（" + reason + "）";
++        }
++    }
++}
+diff --git a/app/src/main/java/com/limelight/poca/SessionToolbar.java b/app/src/main/java/com/limelight/poca/SessionToolbar.java
+index 879518e..ae87ab5 100644
+--- a/app/src/main/java/com/limelight/poca/SessionToolbar.java
++++ b/app/src/main/java/com/limelight/poca/SessionToolbar.java
+@@ -67,6 +67,10 @@ final class SessionToolbar {
+         default void centerTrackpad() {}
+         default void resetTrackpadPad() {}
+         default String nativeTouchStatus() { return ""; }
++        // 会话内热切画质（码率/帧率，不重连）：旧入口没有这套能力，默认按“不支持”处理。
++        default boolean liveQualitySupported() { return false; }
++        default boolean applyLiveQuality(StreamProfile profile) { return false; }
++        default String liveQualityStatus() { return ""; }
+     }
+     private final FrameLayout frame;
+     private final Actions actions;
+@@ -82,7 +86,8 @@ final class SessionToolbar {
+     private final Handler main = new Handler(Looper.getMainLooper());
+     private Future<?> displayQuery;
+     private int displayGeneration;
+-    private int size, rate;
++    private int size, rate, fps;
++    private TextView liveQualityState;
+     private float xFraction = 1f, yFraction = 0.35f;
+     private final View.OnLayoutChangeListener relayout = (v,l,t,r,b,ol,ot,or,ob) -> {
+         if (r-l != or-ol || b-t != ob-ot) { position(); resizePanel(); }
+@@ -95,6 +100,7 @@ final class SessionToolbar {
+             refreshInput();
+             refreshTrackpad();
+             refreshNativeTouch();
++            refreshLiveQuality();
+             stats.postDelayed(this, 1000);
+         }
+     };
+@@ -251,6 +257,13 @@ final class SessionToolbar {
+         String text = actions.nativeTouchStatus();
+         if (!text.contentEquals(nativeTouchState.getText())) nativeTouchState.setText(text);
+     }
++    /** 会话内热切画质的状态行：“目标 → 生效/被拒绝(原因)/未响应”。 */
++    void refreshLiveQuality() {
++        if (liveQualityState == null) return;
++        String text = actions.liveQualityStatus();
++        if (text == null) text = "";
++        if (!text.contentEquals(liveQualityState.getText())) liveQualityState.setText(text);
++    }
+     /** 灵敏度三选一：只改下一次滑动的手感，不重连。 */
+     private Button trackpadSensitivityChip(LinearLayout row, int level) {
+         Button button = new Button(row.getContext());
+@@ -406,15 +419,32 @@ final class SessionToolbar {
+         LinearLayout screens=new LinearLayout(themed); screens.setOrientation(LinearLayout.VERTICAL);
+         button(box,"切换屏幕",() -> showDisplays(dialog,screens)); box.addView(screens);
+         section(box,"画质");
+-        size=actions.profile().size; rate=actions.profile().rate;
+-        String[] sizes=new String[StreamProfile.sizes()], rates=new String[StreamProfile.rates()];
++        size=actions.profile().size; rate=actions.profile().rate; fps=actions.profile().fps;
++        final boolean liveCapable=actions.liveQualitySupported();
++        String[] sizes=new String[StreamProfile.sizes()], rates=new String[StreamProfile.rates()],
++                fpses=new String[StreamProfile.framerates()];
+         for(int i=0;i<sizes.length;i++) sizes[i]=StreamProfile.sizeLabel(i);
+         for(int i=0;i<rates.length;i++) rates[i]=StreamProfile.rateLabel(i);
+-        Button apply=new Button(themed); apply.setText("应用画质 · 短暂重连");
+-        PocaTokens.button(apply, PocaTokens.PRIMARY); apply.setEnabled(false);
+-        Runnable changed=() -> apply.setEnabled(size != actions.profile().size || rate != actions.profile().rate);
+-        picker(box,"分辨率",sizes,size,i->{size=i;changed.run();}); picker(box,"目标码率",rates,rate,i->{rate=i;changed.run();});
+-        box.addView(apply); apply.setOnClickListener(v -> { StreamProfile next=actions.profile().withQuality(size,rate); close(); actions.apply(next); });
++        for(int i=0;i<fpses.length;i++) fpses[i]=StreamProfile.framerateLabel(i);
++        Button applyLive=new Button(themed); applyLive.setText("应用画质 · 不重连");
++        PocaTokens.button(applyLive, PocaTokens.PRIMARY); applyLive.setEnabled(false);
++        Button applyReconnect=new Button(themed); applyReconnect.setText("短暂重连应用");
++        PocaTokens.button(applyReconnect, PocaTokens.SECONDARY); applyReconnect.setEnabled(false);
++        liveQualityState=statusRow(box, liveCapable?actions.liveQualityStatus():"本主机不支持会话内热切；请用「短暂重连应用」",
++                liveCapable?PocaTokens.TONE_INFO:PocaTokens.TONE_WARN);
++        Runnable changed=() -> {
++            boolean qualityChanged = rate != actions.profile().rate || fps != actions.profile().fps;
++            boolean sizeChanged = size != actions.profile().size;
++            applyLive.setEnabled(liveCapable && qualityChanged && !sizeChanged);
++            applyReconnect.setEnabled(sizeChanged || qualityChanged);
++        };
++        picker(box,"分辨率（需短暂重连）",sizes,size,i->{size=i;changed.run();});
++        picker(box,"目标码率（不重连）",rates,rate,i->{rate=i;changed.run();});
++        picker(box,"目标帧率（不重连）",fpses,fps,i->{fps=i;changed.run();});
++        box.addView(applyLive); box.addView(applyReconnect);
++        applyLive.setOnClickListener(v -> { actions.applyLiveQuality(actions.profile().withQuality(size,rate,fps)); refreshLiveQuality(); });
++        applyReconnect.setOnClickListener(v -> { StreamProfile next=actions.profile().withQuality(size,rate,fps); close(); actions.apply(next); });
++        changed.run();
+         button(box,"收起工具栏",this::close);
+         dialog.setContentView(scroll); dialog.setCanceledOnTouchOutside(true);
+         Window w=dialog.getWindow(); w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT)); w.setDimAmount(.20f);
+@@ -422,3 +452,4 @@ final class SessionToolbar {
+         dialog.show(); resizePanel(); refresh.run();
+     }
+ }
++
+diff --git a/app/src/main/java/com/limelight/poca/StreamProfile.java b/app/src/main/java/com/limelight/poca/StreamProfile.java
+index d5378f1..337c90e 100644
+--- a/app/src/main/java/com/limelight/poca/StreamProfile.java
++++ b/app/src/main/java/com/limelight/poca/StreamProfile.java
+@@ -5,29 +5,39 @@ public final class StreamProfile {
+     private static final int[] WIDTH = {0, 1280, 1920, 2560, 3840};
+     private static final int[] HEIGHT = {0, 720, 1080, 1440, 2160};
+     private static final int[] KBPS = {0, 5000, 10000, 20000, 40000, 80000};
++    private static final int[] FPS = {0, 30, 60, 90, 120};
+     public static final int VIRTUAL = -2; // policy selector; never sent to the host as a DISPLAY number
+     public static boolean validOutput(int n) { return n == VIRTUAL || (n >= 0 && n <= 9999); }
+     public static final StreamProfile INITIAL = new StreamProfile(0, 0);
+-    public final int size, rate, output; // output is a Windows DISPLAY number; 0 follows the host default.
++    public final int size, rate, fps, output; // output is a Windows DISPLAY number; 0 follows the host default.
+ 
+-    public StreamProfile(int size, int rate) { this(size, rate, 0); }
+-    public StreamProfile(int size, int rate, int output) {
+-        if (!validOutput(output) || size < 0 || size >= WIDTH.length || rate < 0 || rate >= KBPS.length)
++    public StreamProfile(int size, int rate) { this(size, rate, 0, 0); }
++    public StreamProfile(int size, int rate, int output) { this(size, rate, 0, output); }
++    public StreamProfile(int size, int rate, int fps, int output) {
++        if (!validOutput(output) || size < 0 || size >= WIDTH.length || rate < 0 || rate >= KBPS.length
++                || fps < 0 || fps >= FPS.length)
+             throw new IllegalArgumentException("Invalid session profile");
+         this.size = size;
+         this.rate = rate;
++        this.fps = fps;
+         this.output = output;
+     }
+-    public StreamProfile withOutput(int target) { return new StreamProfile(size, rate, target); }
+-    public StreamProfile withQuality(int size, int rate) { return new StreamProfile(size, rate, output); }
++    public StreamProfile withOutput(int target) { return new StreamProfile(size, rate, fps, target); }
++    public StreamProfile withQuality(int size, int rate) { return new StreamProfile(size, rate, fps, output); }
++    public StreamProfile withQuality(int size, int rate, int fps) { return new StreamProfile(size, rate, fps, output); }
+     public int width(int original) { return size == 0 ? original : WIDTH[size]; }
+     public int height(int original) { return size == 0 ? original : HEIGHT[size]; }
+     public int bitrate(int original) { return rate == 0 ? original : KBPS[rate]; }
++    public int framerate(int original) { return fps == 0 ? original : FPS[fps]; }
+     public static int sizes() { return WIDTH.length; }
+     public static int rates() { return KBPS.length; }
++    public static int framerates() { return FPS.length; }
+     public static String sizeLabel(int i) { return i == 0 ? "沿用串流设置" : WIDTH[i] + " × " + HEIGHT[i]; }
+     public static String rateLabel(int i) { return i == 0 ? "沿用串流设置" : (KBPS[i] / 1000) + " Mbps"; }
+-    public boolean matches(StreamProfile other) { return other != null && size == other.size && rate == other.rate && output == other.output; }
++    public static String framerateLabel(int i) { return i == 0 ? "沿用串流设置" : FPS[i] + " fps"; }
++    public boolean matches(StreamProfile other) {
++        return other != null && size == other.size && rate == other.rate && fps == other.fps && output == other.output;
++    }
+ 
+     /** A previous setting is recoverable only after a running stream explicitly requests a change. */
+     static final class Trial {
+diff --git a/app/src/main/jni/moonlight-core/callbacks.c b/app/src/main/jni/moonlight-core/callbacks.c
+index b9be691..591486a 100644
+--- a/app/src/main/jni/moonlight-core/callbacks.c
++++ b/app/src/main/jni/moonlight-core/callbacks.c
+@@ -38,6 +38,7 @@ static jmethodID BridgeClSetHdrModeMethod;
+ static jmethodID BridgeClRumbleTriggersMethod;
+ static jmethodID BridgeClSetMotionEventStateMethod;
+ static jmethodID BridgeClSetControllerLEDMethod;
++static jmethodID BridgeClVideoParamsResultMethod;
+ static jbyteArray DecodedFrameBuffer;
+ static jshortArray DecodedAudioBuffer;
+ 
+@@ -102,6 +103,7 @@ Java_com_limelight_nvstream_jni_MoonBridge_init(JNIEnv *env, jclass clazz) {
+     BridgeClRumbleTriggersMethod = (*env)->GetStaticMethodID(env, clazz, "bridgeClRumbleTriggers", "(SSS)V");
+     BridgeClSetMotionEventStateMethod = (*env)->GetStaticMethodID(env, clazz, "bridgeClSetMotionEventState", "(SBS)V");
+     BridgeClSetControllerLEDMethod = (*env)->GetStaticMethodID(env, clazz, "bridgeClSetControllerLED", "(SBBB)V");
++    BridgeClVideoParamsResultMethod = (*env)->GetStaticMethodID(env, clazz, "bridgeClVideoParamsResult", "(IIIIIIII)V");
+ }
+ 
+ int BridgeDrSetup(int videoFormat, int width, int height, int redrawRate, void* context, int drFlags) {
+@@ -389,6 +391,22 @@ void BridgeClSetControllerLED(uint16_t controllerNumber, uint8_t r, uint8_t g, u
+     }
+ }
+ 
++void BridgeClVideoParamsResult(const LI_VIDEO_PARAMS_RESULT* result) {
++    JNIEnv* env = GetThreadEnv();
++
++    // 会话内热切画面参数的终态回执。reasonText 只作主机侧诊断，不跨 JNI 传，
++    // Java 侧按 reason 码映射中文提示。
++    (*env)->CallStaticVoidMethod(env, GlobalBridgeClass, BridgeClVideoParamsResultMethod,
++                                 (jint)result->requestId, (jint)result->status, (jint)result->reason,
++                                 (jint)result->flags, (jint)result->effectiveBitrateKbps,
++                                 (jint)result->effectiveFpsX100, (jint)result->effectiveWidth,
++                                 (jint)result->effectiveHeight);
++    if ((*env)->ExceptionCheck(env)) {
++        // We will crash here
++        (*JVM)->DetachCurrentThread(JVM);
++    }
++}
++
+ void BridgeClLogMessage(const char* format, ...) {
+     va_list va;
+     va_start(va, format);
+@@ -426,6 +444,7 @@ static CONNECTION_LISTENER_CALLBACKS BridgeConnListenerCallbacks = {
+         .rumbleTriggers = BridgeClRumbleTriggers,
+         .setMotionEventState = BridgeClSetMotionEventState,
+         .setControllerLED = BridgeClSetControllerLED,
++        .videoParamsResult = BridgeClVideoParamsResult,
+ };
+ 
+ static bool
+diff --git a/app/src/main/jni/moonlight-core/simplejni.c b/app/src/main/jni/moonlight-core/simplejni.c
+index 0fdf2ee..8e1f734 100644
+--- a/app/src/main/jni/moonlight-core/simplejni.c
++++ b/app/src/main/jni/moonlight-core/simplejni.c
+@@ -58,6 +58,15 @@ Java_com_limelight_nvstream_jni_MoonBridge_getHostFeatureFlags(JNIEnv *env, jcla
+     return (jint)LiGetHostFeatureFlags();
+ }
+ 
++JNIEXPORT jint JNICALL
++Java_com_limelight_nvstream_jni_MoonBridge_sendVideoParams(JNIEnv *env, jclass clazz,
++                                                           jint requestId, jint bitrateKbps,
++                                                           jint fpsX100) {
++    /* 会话内热切码率/帧率（0x0303）；分辨率字段本阶段固定 0，由主机回执说明不支持。 */
++    return LiSendVideoParams((uint16_t)requestId, (uint32_t)bitrateKbps, (uint32_t)fpsX100,
++                             0, 0, 0);
++}
++
+ JNIEXPORT jint JNICALL
+ Java_com_limelight_nvstream_jni_MoonBridge_sendPenEvent(JNIEnv *env, jclass clazz, jbyte eventType,
+                                                         jbyte toolType, jbyte penButtons,
+diff --git a/app/src/test/java/com/limelight/poca/LiveVideoParamsTest.java b/app/src/test/java/com/limelight/poca/LiveVideoParamsTest.java
+new file mode 100644
+index 0000000..31e9a0c
+--- /dev/null
++++ b/app/src/test/java/com/limelight/poca/LiveVideoParamsTest.java
+@@ -0,0 +1,236 @@
++package com.limelight.poca;
++
++import android.os.Looper;
++
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.Shadows;
++import org.robolectric.annotation.Config;
++
++import java.time.Duration;
++import java.util.ArrayList;
++import java.util.List;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertNotNull;
++import static org.junit.Assert.assertNull;
++import static org.junit.Assert.assertTrue;
++
++/**
++ * 会话内热切画质状态机：请求号、终态回执、原因码中文映射、超时兜底与在途忙处理。
++ * 不依赖真实串流，只验证 Java 侧状态机（主机回执由 Robolectric 主线程模拟）。
++ */
++@RunWith(RobolectricTestRunner.class)
++@Config(sdk = 28)
++public class LiveVideoParamsTest {
++    private static final class Recorder implements LiveVideoParams.Sender {
++        final List<int[]> sent = new ArrayList<>();
++        int result = 0;
++
++        @Override public int send(int requestId, int bitrateKbps, int fpsX100) {
++            sent.add(new int[]{requestId, bitrateKbps, fpsX100});
++            return result;
++        }
++    }
++
++    private static void idleMain() {
++        Shadows.shadowOf(Looper.getMainLooper()).idle();
++    }
++
++    private static void advanceMain(long millis) {
++        Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(millis));
++    }
++
++    @Test public void requestQueuesWithIncrementingRequestIds() {
++        Recorder sender = new Recorder();
++        LiveVideoParams params = new LiveVideoParams(sender);
++
++        assertTrue(params.request(20000, 6000));
++        assertTrue(params.pending());
++        assertEquals(1, sender.sent.size());
++        assertEquals(1, sender.sent.get(0)[0]);
++        assertEquals(20000, sender.sent.get(0)[1]);
++        assertEquals(6000, sender.sent.get(0)[2]);
++        assertTrue(params.statusText().contains("生效中"));
++
++        advanceMain(LiveVideoParams.TIMEOUT_MS + 100);
++        assertFalse(params.pending());
++
++        assertTrue(params.request(10000, 3000));
++        assertEquals(2, sender.sent.get(1)[0]);
++    }
++
++    @Test public void appliedResultShowsEffectiveTarget() {
++        Recorder sender = new Recorder();
++        LiveVideoParams params = new LiveVideoParams(sender);
++        assertTrue(params.request(20000, 6000));
++
++        params.postResult(1, LiveVideoParams.STATUS_APPLIED, LiveVideoParams.REASON_NONE,
++                LiveVideoParams.FLAG_APPLIED_IN_PLACE, 20000, 6000, 1920, 1080);
++        idleMain();
++
++        LiveVideoParams.Snapshot snapshot = params.current();
++        assertNotNull(snapshot);
++        assertTrue(snapshot.terminal);
++        assertTrue(snapshot.applied());
++        assertFalse(params.pending());
++        String text = params.statusText();
++        assertTrue(text.contains("已生效"));
++        assertTrue(text.contains("原地"));
++        assertTrue(text.contains("20.0 Mbps"));
++        assertTrue(text.contains("60 fps"));
++    }
++
++    @Test public void acceptedResultExplainsEncoderRestartWithoutReconnect() {
++        Recorder sender = new Recorder();
++        LiveVideoParams params = new LiveVideoParams(sender);
++        assertTrue(params.request(10000, 3000));
++
++        params.postResult(1, LiveVideoParams.STATUS_ACCEPTED, LiveVideoParams.REASON_NONE,
++                LiveVideoParams.FLAG_NEEDS_ENCODER_RESTART, 10000, 3000, 1920, 1080);
++        idleMain();
++
++        assertTrue(params.current().applied());
++        String text = params.statusText();
++        assertTrue(text.contains("已生效"));
++        assertTrue(text.contains("重建编码器"));
++    }
++
++    @Test public void rejectedResultMapsReasonToChinese() {
++        Recorder sender = new Recorder();
++        LiveVideoParams params = new LiveVideoParams(sender);
++        assertTrue(params.request(10000, 3000));
++
++        params.postResult(1, LiveVideoParams.STATUS_REJECTED,
++                LiveVideoParams.REASON_INVALID_VALUE, 0, 10000, 3000, 1920, 1080);
++        idleMain();
++
++        assertFalse(params.current().applied());
++        String text = params.statusText();
++        assertTrue(text.contains("被拒绝"));
++        assertTrue(text.contains("参数超出范围"));
++    }
++
++    @Test public void resolutionUnsupportedNoteIsVisibleEvenWhenBitrateApplied() {
++        Recorder sender = new Recorder();
++        LiveVideoParams params = new LiveVideoParams(sender);
++        assertTrue(params.request(10000, 0));
++
++        params.postResult(1, LiveVideoParams.STATUS_APPLIED,
++                LiveVideoParams.REASON_RESOLUTION_UNSUPPORTED,
++                LiveVideoParams.FLAG_APPLIED_IN_PLACE | LiveVideoParams.FLAG_RESOLUTION_UNSUPPORTED,
++                10000, 6000, 1920, 1080);
++        idleMain();
++
++        assertTrue(params.current().applied());
++        assertTrue(params.statusText().contains("分辨率变更仍需"));
++    }
++
++    @Test public void timeoutMarksUnresponsiveAndKeepsOldQuality() {
++        Recorder sender = new Recorder();
++        LiveVideoParams params = new LiveVideoParams(sender);
++        assertTrue(params.request(40000, 12000));
++
++        advanceMain(LiveVideoParams.TIMEOUT_MS + 100);
++
++        LiveVideoParams.Snapshot snapshot = params.current();
++        assertNotNull(snapshot);
++        assertTrue(snapshot.terminal);
++        assertTrue(snapshot.timedOut);
++        assertFalse(params.pending());
++        assertTrue(params.statusText().contains("未响应"));
++
++        // 超时后允许重试，请求号继续递增
++        assertTrue(params.request(20000, 6000));
++        assertEquals(2, sender.sent.get(1)[0]);
++    }
++
++    @Test public void secondRequestWhilePendingIsRejectedLocally() {
++        Recorder sender = new Recorder();
++        LiveVideoParams params = new LiveVideoParams(sender);
++        assertTrue(params.request(20000, 6000));
++
++        assertFalse(params.request(10000, 3000));
++        assertEquals(1, sender.sent.size());
++        assertTrue(params.statusText().contains("处理中"));
++        assertTrue(params.pending());
++    }
++
++    @Test public void unsupportedSenderReturnIsReportedLocally() {
++        Recorder sender = new Recorder();
++        sender.result = -5501;
++        LiveVideoParams params = new LiveVideoParams(sender);
++
++        assertFalse(params.request(20000, 6000));
++        assertFalse(params.pending());
++        assertTrue(params.statusText().contains("不支持"));
++    }
++
++    @Test public void staleResultForOldRequestIsIgnored() {
++        Recorder sender = new Recorder();
++        LiveVideoParams params = new LiveVideoParams(sender);
++        assertTrue(params.request(20000, 6000));
++        params.postResult(1, LiveVideoParams.STATUS_APPLIED, LiveVideoParams.REASON_NONE, 0,
++                20000, 6000, 1920, 1080);
++        idleMain();
++
++        params.postResult(1, LiveVideoParams.STATUS_REJECTED, LiveVideoParams.REASON_BUSY, 0,
++                0, 0, 0, 0);
++        idleMain();
++
++        assertTrue(params.current().applied());
++    }
++
++    @Test public void cancelClearsPendingState() {
++        Recorder sender = new Recorder();
++        LiveVideoParams params = new LiveVideoParams(sender);
++        assertTrue(params.request(20000, 6000));
++
++        params.cancel();
++        assertFalse(params.pending());
++
++        // 取消后的迟到回执不应改写状态
++        LiveVideoParams.Snapshot before = params.current();
++        params.postResult(1, LiveVideoParams.STATUS_APPLIED, LiveVideoParams.REASON_NONE, 0,
++                20000, 6000, 1920, 1080);
++        idleMain();
++        assertEquals(before.requestId, params.current().requestId);
++        assertFalse(params.current().terminal);
++    }
++
++    @Test public void listenerReceivesPendingAndTerminalStates() {
++        Recorder sender = new Recorder();
++        LiveVideoParams params = new LiveVideoParams(sender);
++        final int[] updates = {0};
++        params.setListener(source -> updates[0]++);
++
++        assertTrue(params.request(20000, 6000));
++        params.postResult(1, LiveVideoParams.STATUS_APPLIED, LiveVideoParams.REASON_NONE, 0,
++                20000, 6000, 1920, 1080);
++        idleMain();
++
++        assertEquals(2, updates[0]); // 1 次 pending、1 次终态
++    }
++
++    @Test public void emptyRequestIsRejectedWithoutSending() {
++        Recorder sender = new Recorder();
++        LiveVideoParams params = new LiveVideoParams(sender);
++
++        assertFalse(params.request(0, 0));
++        assertTrue(sender.sent.isEmpty());
++        assertNotNull(params.current());
++        assertTrue(params.current().terminal);
++        assertFalse(params.current().applied());
++        assertTrue(params.statusText().contains("没有要修改"));
++    }
++
++    @Test public void reasonTextCoversAllHostCodes() {
++        for (int reason = 0; reason <= 9; reason++) {
++            assertNotNull(LiveVideoParams.reasonText(reason));
++            assertFalse(LiveVideoParams.reasonText(reason).isEmpty());
++        }
++        assertTrue(LiveVideoParams.reasonText(LiveVideoParams.REASON_RESOLUTION_UNSUPPORTED).contains("重连"));
++    }
++}
+diff --git a/app/src/test/java/com/limelight/poca/SessionToolbarTest.java b/app/src/test/java/com/limelight/poca/SessionToolbarTest.java
+index e373253..2d44334 100644
+--- a/app/src/test/java/com/limelight/poca/SessionToolbarTest.java
++++ b/app/src/test/java/com/limelight/poca/SessionToolbarTest.java
+@@ -34,6 +34,9 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+     private StreamProfile applied;
+     private int applies;
+     private boolean mute, perf;
++    private boolean liveSupported = true;
++    private StreamProfile liveApplied;
++    private String liveStatus = "码率/帧率可直接应用，不需要重连。";
+     private volatile CaptureDisplays screens;
+     private volatile java.io.IOException readError;
+     private volatile java.util.concurrent.CountDownLatch block, entered, finished;
+@@ -119,6 +122,9 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+     @Override public boolean sendKeyboardText(String text) { return true; }
+     @Override public boolean tapKeyboardKey(int code) { return true; }
+     @Override public void apply(StreamProfile p) { applied=p; applies++; }
++    @Override public boolean liveQualitySupported() { return liveSupported; }
++    @Override public boolean applyLiveQuality(StreamProfile p) { liveApplied=p; return true; }
++    @Override public String liveQualityStatus() { return liveSupported ? liveStatus : "本主机不支持会话内热切；请用「短暂重连应用」。"; }
+ 
+     @Before public void setup() {
+         owner=Robolectric.buildActivity(Activity.class).setup(); frame=new FrameLayout(owner.get()); owner.get().setContentView(frame);
+@@ -207,24 +213,58 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+     }
+     @Test public void qualityControlsKeepExplicitOutput() {
+         initial=new StreamProfile(0,0,4); View card=open();
+-        Button apply=(Button)find(card,"应用画质 · 短暂重连"); assertFalse(apply.isEnabled());
+-        picker(card,"目标码率").setSelection(2); shadowOf(Looper.getMainLooper()).idle(); apply.performClick();
++        Button apply=(Button)find(card,"短暂重连应用"); assertFalse(apply.isEnabled());
++        picker(card,"目标码率（不重连）").setSelection(2); shadowOf(Looper.getMainLooper()).idle(); apply.performClick();
+         assertTrue(applied.matches(new StreamProfile(0,2,4)));
+     }
++    @Test public void liveQualityAppliesBitrateAndFramerateWithoutReconnect() {
++        initial=new StreamProfile(0,0,4); View card=open();
++        Button live=(Button)find(card,"应用画质 · 不重连"); assertNotNull(live); assertFalse(live.isEnabled());
++        picker(card,"目标码率（不重连）").setSelection(2);
++        picker(card,"目标帧率（不重连）").setSelection(2);
++        shadowOf(Looper.getMainLooper()).idle();
++        assertTrue(live.isEnabled());
++        live.performClick(); shadowOf(Looper.getMainLooper()).idle();
++        assertNull(applied); // 热切不走重连
++        assertNotNull(liveApplied);
++        assertEquals(2, liveApplied.rate);
++        assertEquals(2, liveApplied.fps);
++        assertEquals(4, liveApplied.output);
++        assertTrue(ShadowDialog.getLatestDialog().isShowing()); // 面板保留，能看到“生效中/已生效”
++    }
++    @Test public void resolutionEditDisablesLiveApplyAndKeepsReconnectButton() {
++        initial=new StreamProfile(0,0,4); View card=open();
++        picker(card,"分辨率（需短暂重连）").setSelection(1);
++        shadowOf(Looper.getMainLooper()).idle();
++        assertFalse(((Button)find(card,"应用画质 · 不重连")).isEnabled());
++        assertTrue(((Button)find(card,"短暂重连应用")).isEnabled());
++        ((Button)find(card,"短暂重连应用")).performClick(); shadowOf(Looper.getMainLooper()).idle();
++        assertNotNull(applied);
++        assertEquals(1280, applied.width(1));
++    }
++    @Test public void liveApplyIsDisabledAndExplainsFallbackWhenHostLacksCapability() {
++        liveSupported = false;
++        View card=open();
++        Button live=(Button)find(card,"应用画质 · 不重连");
++        assertNotNull(live);
++        assertFalse(live.isEnabled());
++        assertNotNull(find(card,"短暂重连应用"));
++        assertNotNull(find(card,"本主机不支持会话内热切；请用「短暂重连应用」。"));
++    }
+     @Test public void panelDoesNotApplyUntilRequestedAndMuteDoesNotCloseIt() {
+-        View card=open(); Button apply=(Button)find(card,"应用画质 · 短暂重连"); assertFalse(apply.isEnabled());
++        View card=open(); Button apply=(Button)find(card,"短暂重连应用"); assertFalse(apply.isEnabled());
+         find(card,"串流静音").performClick(); assertTrue(mute); assertNotNull(find(card,"恢复声音"));
+         find(card,"显示性能").performClick(); assertTrue(perf); assertNotNull(find(card,"隐藏性能"));
+         assertNotNull(find(card,metrics()));
+-        picker(card,"分辨率").setSelection(1); picker(card,"目标码率").setSelection(2); shadowOf(Looper.getMainLooper()).idle();
++        picker(card,"分辨率（需短暂重连）").setSelection(1); picker(card,"目标码率（不重连）").setSelection(2); shadowOf(Looper.getMainLooper()).idle();
+         assertTrue(apply.isEnabled()); assertNull(applied); apply.performClick(); shadowOf(Looper.getMainLooper()).idle();
+         assertEquals(1,applies); assertEquals(1280,applied.width(1)); assertEquals(10000,applied.bitrate(1));
+         assertFalse(ShadowDialog.getLatestDialog().isShowing());
+     }
+     @Test public void closeAndPipDiscardEditsAndKeyboardNeverTriggersAReconnect() {
+-        View card=open(); picker(card,"目标码率").setSelection(4); find(card,"收起工具栏").performClick();
++        View card=open(); picker(card,"目标码率（不重连）").setSelection(4); find(card,"收起工具栏").performClick();
+         shadowOf(Looper.getMainLooper()).idle(); assertNull(applied);
+-        card=open(); assertEquals(0,picker(card,"目标码率").getSelectedItemPosition());
++        card=open(); assertEquals(0,picker(card,"目标码率（不重连）").getSelectedItemPosition());
+         find(card,"键盘").performClick(); shadowOf(Looper.getMainLooper()).idle();
+         Dialog keyboard = ShadowDialog.getLatestDialog();
+         assertTrue(keyboard.isShowing()); assertNotNull(find(keyboard.getWindow().getDecorView(),"会话键盘"));
+@@ -244,3 +284,4 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+         motion(handle,MotionEvent.ACTION_DOWN,20,25); motion(handle,MotionEvent.ACTION_UP,20,25); assertTrue(ShadowDialog.getLatestDialog().isShowing());
+     }
+ }
++
+diff --git a/app/src/test/java/com/limelight/poca/StreamProfileTest.java b/app/src/test/java/com/limelight/poca/StreamProfileTest.java
+index 61aa1cf..0d3beea 100644
+--- a/app/src/test/java/com/limelight/poca/StreamProfileTest.java
++++ b/app/src/test/java/com/limelight/poca/StreamProfileTest.java
+@@ -20,4 +20,20 @@ public class StreamProfileTest {
+         assertTrue(t.change(a)); assertFalse(t.change(new StreamProfile(1,2))); assertTrue(t.change(b));
+         assertTrue(t.restore()); assertTrue(t.current.matches(a)); assertFalse(t.restore());
+     }
++    @Test public void framerateKeepsTheOriginalSettingUnlessExplicitlyChosen() {
++        assertEquals(144, StreamProfile.INITIAL.framerate(144));
++        assertEquals(30, new StreamProfile(0,0,1,0).framerate(144));
++        assertEquals(60, new StreamProfile(0,0,2,0).framerate(144));
++        assertEquals(144, new StreamProfile(1,2).framerate(144));
++        assertThrows(IllegalArgumentException.class, () -> new StreamProfile(0,0,StreamProfile.framerates(),0));
++        assertFalse(StreamProfile.framerateLabel(0).isEmpty());
++    }
++    @Test public void qualityAndOutputPreserveTheFramerate() {
++        StreamProfile p=new StreamProfile(1,2,3,0);
++        assertEquals(3, p.withQuality(2,3).fps);
++        assertEquals(3, p.withOutput(5).fps);
++        assertEquals(0, p.withQuality(0,0,0).fps);
++        assertTrue(p.matches(new StreamProfile(1,2,3,0)));
++        assertFalse(p.matches(new StreamProfile(1,2,0,0)));
++    }
+ }

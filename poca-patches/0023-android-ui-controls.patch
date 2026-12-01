@@ -1,0 +1,359 @@
+From: PocaRemote 331 work tree
+Subject: [PATCH 0023] android: tokenised controls + page grid (UI-M2a)
+
+Android 331（UI-M2a）：把按钮、输入框、状态行、标题与键盘键帽接入 PocaTokens，
+仍不改任何文案与控件结构，因此既有单测断言无需改动。
+
+- PocaTokens 新增 button(variant=primary/secondary/danger/quiet/chip)（6dp 圆角、
+  ripple 保持按压反馈、去默认投影）、input、title、status/statusTone 与五种状态色。
+- 登录/设备页：20sp 中等字重标题、凹陷输入框、水青主按钮、白底 hairline 次要按钮；
+  请求失败状态转 signal.danger，重试后恢复正文色。
+- 管理面板：标题与状态行同上，行内按钮统一次要样式，失败转红色。
+- 过渡页：标题 20sp，「重试连接」主按钮，失败/需重试时状态行转 signal.danger。
+- 会话工具面板：面板按钮次要样式、应用画质主按钮。
+- 会话键盘：标题 16sp、输入框凹陷、键帽 chip 样式（最小 44dp 触控）、发送主按钮。
+- 版本 12.2-poca.p2p.5 / 331。
+
+diff --git a/app/build.gradle b/app/build.gradle
+index 190f387..3081bc4 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -11,8 +11,8 @@ android {
+         minSdk 21
+         targetSdk 36
+ 
+-        versionName "12.2-poca.p2p.4"
+-        versionCode = 330
++        versionName "12.2-poca.p2p.5"
++        versionCode = 331
+ 
+         // Generate native debug symbols to allow Google Play to symbolicate our native crashes
+         ndk.debugSymbolLevel = 'FULL'
+diff --git a/app/src/main/java/com/limelight/poca/AccountActivity.java b/app/src/main/java/com/limelight/poca/AccountActivity.java
+index c63fe88..b3edcf6 100644
+--- a/app/src/main/java/com/limelight/poca/AccountActivity.java
++++ b/app/src/main/java/com/limelight/poca/AccountActivity.java
+@@ -59,22 +59,23 @@ public final class AccountActivity extends Activity {
+         int pad = (int)(20 * getResources().getDisplayMetrics().density);
+         box.setPadding(pad, pad, pad, pad); scroll.addView(box); setContentView(scroll);
+         PocaTokens.applySystemBarInsets(scroll);
+-        TextView heading = new TextView(this); heading.setTextSize(24); heading.setText(title);
+-        heading.setTextColor(PocaTokens.TEXT_PRIMARY); box.addView(heading);
++        TextView heading = new TextView(this); heading.setText(title);
++        PocaTokens.title(heading); box.addView(heading);
+         status = new TextView(this); status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+-        status.setTextColor(PocaTokens.TEXT_BODY); box.addView(status);
++        PocaTokens.status(status); box.addView(status);
+     }
+     private EditText field(String hint, String value, int type) {
+-        EditText view = new EditText(this); view.setSingleLine(); view.setInputType(type); view.setHint(hint); view.setText(value); box.addView(view); return view;
++        EditText view = new EditText(this); view.setSingleLine(); view.setInputType(type); view.setHint(hint); view.setText(value);
++        PocaTokens.input(view); box.addView(view); return view;
+     }
+     private Button button(String label, Runnable action) {
+-        Button b = new Button(this); b.setAllCaps(false); b.setText(label); box.addView(b);
++        Button b = new Button(this); b.setText(label); PocaTokens.button(b, PocaTokens.SECONDARY); box.addView(b);
+         b.setOnClickListener(v -> { if (!busy) action.run(); }); return b;
+     }
+     private interface Result<T> { void show(T value); }
+     private <T> void run(String message, Callable<T> op, Result<T> success) {
+         if (busy) return;
+-        busy = true; status.setText(message);
++        busy = true; status.setText(message); PocaTokens.statusTone(status, PocaTokens.TONE_BODY);
+         worker.execute(() -> {
+             try {
+                 T result = op.call();
+@@ -86,6 +87,7 @@ public final class AccountActivity extends Activity {
+                     if (ex instanceof PocaClient.ApiError && ((PocaClient.ApiError)ex).code == 401 && account.contains("bearer")) {
+                         account.edit().remove("bearer").apply(); loginForm();
+                     }
++                    PocaTokens.statusTone(status, PocaTokens.TONE_DANGER);
+                     status.setText(ex instanceof org.json.JSONException ? "服务没有返回预期的数据。" : ex.getMessage() != null ? ex.getMessage() : "请求失败，请重试");
+                 });
+             }
+@@ -98,13 +100,13 @@ public final class AccountActivity extends Activity {
+         EditText user = field("账号",account.getString("user",""),InputType.TYPE_CLASS_TEXT);
+         EditText password = field("密码","",InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+         password.setSaveEnabled(false);
+-        button("登录并查看设备", () -> {
++        PocaTokens.button(button("登录并查看设备", () -> {
+             String base=server.getText().toString().trim(), name=user.getText().toString().trim(), pass=password.getText().toString();
+             run("正在登录…", () -> new PocaClient(base).login(name,pass), session -> {
+                 account.edit().putString("server",base).putString("user",name).putString("bearer",session.bearer).apply();
+                 password.setText(""); directory(session.adminHint);
+             });
+-        });
++        }), PocaTokens.PRIMARY);
+         button("测试账号服务（不登录）", () -> testService(server.getText().toString().trim()));
+         button("使用测试服 IPv4 地址", () -> {
+             if (!PocaClient.PUBLIC_IPV4_SERVICE.equals(server.getText().toString().trim())) password.setText("");
+diff --git a/app/src/main/java/com/limelight/poca/AccountStreamActivity.java b/app/src/main/java/com/limelight/poca/AccountStreamActivity.java
+index 1259208..cd37baf 100644
+--- a/app/src/main/java/com/limelight/poca/AccountStreamActivity.java
++++ b/app/src/main/java/com/limelight/poca/AccountStreamActivity.java
+@@ -53,25 +53,29 @@ public class AccountStreamActivity extends Activity {
+         int pad = (int)(24 * getResources().getDisplayMetrics().density);
+         box.setPadding(pad,pad,pad,pad); setContentView(box);
+         PocaTokens.applySystemBarInsets(box);
+-        TextView title = new TextView(this); title.setTextSize(21); title.setText(getIntent().getStringExtra("label"));
+-        title.setTextColor(PocaTokens.TEXT_PRIMARY); box.addView(title);
++        TextView title = new TextView(this); title.setText(getIntent().getStringExtra("label"));
++        PocaTokens.title(title); box.addView(title);
+         status = new TextView(this); status.setGravity(Gravity.CENTER); status.setPadding(0,pad/2,0,pad/2);
+-        status.setTextColor(PocaTokens.TEXT_BODY);
++        PocaTokens.status(status);
+         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE); box.addView(status);
+         retry = action(box, "重试连接", this::queue);
++        PocaTokens.button(retry, PocaTokens.PRIMARY);
+         restore = action(box, "用上次设置重连", () -> { if (trial.restore()) queue(); });
+         action(box, "返回设备列表", this::finish);
+         message("准备连接…", false, false);
+     }
+     private Button action(LinearLayout box, String text, Runnable fn) {
+-        Button b = new Button(this); b.setText(text); b.setOnClickListener(v -> fn.run()); box.addView(b); return b;
++        Button b = new Button(this); b.setText(text); PocaTokens.button(b, PocaTokens.SECONDARY);
++        b.setOnClickListener(v -> fn.run()); box.addView(b); return b;
+     }
+     private boolean sameLogin() {
+         return service != null && user != null && !bearer.isEmpty() && service.equals(account.getString("server", null)) &&
+                 user.equals(account.getString("user", null)) && bearer.equals(account.getString("bearer", null));
+     }
+     private void message(String s, boolean canRetry, boolean canRestore) {
+-        status.setText(s); retry.setVisibility(canRetry ? View.VISIBLE : View.GONE);
++        status.setText(s);
++        PocaTokens.statusTone(status, (canRetry || canRestore) ? PocaTokens.TONE_DANGER : PocaTokens.TONE_BODY);
++        retry.setVisibility(canRetry ? View.VISIBLE : View.GONE);
+         restore.setVisibility(canRestore && trial.previous != null ? View.VISIBLE : View.GONE);
+     }
+     @Override protected void onResume() { super.onResume(); foreground = true; if (pending && !isFinishing()) queue(); }
+diff --git a/app/src/main/java/com/limelight/poca/AdminPanelActivity.java b/app/src/main/java/com/limelight/poca/AdminPanelActivity.java
+index d997e7c..475cb92 100644
+--- a/app/src/main/java/com/limelight/poca/AdminPanelActivity.java
++++ b/app/src/main/java/com/limelight/poca/AdminPanelActivity.java
+@@ -65,7 +65,7 @@ public final class AdminPanelActivity extends Activity {
+ 
+     private int dp(int n) { return (int)(n * getResources().getDisplayMetrics().density + .5f); }
+     private Button button(LinearLayout row, String text, Runnable action) {
+-        Button b = new Button(this); b.setText(text); b.setAllCaps(false); row.addView(b);
++        Button b = new Button(this); b.setText(text); PocaTokens.button(b, PocaTokens.SECONDARY); row.addView(b);
+         b.setOnClickListener(v -> { if (!busy) action.run(); }); return b;
+     }
+     private void page(String title, Runnable parent, Runnable refresh) {
+@@ -73,12 +73,12 @@ public final class AdminPanelActivity extends Activity {
+         body = new LinearLayout(this); body.setOrientation(LinearLayout.VERTICAL);
+         body.setPadding(dp(16),dp(12),dp(16),dp(8)); setContentView(body);
+         PocaTokens.applySystemBarInsets(body);
+-        TextView heading = new TextView(this); heading.setText(title); heading.setTextSize(24);
+-        heading.setTextColor(PocaTokens.TEXT_PRIMARY); body.addView(heading);
++        TextView heading = new TextView(this); heading.setText(title);
++        PocaTokens.title(heading); body.addView(heading);
+         LinearLayout nav = new LinearLayout(this); body.addView(nav);
+         button(nav,"返回",parent); button(nav,"刷新",refresh);
+         status = new TextView(this); status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+-        status.setTextColor(PocaTokens.TEXT_BODY); body.addView(status);
++        PocaTokens.status(status); body.addView(status);
+         list = new ListView(this); body.addView(list,new LinearLayout.LayoutParams(-1,0,1));
+     }
+     private void extra(String title, Runnable action) {
+@@ -87,6 +87,7 @@ public final class AdminPanelActivity extends Activity {
+     private <T> void run(String message, Callable<T> request, Result<T> done) {
+         if (busy) return;
+         busy = true; final int epoch = generation; final String session = bearer; status.setText(message);
++        PocaTokens.statusTone(status, PocaTokens.TONE_BODY);
+         worker.execute(() -> {
+             try {
+                 T result = request.call(); runOnUiThread(() -> {
+@@ -103,6 +104,7 @@ public final class AdminPanelActivity extends Activity {
+                         Toast.makeText(this,code == 401 ? "请重新登录" : "需要有效的管理员权限",Toast.LENGTH_LONG).show(); finish(); return;
+                     }
+                 }
++                PocaTokens.statusTone(status, PocaTokens.TONE_DANGER);
+                 status.setText(e instanceof JSONException ? "服务没有返回预期的数据，请检查服务地址。" :
+                         e.getMessage() == null ? "请求失败，请刷新后重试。" : e.getMessage());
+             }); }
+diff --git a/app/src/main/java/com/limelight/poca/PocaTokens.java b/app/src/main/java/com/limelight/poca/PocaTokens.java
+index 143af39..26baf58 100644
+--- a/app/src/main/java/com/limelight/poca/PocaTokens.java
++++ b/app/src/main/java/com/limelight/poca/PocaTokens.java
+@@ -2,11 +2,17 @@ package com.limelight.poca;
+ 
+ import android.app.Activity;
+ import android.content.Context;
++import android.content.res.ColorStateList;
+ import android.graphics.Typeface;
++import android.graphics.drawable.ColorDrawable;
++import android.graphics.drawable.Drawable;
+ import android.graphics.drawable.GradientDrawable;
++import android.graphics.drawable.RippleDrawable;
+ import android.os.Build;
+ import android.view.View;
+ import android.view.Window;
++import android.widget.Button;
++import android.widget.EditText;
+ import android.widget.TextView;
+ 
+ /**
+@@ -107,6 +113,97 @@ public final class PocaTokens {
+         }
+     }
+ 
++    // ---- 控件变体（UI-M2）----
++    public static final int PRIMARY = 1, SECONDARY = 2, DANGER = 3, QUIET = 4,
++            CHIP_ON = 5, CHIP_OFF = 6;
++
++    // ---- 状态语义（UI-M2）----
++    public static final int TONE_BODY = 0, TONE_OK = 1, TONE_WARN = 2,
++            TONE_DANGER = 3, TONE_INFO = 4, TONE_IDLE = 5;
++
++    public static int toneColor(int tone) {
++        switch (tone) {
++            case TONE_OK: return SIGNAL_OK;
++            case TONE_WARN: return SIGNAL_WARN;
++            case TONE_DANGER: return SIGNAL_DANGER;
++            case TONE_INFO: return SIGNAL_INFO;
++            case TONE_IDLE: return SIGNAL_IDLE;
++            default: return TEXT_BODY;
++        }
++    }
++
++    /** 按变体上色：primary 实心 water.3；secondary 白底 hairline 边；danger 红字红边；chip 用于可选中控件。 */
++    public static void button(Button b, int variant) {
++        Context c = b.getContext();
++        b.setAllCaps(false);
++        b.setTextSize(TYPE_BODY);
++        b.setMinHeight(px(c, 40));
++        b.setMinimumHeight(px(c, 40));
++        b.setPadding(px(c, 12), 0, px(c, 12), 0);
++        if (Build.VERSION.SDK_INT >= 21) {
++            b.setStateListAnimator(null);
++        }
++        int fill;
++        int stroke;
++        int text;
++        switch (variant) {
++            case PRIMARY:
++                fill = WATER_3; stroke = 0; text = TEXT_INVERSE; break;
++            case DANGER:
++                fill = SURFACE_CARD; stroke = SIGNAL_DANGER; text = SIGNAL_DANGER; break;
++            case QUIET:
++                fill = 0; stroke = 0; text = TEXT_SECONDARY; break;
++            case CHIP_ON:
++                fill = SURFACE_SUNKEN; stroke = WATER_2; text = TEXT_PRIMARY; break;
++            case CHIP_OFF:
++                fill = 0; stroke = LINE_HAIRLINE; text = TEXT_SECONDARY; break;
++            default:
++                fill = SURFACE_CARD; stroke = LINE_HAIRLINE; text = TEXT_BODY; break;
++        }
++        GradientDrawable shape;
++        if (fill == 0) {
++            shape = new GradientDrawable();
++            shape.setColor(0x00000000);
++            shape.setCornerRadius(px(c, RADIUS_CONTROL));
++        } else {
++            shape = fill(c, fill, RADIUS_CONTROL);
++        }
++        if (stroke != 0) {
++            shape.setStroke(px(c, 1), stroke);
++        }
++        Drawable background = Build.VERSION.SDK_INT >= 21
++                ? new RippleDrawable(ColorStateList.valueOf(0x1F357F91), shape, null)
++                : shape;
++        b.setBackground(background);
++        b.setTextColor(text);
++    }
++
++    /** 输入框：凹陷底 + hairline + 6dp 圆角，正文 14sp。 */
++    public static void input(EditText v) {
++        Context c = v.getContext();
++        v.setTextSize(TYPE_BODY);
++        v.setTextColor(TEXT_PRIMARY);
++        v.setHintTextColor(TEXT_MUTED);
++        v.setBackground(outlined(c, SURFACE_SUNKEN, LINE_HAIRLINE, RADIUS_CONTROL, 1));
++        v.setPadding(px(c, 12), px(c, 8), px(c, 12), px(c, 8));
++    }
++
++    /** 页面标题：20sp + 系统中等字重近似 600。 */
++    public static void title(TextView v) {
++        type(v, TYPE_TITLE, FONT_SANS_MEDIUM);
++        v.setTextColor(TEXT_PRIMARY);
++    }
++
++    /** 状态行：13sp 正文色；用 statusTone 覆盖语义色。 */
++    public static void status(TextView v) {
++        v.setTextSize(TYPE_SMALL);
++        v.setTextColor(TEXT_BODY);
++    }
++
++    public static void statusTone(TextView v, int tone) {
++        v.setTextColor(toneColor(tone));
++    }
++
+     /**
+      * API 35+ 起系统强制 edge-to-edge，Activity 内容会画到状态栏/导航栏下面。
+      * 这里把系统栏与刘海高度补成内容根视图的内边距，保留布局原有内边距。
+diff --git a/app/src/main/java/com/limelight/poca/SessionKeyboard.java b/app/src/main/java/com/limelight/poca/SessionKeyboard.java
+index 01966e9..d5e5029 100644
+--- a/app/src/main/java/com/limelight/poca/SessionKeyboard.java
++++ b/app/src/main/java/com/limelight/poca/SessionKeyboard.java
+@@ -63,7 +63,8 @@ final class SessionKeyboard extends Dialog {
+         scroll.addView(panel);
+         LinearLayout header = row(panel);
+         TextView title = new TextView(getContext());
+-        title.setText("会话键盘"); title.setTextSize(17); title.setTextColor(PocaTokens.TEXT_PRIMARY);
++        title.setText("会话键盘"); PocaTokens.type(title, PocaTokens.TYPE_HEADING, PocaTokens.FONT_SANS_MEDIUM);
++        title.setTextColor(PocaTokens.TEXT_PRIMARY);
+         header.addView(title, weighted());
+         mode = button(header, "内置键盘", () -> setBuiltIn(!builtIn), false);
+         button(header, "关闭", this::dismiss, false);
+@@ -74,7 +75,7 @@ final class SessionKeyboard extends Dialog {
+         editor.setInputType(InputType.TYPE_CLASS_TEXT);
+         editor.setImeOptions(EditorInfo.IME_ACTION_SEND | EditorInfo.IME_FLAG_NO_EXTRACT_UI |
+                 EditorInfo.IME_FLAG_NO_FULLSCREEN | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+-        editor.setTextSize(16); editor.setHint("在手机组词，点发送");
++        editor.setHint("在手机组词，点发送"); PocaTokens.input(editor);
+         editor.setSaveEnabled(false);
+         if (Build.VERSION.SDK_INT >= 26) editor.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+         if (Build.VERSION.SDK_INT >= 29) editor.setImportantForContentCapture(View.IMPORTANT_FOR_CONTENT_CAPTURE_NO);
+@@ -86,7 +87,7 @@ final class SessionKeyboard extends Dialog {
+             return true;
+         });
+         compose.addView(editor, weighted());
+-        button(compose, "发送", this::submit, false);
++        PocaTokens.button(button(compose, "发送", this::submit, false), PocaTokens.PRIMARY);
+ 
+         LinearLayout remote = row(panel);
+         button(remote, "远端退格", () -> tapRemote(KeyEvent.KEYCODE_DEL), true);
+@@ -198,7 +199,8 @@ final class SessionKeyboard extends Dialog {
+     private LinearLayout.LayoutParams weighted() { return new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f); }
+     private Button button(LinearLayout parent, String text, Runnable action, boolean expand) {
+         Button button = new Button(getContext(), null, android.R.attr.borderlessButtonStyle);
+-        button.setText(text); button.setTextSize(15); button.setAllCaps(false); button.setSingleLine();
++        button.setText(text); button.setSingleLine();
++        PocaTokens.button(button, PocaTokens.CHIP_OFF); button.setTextSize(15);
+         int minWidth = expand ? 0 : dp(56);
+         button.setMinWidth(minWidth); button.setMinimumWidth(minWidth); button.setPadding(dp(4), 0, dp(4), 0);
+         button.setMinHeight(dp(44)); button.setMinimumHeight(dp(44));
+diff --git a/app/src/main/java/com/limelight/poca/SessionToolbar.java b/app/src/main/java/com/limelight/poca/SessionToolbar.java
+index 11061d4..c90ec15 100644
+--- a/app/src/main/java/com/limelight/poca/SessionToolbar.java
++++ b/app/src/main/java/com/limelight/poca/SessionToolbar.java
+@@ -143,7 +143,8 @@ final class SessionToolbar {
+         TextView v=new TextView(box.getContext()); v.setText(text); v.setTextSize(sp); v.setTextColor(color); box.addView(v); return v;
+     }
+     private Button button(LinearLayout box,String text,Runnable action) {
+-        Button b = new Button(box.getContext()); b.setAllCaps(false); b.setText(text); b.setTextSize(14);
++        Button b = new Button(box.getContext()); b.setText(text);
++        PocaTokens.button(b, PocaTokens.SECONDARY);
+         b.setMinWidth(0); b.setMinimumWidth(0); b.setPadding(dp(6),0,dp(6),0); b.setOnClickListener(v -> action.run());
+         if (box.getOrientation()==LinearLayout.HORIZONTAL) box.addView(b,new LinearLayout.LayoutParams(0,dp(48),1));
+         else box.addView(b); return b;
+@@ -256,7 +257,8 @@ final class SessionToolbar {
+         String[] sizes=new String[StreamProfile.sizes()], rates=new String[StreamProfile.rates()];
+         for(int i=0;i<sizes.length;i++) sizes[i]=StreamProfile.sizeLabel(i);
+         for(int i=0;i<rates.length;i++) rates[i]=StreamProfile.rateLabel(i);
+-        Button apply=new Button(themed); apply.setAllCaps(false); apply.setText("应用画质 · 短暂重连"); apply.setEnabled(false);
++        Button apply=new Button(themed); apply.setText("应用画质 · 短暂重连");
++        PocaTokens.button(apply, PocaTokens.PRIMARY); apply.setEnabled(false);
+         Runnable changed=() -> apply.setEnabled(size != actions.profile().size || rate != actions.profile().rate);
+         picker(box,"分辨率",sizes,size,i->{size=i;changed.run();}); picker(box,"目标码率",rates,rate,i->{rate=i;changed.run();});
+         box.addView(apply); apply.setOnClickListener(v -> { StreamProfile next=actions.profile().withQuality(size,rate); close(); actions.apply(next); });

@@ -1,0 +1,255 @@
+diff --git a/src/stream.cpp b/src/stream.cpp
+index a222b40..cb5b980 100644
+--- a/src/stream.cpp
++++ b/src/stream.cpp
+@@ -5,11 +5,13 @@
+ 
+ // standard includes
+ #include <array>
++#include <chrono>
+ #include <cstring>
+ #include <fstream>
+ #include <future>
+ #include <optional>
+ #include <queue>
++#include <string>
+ #include <utility>
+ 
+ // lib includes
+@@ -33,6 +35,7 @@
+ #include "sync.h"
+ #include "system_tray.h"
+ #include "thread_safe.h"
++#include "udp_recv_report.h"
+ #include "utility.h"
+ 
+ constexpr int IDX_START_A = 0;  ///< Control-stream message index for the first stream-start packet.
+@@ -1492,6 +1495,10 @@ namespace stream {
+       }
+     };
+ 
++    // A client that vanishes makes every later receive fail. One line per packet buries the
++    // rest of the log, so each socket reports at most one line per error code per interval.
++    std::array<udp_recv_report::state_t, 2> udp_recv_report_state {};
++
+     auto recv_func_init = [&](udp::socket &sock, int buf_elem, std::map<av_session_id_t, message_queue_t> &peer_to_session) {
+       recv_func[buf_elem] = [&, buf_elem](const boost::system::error_code &ec, size_t bytes) {
+         auto &peer = peers[buf_elem];
+@@ -1504,13 +1511,23 @@ namespace stream {
+ 
+         populate_peer_to_session();
+ 
+-        // No data, yet no error
+-        if (ec == boost::system::errc::connection_refused || ec == boost::system::errc::connection_reset) {
++        // The client closing its UDP endpoints surfaces as connection refused/reset replies to
++        // packets that were already in flight. Nothing actionable, and nothing to log.
++        if (udp_recv_report::is_client_gone_error(ec)) {
+           return;
+         }
+ 
+         if (ec || !bytes) {
+-          BOOST_LOG(error) << "Couldn't receive data from udp socket: "sv << ec.message();
++          const auto suppressed = udp_recv_report::classify(udp_recv_report_state[buf_elem], ec, std::chrono::steady_clock::now());
++          if (!suppressed) {
++            return;
++          }
++
++          std::string message = std::string {"Couldn't receive data from udp socket ("} + std::to_string(ec.value()) + "): " + ec.message();
++          if (*suppressed) {
++            message += "; suppressed " + std::to_string(*suppressed) + " repeated failures in the last " + std::to_string(udp_recv_report::report_interval.count()) + " seconds";
++          }
++          BOOST_LOG(error) << message;
+           return;
+         }
+ 
+diff --git a/src/udp_recv_report.h b/src/udp_recv_report.h
+new file mode 100644
+index 0000000..1861be0
+--- /dev/null
++++ b/src/udp_recv_report.h
+@@ -0,0 +1,71 @@
++/**
++ * @file src/udp_recv_report.h
++ * @brief Reporting policy for repeated UDP receive failures on the stream sockets.
++ */
++#pragma once
++
++// standard includes
++#include <chrono>
++#include <cstddef>
++#include <optional>
++
++// lib includes
++#include <boost/asio/error.hpp>
++#include <boost/system/errc.hpp>
++#include <boost/system/error_code.hpp>
++
++namespace udp_recv_report {
++  /** @brief Minimum interval between two log lines that describe the same failure. */
++  inline constexpr std::chrono::seconds report_interval {10};
++
++  /**
++   * @brief Return whether a receive failure is an expected result of the client going away.
++   *
++   * After the client closes its UDP video/audio endpoints, the port-unreachable replies to the
++   * packets that were already in flight are reported on later receives. These failures are not
++   * actionable, and logging every one of them floods the log: the 329 hardware logs contain 113
++   * identical lines inside 5 seconds, which pushes the useful session lines out of the console.
++   *
++   * Both the platform socket codes (through the asio error enum) and the generic error
++   * conditions are compared, so classification does not depend on a single mapping path.
++   *
++   * @param ec Error code returned by the receive operation.
++   * @return True when the failure belongs to client teardown.
++   */
++  inline bool is_client_gone_error(const boost::system::error_code &ec) {
++    if (!ec) {
++      return false;
++    }
++    return ec == boost::asio::error::connection_reset || ec == boost::asio::error::connection_refused || ec == boost::system::errc::connection_reset || ec == boost::system::errc::connection_refused;
++  }
++
++  /** @brief Per-socket state used to rate limit failure log lines. */
++  struct state_t {
++    boost::system::error_code last_error {};  ///< Failure reported or suppressed most recently.
++    std::size_t suppressed {};  ///< Identical failures dropped since the last reported line.
++    std::chrono::steady_clock::time_point next_report {};  ///< Earliest time of the next reported line.
++  };
++
++  /**
++   * @brief Decide whether a repeated receive failure must be logged now.
++   *
++   * @param state Per-socket state updated by this call.
++   * @param ec Error code returned by the receive operation.
++   * @param now Current steady clock time.
++   * @return Nullopt when the line must be dropped, otherwise the number of identical failures
++   *         suppressed since the previously reported line.
++   */
++  inline std::optional<std::size_t> classify(state_t &state, const boost::system::error_code &ec, std::chrono::steady_clock::time_point now) {
++    const bool same = state.last_error == ec;
++    if (same && now < state.next_report) {
++      ++state.suppressed;
++      return {};
++    }
++
++    const auto suppressed = same ? state.suppressed : 0;
++    state.last_error = ec;
++    state.suppressed = 0;
++    state.next_report = now + report_interval;
++    return suppressed;
++  }
++}  // namespace udp_recv_report
+diff --git a/tests/unit/test_udp_recv_report.cpp b/tests/unit/test_udp_recv_report.cpp
+new file mode 100644
+index 0000000..da86e40
+--- /dev/null
++++ b/tests/unit/test_udp_recv_report.cpp
+@@ -0,0 +1,108 @@
++/**
++ * @file tests/unit/test_udp_recv_report.cpp
++ * @brief Test src/udp_recv_report.h.
++ */
++
++// test includes
++#include "../tests_common.h"
++
++// standard includes
++#include <chrono>
++#include <cstddef>
++#include <optional>
++
++// lib includes
++#include <boost/asio/error.hpp>
++#include <boost/system/errc.hpp>
++#include <boost/system/error_code.hpp>
++
++// local includes
++#include <src/udp_recv_report.h>
++
++namespace {
++  using steady_time = std::chrono::steady_clock::time_point;
++
++  /**
++   * @brief Build an error code that carries a platform socket error, like asio reports it.
++   *
++   * @param error Platform socket error from the asio error enum.
++   * @return Error code in the system category.
++   */
++  boost::system::error_code platform_error(boost::asio::error::basic_errors error) {
++    return {static_cast<int>(error), boost::asio::error::get_system_category()};
++  }
++}  // namespace
++
++TEST(UdpRecvReportClientGoneTests, TreatsSuccessfulReceiveAsActionable) {
++  EXPECT_FALSE(udp_recv_report::is_client_gone_error({}));
++}
++
++TEST(UdpRecvReportClientGoneTests, TreatsClosedClientEndpointsAsTeardown) {
++  EXPECT_TRUE(udp_recv_report::is_client_gone_error(platform_error(boost::asio::error::connection_reset)));
++  EXPECT_TRUE(udp_recv_report::is_client_gone_error(platform_error(boost::asio::error::connection_refused)));
++}
++
++TEST(UdpRecvReportClientGoneTests, TreatsGenericConditionsAsTeardown) {
++  EXPECT_TRUE(udp_recv_report::is_client_gone_error(boost::system::errc::make_error_code(boost::system::errc::connection_reset)));
++  EXPECT_TRUE(udp_recv_report::is_client_gone_error(boost::system::errc::make_error_code(boost::system::errc::connection_refused)));
++}
++
++TEST(UdpRecvReportClientGoneTests, KeepsUnrelatedFailuresActionable) {
++  EXPECT_FALSE(udp_recv_report::is_client_gone_error(platform_error(boost::asio::error::operation_aborted)));
++  EXPECT_FALSE(udp_recv_report::is_client_gone_error(platform_error(boost::asio::error::message_size)));
++  EXPECT_FALSE(udp_recv_report::is_client_gone_error(platform_error(boost::asio::error::bad_descriptor)));
++}
++
++TEST(UdpRecvReportClassifyTests, ReportsFirstFailureImmediately) {
++  udp_recv_report::state_t state;
++  const auto ec = platform_error(boost::asio::error::message_size);
++  const steady_time now {};
++
++  const auto decision = udp_recv_report::classify(state, ec, now);
++
++  ASSERT_TRUE(decision.has_value());
++  EXPECT_EQ(*decision, 0u);
++  EXPECT_EQ(state.last_error, ec);
++  EXPECT_EQ(state.suppressed, 0u);
++}
++
++TEST(UdpRecvReportClassifyTests, DropsRepeatsInsideTheInterval) {
++  udp_recv_report::state_t state;
++  const auto ec = platform_error(boost::asio::error::message_size);
++  const steady_time now {};
++
++  ASSERT_TRUE(udp_recv_report::classify(state, ec, now).has_value());
++  EXPECT_FALSE(udp_recv_report::classify(state, ec, now + std::chrono::milliseconds {1}).has_value());
++  EXPECT_FALSE(udp_recv_report::classify(state, ec, now + udp_recv_report::report_interval - std::chrono::milliseconds {1}).has_value());
++  EXPECT_EQ(state.suppressed, 2u);
++}
++
++TEST(UdpRecvReportClassifyTests, ReportsSuppressedCountWhenTheIntervalElapses) {
++  udp_recv_report::state_t state;
++  const auto ec = platform_error(boost::asio::error::message_size);
++  const steady_time now {};
++
++  ASSERT_TRUE(udp_recv_report::classify(state, ec, now).has_value());
++  ASSERT_FALSE(udp_recv_report::classify(state, ec, now).has_value());
++  ASSERT_FALSE(udp_recv_report::classify(state, ec, now).has_value());
++
++  const auto decision = udp_recv_report::classify(state, ec, now + udp_recv_report::report_interval);
++
++  ASSERT_TRUE(decision.has_value());
++  EXPECT_EQ(*decision, 2u);
++  EXPECT_EQ(state.suppressed, 0u);
++}
++
++TEST(UdpRecvReportClassifyTests, ReportsADifferentFailureWithoutSuppressingIt) {
++  udp_recv_report::state_t state;
++  const steady_time now {};
++
++  ASSERT_TRUE(udp_recv_report::classify(state, platform_error(boost::asio::error::message_size), now).has_value());
++  ASSERT_FALSE(udp_recv_report::classify(state, platform_error(boost::asio::error::message_size), now).has_value());
++
++  const auto decision = udp_recv_report::classify(state, platform_error(boost::asio::error::bad_descriptor), now + std::chrono::milliseconds {1});
++
++  ASSERT_TRUE(decision.has_value());
++  EXPECT_EQ(*decision, 0u);
++  EXPECT_EQ(state.last_error, platform_error(boost::asio::error::bad_descriptor));
++}

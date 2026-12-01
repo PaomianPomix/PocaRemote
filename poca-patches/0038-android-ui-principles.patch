@@ -1,0 +1,645 @@
+diff --git a/app/src/main/java/com/limelight/Game.java b/app/src/main/java/com/limelight/Game.java
+index c0f40fc..f13f040 100644
+--- a/app/src/main/java/com/limelight/Game.java
++++ b/app/src/main/java/com/limelight/Game.java
+@@ -121,7 +121,6 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+     private KeyboardTranslator keyboardTranslator;
+     private InputPassthrough inputPassthrough;
+     private TrackpadLayer trackpad;
+-    private boolean trackpadHintShown;
+     /** 开启触控板模式前物理鼠标是否被捕获；关闭时原样还回去。 */
+     private boolean trackpadRestoreCapture;
+     /** 默认触控的原生触摸链路（337 起）：主机支持 LI_FF_PEN_TOUCH_EVENTS 时启用。 */
+@@ -130,8 +129,6 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+     private boolean nativeTouchCapabilityKnown;
+     /** 三指及以上的客户端手势（三指轻点=会话键盘）；期间不发原生触摸。 */
+     private boolean clientMultiTouchGesture;
+-    /** 账号会话是否压平了上游「触摸屏作为触控板」设置（工具面板状态行说明用）。 */
+-    protected boolean upstreamTrackpadSuppressed;
+     private int lastInputDevices;
+     private VirtualController virtualController;
+ 
+@@ -534,7 +531,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+             if (connected && total > 0 && lastInputDevices == 0) {
+                 runOnUiThread(() -> {
+                     if (connected && !isFinishing() && !isDestroyed()) {
+-                        Toast.makeText(this, "检测到外接键鼠，可在「工具 → 键鼠直通」调整", Toast.LENGTH_SHORT).show();
++                        Toast.makeText(this, "检测到外接键鼠", Toast.LENGTH_SHORT).show();
+                     }
+                 });
+             }
+@@ -2532,7 +2529,6 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+         trackpad.setVisibility(View.GONE);
+         trackpad.enableUnbufferedDispatch();
+-        trackpadHintShown = false;
+         streamView.addOnLayoutChangeListener(trackpadBounds);
+         syncTrackpadBounds();
+     }
+@@ -2595,10 +2591,6 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+             trackpadRestoreCapture = inputCaptureProvider != null && inputCaptureProvider.isCapturingEnabled();
+             if (inputCaptureProvider != null && inputCaptureProvider.isCapturingEnabled()) setMouseCaptured(false);
+             trackpad.setMouseEnabled(true);
+-            if (!trackpadHintShown) {
+-                trackpadHintShown = true;
+-                Toast.makeText(this, "触控板模式：滑动移动指针，轻点左键，长按右键；按住按键条顶部的手柄可拖动位置", Toast.LENGTH_LONG).show();
+-            }
+         } else {
+             trackpad.setMouseEnabled(false);
+             // 触控板模式期间 setMouseCaptured(true) 被拦下；这里把关闭前的物理鼠标状态还回去。
+@@ -2666,12 +2658,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+         }
+     }
+ 
+-    /** 工具面板「默认触控」状态行：说明当前触摸链路与回退原因。 */
++    /** 工具面板「默认触控」状态行：只报当前链路与探测进度。 */
+     public final String nativeTouchStatus() {
+-        if (prefConfig == null) return "默认触控：检测中…";
++        if (prefConfig == null) return DefaultTouchMode.status(DefaultTouchMode.Mode.ABSOLUTE_DIRECT, false);
+         DefaultTouchMode.Mode mode = DefaultTouchMode.decide(
+                 prefConfig.touchscreenTrackpad, nativeTouchSupported, trackpad());
+-        return DefaultTouchMode.status(mode, nativeTouchCapabilityKnown, upstreamTrackpadSuppressed);
++        return DefaultTouchMode.status(mode, nativeTouchCapabilityKnown);
+     }
+ 
+     /** Submit a draft only through this already-connected stream; never queue it for reconnect. */
+diff --git a/app/src/main/java/com/limelight/poca/AccountActivity.java b/app/src/main/java/com/limelight/poca/AccountActivity.java
+index 39f2d3f..eb14dc8 100644
+--- a/app/src/main/java/com/limelight/poca/AccountActivity.java
++++ b/app/src/main/java/com/limelight/poca/AccountActivity.java
+@@ -156,7 +156,7 @@ public final class AccountActivity extends Activity {
+                         account.edit().remove("bearer").apply(); loginForm();
+                     }
+                     PocaTokens.statusTone(status, PocaTokens.TONE_DANGER);
+-                    status.setText(ex instanceof org.json.JSONException ? "服务没有返回预期的数据。" : ex.getMessage() != null ? ex.getMessage() : "请求失败，请重试");
++                    status.setText(ex instanceof org.json.JSONException ? "服务响应格式不正确" : ex.getMessage() != null ? ex.getMessage() : "请求失败");
+                 });
+             }
+         });
+diff --git a/app/src/main/java/com/limelight/poca/AccountGame.java b/app/src/main/java/com/limelight/poca/AccountGame.java
+index 5e97b1f..891dd23 100644
+--- a/app/src/main/java/com/limelight/poca/AccountGame.java
++++ b/app/src/main/java/com/limelight/poca/AccountGame.java
+@@ -49,7 +49,7 @@ public final class AccountGame extends Game implements SessionToolbar.Actions {
+         // 默认触控由本客户端接管：压平上游「触摸屏作为触控板」（老装机可能仍存着 true），
+         // 账号会话默认 = Windows 原生触摸 / 主机不支持时绝对直点；相对指针只在会话内
+         // 「触控板模式」里提供（老用户想相对触摸请开这个，而不是改串流设置）。
+-        upstreamTrackpadSuppressed = DefaultTouchMode.applyAccountDefaults(p);
++        DefaultTouchMode.applyAccountDefaults(p);
+     }
+     @Override protected int requestedSessionOutput() { return profile.output; }
+     @Override protected boolean initiallyMuted() { return muted; }
+@@ -110,7 +110,7 @@ public final class AccountGame extends Game implements SessionToolbar.Actions {
+     @Override public boolean muted() { return muted; }
+     @Override public void toggleMute() {
+         if (streamIsConnected() && setLocalMute(!muted)) muted=!muted;
+-        else Toast.makeText(this,"音轨尚未就绪，未更改静音状态。",Toast.LENGTH_SHORT).show();
++        else Toast.makeText(this,"音轨未就绪",Toast.LENGTH_SHORT).show();
+     }
+     @Override public boolean perf() { return perf; }
+     @Override public void togglePerf() { perf=!perf; showSessionPerformance(perf); }
+@@ -124,11 +124,11 @@ public final class AccountGame extends Game implements SessionToolbar.Actions {
+     /** 会话内热切：只改码率/帧率，分辨率仍要求短暂重连。 */
+     @Override public boolean applyLiveQuality(StreamProfile next) {
+         if (next == null || switching || !streamIsConnected()) {
+-            liveNote="当前串流未连接，暂时不能热切画质。";
++            liveNote="未连接";
+             return false;
+         }
+         if (next.size != profile.size) {
+-            liveNote="分辨率变更需要短暂重连，请用「短暂重连应用」。";
++            liveNote="分辨率需重连";
+             return false;
+         }
+         liveNote=null;
+@@ -141,9 +141,9 @@ public final class AccountGame extends Game implements SessionToolbar.Actions {
+ 
+     @Override public String liveQualityStatus() {
+         if (liveNote != null) return liveNote;
+-        if (!liveVideoParamsSupported()) return "本主机不支持会话内热切；请用「短暂重连应用」。";
++        if (!liveVideoParamsSupported()) return "不支持热切";
+         String text=liveParams.statusText();
+-        return text==null || text.isEmpty() ? "码率/帧率可直接应用，不需要重连；分辨率变更仍需「短暂重连应用」。" : text;
++        return text==null || text.isEmpty() ? "可热切" : text;
+     }
+ 
+     /** NvConnectionListener 的终态回执（moonlight 回调线程）；切主线程后再更新 UI。 */
+diff --git a/app/src/main/java/com/limelight/poca/AccountStreamActivity.java b/app/src/main/java/com/limelight/poca/AccountStreamActivity.java
+index 7889d86..b8359e0 100644
+--- a/app/src/main/java/com/limelight/poca/AccountStreamActivity.java
++++ b/app/src/main/java/com/limelight/poca/AccountStreamActivity.java
+@@ -84,7 +84,7 @@ public class AccountStreamActivity extends Activity {
+         foreground = false;
+         if (job != null) {
+             ++generation; closePath(); job.cancel(true); job = null; pending = false;
+-            message("连接请求已取消。回到前台后可重试。", true, true);
++            message("已取消", true, true);
+         }
+         super.onPause();
+     }
+@@ -93,8 +93,8 @@ public class AccountStreamActivity extends Activity {
+         pending = true;
+         if (!foreground || isFinishing() || playing || job != null) return;
+         pending = false;
+-        if (!sameLogin()) { closePath(); message("登录状态已改变，请返回设备列表。", false, false); return; }
+-        message(trial.previous == null ? "正在授权并连接局域网设备…" : "正在为同一台设备申请新票据并应用设置…", false, false);
++        if (!sameLogin()) { closePath(); message("登录已变更", false, false); return; }
++        message(trial.previous == null ? "正在连接…" : "正在重新连接…", false, false);
+         final int request = ++generation;
+         final DirectPath attempt = new DirectPath(() -> runOnUiThread(() -> {
+             if (current(request)) message("局域网不可达，正在尝试跨网 P2P 直连…",false,false);
+@@ -106,7 +106,7 @@ public class AccountStreamActivity extends Activity {
+                 runOnUiThread(() -> {
+                     if (!current(request)) return;
+                     job = null;
+-                    if (!sameLogin()) { closePath(); message("登录状态已改变，请返回设备列表。", false, false); return; }
++                    if (!sameLogin()) { closePath(); message("登录已变更", false, false); return; }
+                     intent.putExtra(SIZE, trial.current.size).putExtra(RATE, trial.current.rate)
+                             .putExtra(FPS, trial.current.fps)
+                             .putExtra(OUTPUT, trial.current.output).putExtra(TRIAL, trial.previous != null).putExtra(MUTED, muted);
+@@ -120,7 +120,7 @@ public class AccountStreamActivity extends Activity {
+                     job = null;
+                     boolean denied = AccountStreamLaunch.denied(e);
+                     String reason = e instanceof java.io.IOException ? e.getMessage() : null;
+-                    message((reason == null ? "连接失败，请检查被控端。" : reason) + (denied ? "\n请返回设备列表确认账号及授权。" : ""), !denied, !denied);
++                    message(reason == null ? "连接失败" : reason, !denied, !denied);
+                 });
+             }
+         });
+@@ -140,9 +140,9 @@ public class AccountStreamActivity extends Activity {
+             muted = data.getBooleanExtra(MUTED, false); performance = data.getBooleanExtra(PERF, false);
+             queue(); // onResume starts it if the result arrived before the window resumed
+         } else if (result == DENIED) {
+-            message("被控端未接受本次授权，请返回设备列表。", false, false);
++            message("授权被拒绝", false, false);
+         } else if (result == FAILED && trial.previous != null) {
+-            message("新的串流未能正常运行。可用上次设置重连，不会自动改用其他屏幕。", false, true);
++            message("新的串流未正常运行", false, true);
+         } else finish();
+     }
+ }
+diff --git a/app/src/main/java/com/limelight/poca/AdminPanelActivity.java b/app/src/main/java/com/limelight/poca/AdminPanelActivity.java
+index ead44dd..f3438b4 100644
+--- a/app/src/main/java/com/limelight/poca/AdminPanelActivity.java
++++ b/app/src/main/java/com/limelight/poca/AdminPanelActivity.java
+@@ -131,8 +131,8 @@ public final class AdminPanelActivity extends Activity {
+                     }
+                 }
+                 PocaTokens.statusTone(status, PocaTokens.TONE_DANGER);
+-                status.setText(e instanceof JSONException ? "服务没有返回预期的数据，请检查服务地址。" :
+-                        e.getMessage() == null ? "请求失败，请刷新后重试。" : e.getMessage());
++                status.setText(e instanceof JSONException ? "服务响应格式不正确" :
++                        e.getMessage() == null ? "请求失败" : e.getMessage());
+             }); }
+         });
+     }
+@@ -276,6 +276,6 @@ public final class AdminPanelActivity extends Activity {
+         }
+     }
+     private void audit() {
+-        page("最近 100 条审计记录",this::home,this::audit);run("正在读取审计记录…",()->getList("audit?limit=100"),a->rows(a,r->date(r.optLong("ts"))+" · "+r.optString("actor_name","系统")+"\n"+r.optString("action")+" · "+r.optString("target"),null));
++        page("审计",this::home,this::audit);run("正在读取审计记录…",()->getList("audit?limit=100"),a->rows(a,r->date(r.optLong("ts"))+" · "+r.optString("actor_name","系统")+"\n"+r.optString("action")+" · "+r.optString("target"),null));
+     }
+ }
+diff --git a/app/src/main/java/com/limelight/poca/CaptureDisplays.java b/app/src/main/java/com/limelight/poca/CaptureDisplays.java
+index 80983ee..4f97387 100644
+--- a/app/src/main/java/com/limelight/poca/CaptureDisplays.java
++++ b/app/src/main/java/com/limelight/poca/CaptureDisplays.java
+@@ -24,10 +24,10 @@ public final class CaptureDisplays {
+     }
+     public static Failure unavailable(int status) {
+         switch (status) {
+-            case 401: return new Failure("本次会话授权已失效。请重新连接电脑后再查看屏幕。");
+-            case 403: return new Failure("本次授权不允许查看或切换桌面屏幕。");
+-            case 409: case 503: return new Failure("被控端还没有确认当前采集屏幕，请稍后刷新。");
+-            default: return new Failure("未取得有效的屏幕清单，未切换屏幕。");
++            case 401: return new Failure("会话授权已失效");
++            case 403: return new Failure("无屏幕权限");
++            case 409: case 503: return new Failure("采集未确认");
++            default: return new Failure("屏幕清单无效");
+         }
+     }
+     private static int number(String s, int max) throws Failure {
+diff --git a/app/src/main/java/com/limelight/poca/DefaultTouchMode.java b/app/src/main/java/com/limelight/poca/DefaultTouchMode.java
+index 7eb8054..64ff0cf 100644
+--- a/app/src/main/java/com/limelight/poca/DefaultTouchMode.java
++++ b/app/src/main/java/com/limelight/poca/DefaultTouchMode.java
+@@ -34,8 +34,15 @@ public final class DefaultTouchMode {
+         ABSOLUTE_DIRECT
+     }
+ 
+-    /** 账号会话状态行里说明「上游设置已被接管」的后缀。 */
+-    static final String UPSTREAM_SUPPRESSED_SUFFIX = " · 上游「触摸屏作为触控板」已由会话内触控板模式接管";
++    /** 账号会话状态行的短词：链路名，不带解释。 */
++    static String modeLabel(Mode mode) {
++        switch (mode) {
++            case POCA_TRACKPAD: return "触控板";
++            case UPSTREAM_RELATIVE: return "相对触摸";
++            case NATIVE_TOUCH: return "原生触摸";
++            default: return "直点";
++        }
++    }
+ 
+     private DefaultTouchMode() {}
+ 
+@@ -53,41 +60,21 @@ public final class DefaultTouchMode {
+     /**
+      * 账号会话压平上游「触摸屏作为触控板」：账号会话默认触控统一由本客户端接管
+      * （原生触摸 / 直点回退），Poca 会话内「触控板模式」才是相对指针入口。
+-     *
+-     * @return 压平前用户是否开着上游相对触摸（供工具面板状态行说明取代关系）
+      */
+-    public static boolean applyAccountDefaults(PreferenceConfiguration prefs) {
+-        if (prefs == null) return false;
+-        boolean previouslyUpstreamTrackpad = prefs.touchscreenTrackpad;
++    public static void applyAccountDefaults(PreferenceConfiguration prefs) {
++        if (prefs == null) return;
+         prefs.touchscreenTrackpad = false;
+-        return previouslyUpstreamTrackpad;
+     }
+ 
+     /**
+-     * 工具面板「默认触控」状态行文案。
++     * 工具面板「默认触控」状态行：只写链路名，状态由色点与短词表达。
+      *
+      * @param capabilityKnown 主机能力是否已探测（false 时显示「检测中」）
+-     * @param upstreamSuppressed 账号会话是否压平过上游相对触摸（true 时追加接管说明）
+      */
+-    public static String status(Mode mode, boolean capabilityKnown, boolean upstreamSuppressed) {
+-        String text;
+-        switch (mode) {
+-            case POCA_TRACKPAD:
+-                return "默认触控：触控板模式已开启 · 触摸由客户端指针处理";
+-            case UPSTREAM_RELATIVE:
+-                return "默认触控：相对触摸 · 串流设置已开启";
+-            case NATIVE_TOUCH:
+-                text = capabilityKnown
+-                        ? "默认触控：Windows 原生触摸 · 轻点/长按/双指缩放交给被控端"
+-                        : "默认触控：检测中…";
+-                break;
+-            default:
+-                text = capabilityKnown
+-                        ? "默认触控：直点 · 主机不支持原生触摸 · 已回退直点"
+-                        : "默认触控：检测中…";
+-                break;
++    public static String status(Mode mode, boolean capabilityKnown) {
++        if (!capabilityKnown && (mode == Mode.NATIVE_TOUCH || mode == Mode.ABSOLUTE_DIRECT)) {
++            return "默认触控 · 检测中";
+         }
+-        if (upstreamSuppressed) text += UPSTREAM_SUPPRESSED_SUFFIX;
+-        return text;
++        return "默认触控 · " + modeLabel(mode);
+     }
+ }
+diff --git a/app/src/main/java/com/limelight/poca/LiveVideoParams.java b/app/src/main/java/com/limelight/poca/LiveVideoParams.java
+index 2a57fdc..2b394ad 100644
+--- a/app/src/main/java/com/limelight/poca/LiveVideoParams.java
++++ b/app/src/main/java/com/limelight/poca/LiveVideoParams.java
+@@ -273,7 +273,7 @@ public final class LiveVideoParams {
+             return "目标 " + target + " · 生效中…";
+         }
+         if (snapshot.timedOut) {
+-            return "目标 " + target + " · 未响应（超过 " + (TIMEOUT_MS / 1000) + " 秒），保持原画质；可重试或短暂重连";
++            return "目标 " + target + " · 未响应 " + (TIMEOUT_MS / 1000) + " 秒";
+         }
+         if (snapshot.localError != null) {
+             return "目标 " + target + " · 未下发：" + snapshot.localError;
+@@ -282,8 +282,7 @@ public final class LiveVideoParams {
+             return "目标 " + target + " → 已生效" + effectiveSuffix(snapshot, "（原地）");
+         }
+         if (snapshot.status == STATUS_ACCEPTED) {
+-            return "目标 " + target + " → 已生效" + effectiveSuffix(snapshot,
+-                    "（主机会重建编码器，画面可能短暂停顿，不需要重连）");
++            return "目标 " + target + " → 已生效" + effectiveSuffix(snapshot, "（重编码）");
+         }
+         return "目标 " + target + " → 被拒绝（" + reasonText(snapshot.reason) + "），原画质不变";
+     }
+@@ -299,7 +298,7 @@ public final class LiveVideoParams {
+         }
+         if ((snapshot.flags & FLAG_RESOLUTION_UNSUPPORTED) != 0
+                 || snapshot.reason == REASON_RESOLUTION_UNSUPPORTED) {
+-            suffix += "；分辨率变更仍需「短暂重连」";
++            suffix += "；分辨率需重连";
+         }
+         return suffix;
+     }
+diff --git a/app/src/main/java/com/limelight/poca/SessionKeyboard.java b/app/src/main/java/com/limelight/poca/SessionKeyboard.java
+index 03c6253..1be71b5 100644
+--- a/app/src/main/java/com/limelight/poca/SessionKeyboard.java
++++ b/app/src/main/java/com/limelight/poca/SessionKeyboard.java
+@@ -75,7 +75,7 @@ final class SessionKeyboard extends Dialog {
+         editor.setInputType(InputType.TYPE_CLASS_TEXT);
+         editor.setImeOptions(EditorInfo.IME_ACTION_SEND | EditorInfo.IME_FLAG_NO_EXTRACT_UI |
+                 EditorInfo.IME_FLAG_NO_FULLSCREEN | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+-        editor.setHint("在手机组词，点发送"); PocaTokens.input(editor);
++        editor.setHint("输入文字"); PocaTokens.input(editor);
+         editor.setSaveEnabled(false);
+         if (Build.VERSION.SDK_INT >= 26) editor.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+         if (Build.VERSION.SDK_INT >= 29) editor.setImportantForContentCapture(View.IMPORTANT_FOR_CONTENT_CAPTURE_NO);
+@@ -156,7 +156,7 @@ final class SessionKeyboard extends Dialog {
+         if (active && !sink.tapKeyboardKey(keyCode)) unavailable();
+     }
+     private void unavailable() {
+-        Toast.makeText(getContext(), "当前会话不能接收键盘输入，未发送。", Toast.LENGTH_SHORT).show();
++        Toast.makeText(getContext(), "键盘输入未发送", Toast.LENGTH_SHORT).show();
+     }
+ 
+     private void buildKeypad() {
+diff --git a/app/src/main/java/com/limelight/poca/SessionToolbar.java b/app/src/main/java/com/limelight/poca/SessionToolbar.java
+index 587db34..6a21686 100644
+--- a/app/src/main/java/com/limelight/poca/SessionToolbar.java
++++ b/app/src/main/java/com/limelight/poca/SessionToolbar.java
+@@ -405,10 +405,6 @@ final class SessionToolbar {
+         LinearLayout sensitivityRow = new LinearLayout(themed); box.addView(sensitivityRow);
+         trackpadSensitivityChips.clear();
+         for (int level = 0; level < 3; level++) trackpadSensitivityChip(sensitivityRow, level);
+-        TextView hint = label(box,"轻点=左键，长按不动=右键，长按后滑动=拖动；双指滑动=滚轮，三指轻点=键盘。"
+-                        + "按键条「拖」=拖动锁；按住按键条顶部的横条可拖动位置。",
+-                (int)PocaTokens.TYPE_CAPTION,PocaTokens.TEXT_MUTED);
+-        hint.setLineSpacing(dp(2),1f);
+         trackpadState=statusRow(box,actions.trackpadStatus(),PocaTokens.TONE_INFO);
+         nativeTouchState=statusRow(box,actions.nativeTouchStatus(),PocaTokens.TONE_INFO);
+         LinearLayout centerRow = new LinearLayout(themed); box.addView(centerRow);
+@@ -430,7 +426,7 @@ final class SessionToolbar {
+         PocaTokens.button(applyLive, PocaTokens.PRIMARY); applyLive.setEnabled(false);
+         Button applyReconnect=new Button(themed); applyReconnect.setText("短暂重连应用");
+         PocaTokens.button(applyReconnect, PocaTokens.SECONDARY); applyReconnect.setEnabled(false);
+-        liveQualityState=statusRow(box, liveCapable?actions.liveQualityStatus():"本主机不支持会话内热切；请用「短暂重连应用」",
++        liveQualityState=statusRow(box, liveCapable?actions.liveQualityStatus():"不支持热切",
+                 liveCapable?PocaTokens.TONE_INFO:PocaTokens.TONE_WARN);
+         Runnable changed=() -> {
+             boolean qualityChanged = rate != actions.profile().rate || fps != actions.profile().fps;
+diff --git a/app/src/main/java/com/limelight/poca/TrackpadMode.java b/app/src/main/java/com/limelight/poca/TrackpadMode.java
+index d2eb9b6..23558cd 100644
+--- a/app/src/main/java/com/limelight/poca/TrackpadMode.java
++++ b/app/src/main/java/com/limelight/poca/TrackpadMode.java
+@@ -252,9 +252,9 @@ public final class TrackpadMode {
+     }
+ 
+     public String status() {
+-        if (!enabled) return "触控板 · 关闭 · 触摸按在画面位置";
+-        if (dragLocked) return "触控板 · 拖动锁定 · 点「拖」松开左键";
+-        return "触控板 · 指针可见 · 轻点左键 · 长按右键";
++        if (!enabled) return "触控板 · 关";
++        if (dragLocked) return "触控板 · 拖动锁定";
++        return "触控板 · 开";
+     }
+ 
+     // ---- 虚拟按键（屏幕上的鼠标按键条）----
+diff --git a/app/src/test/java/com/limelight/poca/AccountStreamFlowTest.java b/app/src/test/java/com/limelight/poca/AccountStreamFlowTest.java
+index 2e5640c..67eb99d 100644
+--- a/app/src/test/java/com/limelight/poca/AccountStreamFlowTest.java
++++ b/app/src/test/java/com/limelight/poca/AccountStreamFlowTest.java
+@@ -89,14 +89,14 @@ public class AccountStreamFlowTest {
+     @Test public void deniedGrantNeverLaunchesCachedDeviceOrOffersFallback() throws Exception {
+         owner.resume(); IntentForResult first=launched(); owner.pause(); screen.deny=new PocaClient.ApiError(403,"HTTP 403");
+         screen.onActivityResult(first.requestCode,AccountStreamActivity.CHANGE,change()); owner.resume();
+-        until(() -> find("HTTP 403\n请返回设备列表确认账号及授权。")!=null);
++        until(() -> find("HTTP 403")!=null);
+         assertEquals(View.GONE,find("用上次设置重连").getVisibility()); assertEquals(View.GONE,find("重试连接").getVisibility());
+         assertNull(shadowOf(screen).getNextStartedActivityForResult());
+     }
+     @Test public void hostDenialDuringNativeStartDoesNotOfferThePreviousProfile() throws Exception {
+         owner.resume(); IntentForResult first=launched(); owner.pause(); screen.onActivityResult(first.requestCode,AccountStreamActivity.CHANGE,change());
+         owner.resume(); IntentForResult changed=launched(); owner.pause(); screen.onActivityResult(changed.requestCode,AccountStreamActivity.DENIED,null); owner.resume();
+-        assertNotNull(find("被控端未接受本次授权，请返回设备列表。")); assertEquals(View.GONE,find("用上次设置重连").getVisibility());
++        assertNotNull(find("授权被拒绝")); assertEquals(View.GONE,find("用上次设置重连").getVisibility());
+         assertEquals(2,screen.grants.get()); assertNull(shadowOf(screen).getNextStartedActivityForResult());
+         assertTrue(AccountStreamLaunch.denied(new com.limelight.nvstream.http.HostHttpResponseException(403,"fixture")));
+         assertFalse(AccountStreamLaunch.denied(new java.io.IOException("offline")));
+@@ -112,7 +112,7 @@ public class AccountStreamFlowTest {
+     @Test public void accountChangeBeforeRestartDoesNotMintAnotherGrant() throws Exception {
+         owner.resume(); IntentForResult first=launched(); owner.pause(); prefs.edit().putString("server","https://different.invalid").commit();
+         screen.onActivityResult(first.requestCode,AccountStreamActivity.CHANGE,change()); owner.resume();
+-        assertNotNull(find("登录状态已改变，请返回设备列表。")); assertEquals(1,screen.grants.get()); assertNull(shadowOf(screen).getNextStartedActivityForResult());
++        assertNotNull(find("登录已变更")); assertEquals(1,screen.grants.get()); assertNull(shadowOf(screen).getNextStartedActivityForResult());
+     }
+     @Test public void backgroundCancelsPendingLaunchWithoutAutomaticReplay() throws Exception {
+         screen.block=new CountDownLatch(1); owner.resume(); until(() -> screen.grants.get()==1); owner.pause();
+diff --git a/app/src/test/java/com/limelight/poca/DefaultTouchModeTest.java b/app/src/test/java/com/limelight/poca/DefaultTouchModeTest.java
+index 43d6405..7f7561e 100644
+--- a/app/src/test/java/com/limelight/poca/DefaultTouchModeTest.java
++++ b/app/src/test/java/com/limelight/poca/DefaultTouchModeTest.java
+@@ -21,8 +21,8 @@ import static org.junit.Assert.assertTrue;
+  * <ul>
+  *   <li>{@link DefaultTouchMode#decide} 的 4 种组合（上游相对触摸 × 主机原生能力 × Poca 触控板模式）；</li>
+  *   <li>账号会话压平上游「触摸屏作为触控板」——老装机存着 true 时，账号会话状态行必须是
+- *       原生触摸/直点回退文案，不能再出现「相对触摸 · 串流设置已开启」；</li>
+- *   <li>工具面板状态行文案（检测中 / 原生触摸 / 回退直点 / 触控板模式 / 上游接管后缀）；</li>
++ *       原生触摸/直点短词，不能再出现「相对触摸」；</li>
++ *   <li>工具面板状态行只写链路短词（检测中 / 原生触摸 / 直点 / 触控板 / 相对触摸），不写解释句；</li>
+  *   <li>新装机全局默认：上游「触摸屏作为触控板」默认 false。</li>
+  * </ul>
+  *
+@@ -65,10 +65,11 @@ public class DefaultTouchModeTest {
+     public void accountDefaultsFlattenAnOldUpstreamPreference() {
+         PreferenceConfiguration prefs = new PreferenceConfiguration();
+         prefs.touchscreenTrackpad = true;
+-        assertTrue(DefaultTouchMode.applyAccountDefaults(prefs));
++        DefaultTouchMode.applyAccountDefaults(prefs);
++        assertFalse(prefs.touchscreenTrackpad);
++        // 幂等：再压一次仍关闭，不会把状态写回 true。
++        DefaultTouchMode.applyAccountDefaults(prefs);
+         assertFalse(prefs.touchscreenTrackpad);
+-        // 第二次调用已经没有可压平的设置，不重复报「已接管」。
+-        assertFalse(DefaultTouchMode.applyAccountDefaults(prefs));
+     }
+ 
+     /**
+@@ -110,57 +111,56 @@ public class DefaultTouchModeTest {
+         assertTrue("preferences.xml 里应能找到 checkbox_touchscreen_trackpad", found);
+     }
+ 
+-    /** 验收点：账号会话 + 老装机上游偏好 true → 状态行是原生/直点，不是「相对触摸」。 */
++    /** 验收点：账号会话 + 老装机上游偏好 true → 状态行是原生/直点短词，不是「相对触摸」。 */
+     @Test
+     public void oldUpstreamPreferenceIsReportedAsNativeTouchInAccountSessions() {
+         PreferenceConfiguration prefs = new PreferenceConfiguration();
+         prefs.touchscreenTrackpad = true;
+-        boolean suppressed = DefaultTouchMode.applyAccountDefaults(prefs);
++        DefaultTouchMode.applyAccountDefaults(prefs);
+ 
+         DefaultTouchMode.Mode mode = decide(prefs.touchscreenTrackpad, true, false);
+         assertEquals(DefaultTouchMode.Mode.NATIVE_TOUCH, mode);
+-        String status = DefaultTouchMode.status(mode, true, suppressed);
++        String status = DefaultTouchMode.status(mode, true);
+         assertFalse(status, status.contains("相对触摸"));
+-        assertTrue(status, status.contains("Windows 原生触摸"));
+-        assertTrue(status, status.contains("上游「触摸屏作为触控板」已由会话内触控板模式接管"));
++        assertEquals("默认触控 · 原生触摸", status);
+     }
+ 
+     @Test
+     public void oldUpstreamPreferenceFallsBackToDirectPointWhenNativeTouchIsUnavailable() {
+         PreferenceConfiguration prefs = new PreferenceConfiguration();
+         prefs.touchscreenTrackpad = true;
+-        boolean suppressed = DefaultTouchMode.applyAccountDefaults(prefs);
++        DefaultTouchMode.applyAccountDefaults(prefs);
+ 
+         DefaultTouchMode.Mode mode = decide(prefs.touchscreenTrackpad, false, false);
+         assertEquals(DefaultTouchMode.Mode.ABSOLUTE_DIRECT, mode);
+-        String status = DefaultTouchMode.status(mode, true, suppressed);
+-        assertFalse(status, status.contains("相对触摸"));
+-        assertTrue(status, status.contains("已回退直点"));
++        assertEquals("默认触控 · 直点", DefaultTouchMode.status(mode, true));
+     }
+ 
+     @Test
+     public void statusLineSaysDetectingBeforeTheCapabilityIsKnown() {
+-        String status = DefaultTouchMode.status(DefaultTouchMode.Mode.ABSOLUTE_DIRECT, false, false);
+-        assertTrue(status, status.contains("检测中"));
+-        String nativeStatus = DefaultTouchMode.status(DefaultTouchMode.Mode.NATIVE_TOUCH, false, false);
+-        assertTrue(nativeStatus, nativeStatus.contains("检测中"));
+-    }
+-
+-    @Test
+-    public void statusLineDescribesEachMode() {
+-        assertTrue(DefaultTouchMode.status(DefaultTouchMode.Mode.UPSTREAM_RELATIVE, true, false)
+-                .contains("相对触摸"));
+-        assertTrue(DefaultTouchMode.status(DefaultTouchMode.Mode.POCA_TRACKPAD, true, false)
+-                .contains("触控板模式"));
+-        assertTrue(DefaultTouchMode.status(DefaultTouchMode.Mode.NATIVE_TOUCH, true, false)
+-                .contains("Windows 原生触摸"));
+-        assertTrue(DefaultTouchMode.status(DefaultTouchMode.Mode.ABSOLUTE_DIRECT, true, false)
+-                .contains("已回退直点"));
++        String status = DefaultTouchMode.status(DefaultTouchMode.Mode.ABSOLUTE_DIRECT, false);
++        assertEquals("默认触控 · 检测中", status);
++        String nativeStatus = DefaultTouchMode.status(DefaultTouchMode.Mode.NATIVE_TOUCH, false);
++        assertEquals("默认触控 · 检测中", nativeStatus);
+     }
+ 
++    /** 状态行只写链路短词：不含手势说明、不含「已回退」「交给被控端」这类解释。 */
+     @Test
+-    public void pocaTrackpadStatusDoesNotMentionTheUpstreamOverride() {
+-        String status = DefaultTouchMode.status(DefaultTouchMode.Mode.POCA_TRACKPAD, true, true);
+-        assertFalse(status, status.contains("上游「触摸屏作为触控板」"));
++    public void statusLineIsAShortStateWord() {
++        assertEquals("默认触控 · 相对触摸",
++                DefaultTouchMode.status(DefaultTouchMode.Mode.UPSTREAM_RELATIVE, true));
++        assertEquals("默认触控 · 触控板",
++                DefaultTouchMode.status(DefaultTouchMode.Mode.POCA_TRACKPAD, true));
++        assertEquals("默认触控 · 原生触摸",
++                DefaultTouchMode.status(DefaultTouchMode.Mode.NATIVE_TOUCH, true));
++        assertEquals("默认触控 · 直点",
++                DefaultTouchMode.status(DefaultTouchMode.Mode.ABSOLUTE_DIRECT, true));
++        for (DefaultTouchMode.Mode mode : DefaultTouchMode.Mode.values()) {
++            String status = DefaultTouchMode.status(mode, true);
++            assertFalse(status, status.contains("轻点"));
++            assertFalse(status, status.contains("已回退"));
++            assertFalse(status, status.contains("接管"));
++            assertFalse(status, status.contains("串流设置"));
++        }
+     }
+ }
+diff --git a/app/src/test/java/com/limelight/poca/LiveVideoParamsTest.java b/app/src/test/java/com/limelight/poca/LiveVideoParamsTest.java
+index ca6d4e3..41971a9 100644
+--- a/app/src/test/java/com/limelight/poca/LiveVideoParamsTest.java
++++ b/app/src/test/java/com/limelight/poca/LiveVideoParamsTest.java
+@@ -95,7 +95,7 @@ public class LiveVideoParamsTest {
+         assertTrue(params.current().applied());
+         String text = params.statusText();
+         assertTrue(text.contains("已生效"));
+-        assertTrue(text.contains("重建编码器"));
++        assertTrue(text.contains("重编码"));
+     }
+ 
+     @Test public void rejectedResultMapsReasonToChinese() {
+@@ -125,7 +125,7 @@ public class LiveVideoParamsTest {
+         idleMain();
+ 
+         assertTrue(params.current().applied());
+-        assertTrue(params.statusText().contains("分辨率变更仍需"));
++        assertTrue(params.statusText().contains("分辨率需重连"));
+     }
+ 
+     @Test public void timeoutMarksUnresponsiveAndKeepsOldQuality() {
+diff --git a/app/src/test/java/com/limelight/poca/SessionToolbarTest.java b/app/src/test/java/com/limelight/poca/SessionToolbarTest.java
+index e94c049..9669752 100644
+--- a/app/src/test/java/com/limelight/poca/SessionToolbarTest.java
++++ b/app/src/test/java/com/limelight/poca/SessionToolbarTest.java
+@@ -36,7 +36,7 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+     private boolean mute, perf;
+     private boolean liveSupported = true;
+     private StreamProfile liveApplied;
+-    private String liveStatus = "码率/帧率可直接应用，不需要重连。";
++    private String liveStatus = "可热切";
+     private volatile CaptureDisplays screens;
+     private volatile java.io.IOException readError;
+     private volatile java.util.concurrent.CountDownLatch block, entered, finished;
+@@ -49,12 +49,12 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+     private int virtualSensitivity = TrackpadMode.SENSITIVITY_STANDARD;
+     private int virtualCenters;
+     private int virtualResets;
+-    private final String nativeTouchStatus = "默认触控：Windows 原生触摸 · 轻点/长按/双指缩放交给被控端";
++    private final String nativeTouchStatus = "默认触控 · 原生触摸";
+     @Override public boolean trackpad() { return trackpad; }
+     @Override public void toggleTrackpad() { trackpad = !trackpad; }
+     @Override public int trackpadSensitivity() { return virtualSensitivity; }
+     @Override public void setTrackpadSensitivity(int level) { virtualSensitivity = level; }
+-    @Override public String trackpadStatus() { return trackpad ? "触控板 · 指针可见 · 轻点左键 · 长按右键" : "触控板 · 关闭 · 触摸按在画面位置"; }
++    @Override public String trackpadStatus() { return trackpad ? "触控板 · 开" : "触控板 · 关"; }
+     @Override public void centerTrackpad() { virtualCenters++; }
+     @Override public void resetTrackpadPad() { virtualResets++; }
+     @Override public String nativeTouchStatus() { return nativeTouchStatus; }
+@@ -124,7 +124,7 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+     @Override public void apply(StreamProfile p) { applied=p; applies++; }
+     @Override public boolean liveQualitySupported() { return liveSupported; }
+     @Override public boolean applyLiveQuality(StreamProfile p) { liveApplied=p; return true; }
+-    @Override public String liveQualityStatus() { return liveSupported ? liveStatus : "本主机不支持会话内热切；请用「短暂重连应用」。"; }
++    @Override public String liveQualityStatus() { return liveSupported ? liveStatus : "不支持热切"; }
+ 
+     @Before public void setup() {
+         owner=Robolectric.buildActivity(Activity.class).setup(); frame=new FrameLayout(owner.get()); owner.get().setContentView(frame);
+@@ -171,11 +171,11 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+     @Test public void trackpadSectionTogglesSensitivityAndCentersWithoutReconnect() {
+         View card = open();
+         assertNotNull(find(card, "触控板模式 · 关"));
+-        assertNotNull(find(card, "触控板 · 关闭 · 触摸按在画面位置"));
++        assertNotNull(find(card, "触控板 · 关"));
+         find(card, "触控板模式 · 关").performClick();
+         assertTrue(trackpad);
+         assertNotNull(find(card, "触控板模式 · 开"));
+-        assertNotNull(find(card, "触控板 · 指针可见 · 轻点左键 · 长按右键"));
++        assertNotNull(find(card, "触控板 · 开"));
+         assertNotNull(find(card, nativeTouchStatus));
+         find(card, "快").performClick();
+         assertEquals(TrackpadMode.SENSITIVITY_FAST, virtualSensitivity);
+@@ -242,14 +242,14 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+         assertNotNull(applied);
+         assertEquals(1280, applied.width(1));
+     }
+-    @Test public void liveApplyIsDisabledAndExplainsFallbackWhenHostLacksCapability() {
++    @Test public void liveApplyIsDisabledAndShowsUnsupportedStateWhenHostLacksCapability() {
+         liveSupported = false;
+         View card=open();
+         Button live=(Button)find(card,"应用画质 · 不重连");
+         assertNotNull(live);
+         assertFalse(live.isEnabled());
+         assertNotNull(find(card,"短暂重连应用"));
+-        assertNotNull(find(card,"本主机不支持会话内热切；请用「短暂重连应用」。"));
++        assertNotNull(find(card,"不支持热切"));
+     }
+     @Test public void panelDoesNotApplyUntilRequestedAndMuteDoesNotCloseIt() {
+         View card=open(); Button apply=(Button)find(card,"短暂重连应用"); assertFalse(apply.isEnabled());
+diff --git a/app/src/test/java/com/limelight/poca/TrackpadModeTest.java b/app/src/test/java/com/limelight/poca/TrackpadModeTest.java
+index 41df551..ba8ef93 100644
+--- a/app/src/test/java/com/limelight/poca/TrackpadModeTest.java
++++ b/app/src/test/java/com/limelight/poca/TrackpadModeTest.java
+@@ -126,7 +126,7 @@ public class TrackpadModeTest {
+         assertEquals(50, mouse.pointerY());
+         assertEquals(1, sink.moves());
+         assertTrue(sink.events.get(0).startsWith("move 100,50 200x100"));
+-        assertEquals("触控板 · 指针可见 · 轻点左键 · 长按右键", mouse.status());
++        assertEquals("触控板 · 开", mouse.status());
+     }
+ 
+     @Test
+@@ -461,7 +461,7 @@ public class TrackpadModeTest {
+ 
+     @Test
+     public void disabledStatusStillNamesTheMode() {
+-        assertTrue(mouse.status().startsWith("触控板 · 关闭"));
++        assertTrue(mouse.status().startsWith("触控板 · 关"));
+     }
+ 
+     @Test

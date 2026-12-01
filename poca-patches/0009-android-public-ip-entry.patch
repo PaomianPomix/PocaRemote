@@ -1,0 +1,41 @@
+diff --git a/app/build.gradle b/app/build.gradle
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -11,8 +11,8 @@
+         minSdk 21
+         targetSdk 36
+ 
+-        versionName "12.2-poca.m1.2"
+-        versionCode = 317
++        versionName "12.2-poca.m1.3"
++        versionCode = 318
+ 
+         // Generate native debug symbols to allow Google Play to symbolicate our native crashes
+         ndk.debugSymbolLevel = 'FULL'
+diff --git a/app/src/main/java/com/limelight/poca/AccountActivity.java b/app/src/main/java/com/limelight/poca/AccountActivity.java
+--- a/app/src/main/java/com/limelight/poca/AccountActivity.java
++++ b/app/src/main/java/com/limelight/poca/AccountActivity.java
+@@ -114,6 +114,11 @@
+             });
+         });
+         button("测试账号服务（不登录）", () -> testService(server.getText().toString().trim()));
++        button("使用测试服 IPv4 地址", () -> {
++            if (!PocaClient.PUBLIC_IPV4_SERVICE.equals(server.getText().toString().trim())) password.setText("");
++            server.setText(PocaClient.PUBLIC_IPV4_SERVICE);
++            status.setText("已选择公网 IPv4，未发送请求。可先点「测试账号服务（不登录）」。");
++        });
+     }
+     private void testService(String service) {
+         run("正在检查 /api/healthz（不发送账号、密码或令牌）…", () -> {
+diff --git a/app/src/main/java/com/limelight/poca/PocaClient.java b/app/src/main/java/com/limelight/poca/PocaClient.java
+--- a/app/src/main/java/com/limelight/poca/PocaClient.java
++++ b/app/src/main/java/com/limelight/poca/PocaClient.java
+@@ -25,6 +25,8 @@
+ /** Request-scoped account API. Uses the platform CA and hostname checks, including on LAN. */
+ final class PocaClient {
+     static final String DEFAULT_SERVICE = "https://poca.example.org";
++    // Explicit opt-in for this deployment. Never switch the origin of a credentialed request.
++    static final String PUBLIC_IPV4_SERVICE = "https://poca.example.org";
+     private static final String HEALTH = "/api/healthz";
+     final String base;
+     PocaClient(String service) throws IOException {

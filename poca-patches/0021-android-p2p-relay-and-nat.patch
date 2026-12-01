@@ -1,0 +1,194 @@
+From: PocaRemote 329 work tree
+Subject: [PATCH 0021] android: p2p relay + NAT class reporting (329)
+
+Android 329: protocol poca-quic-v2, relay/NAT diagnostics, accurate failure text.
+Huawei/EMUI test package only; no new permissions.
+
+diff --git a/app/build.gradle b/app/build.gradle
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -11,8 +11,8 @@
+         minSdk 21
+         targetSdk 36
+ 
+-        versionName "12.2-poca.p2p.2"
+-        versionCode = 328
++        versionName "12.2-poca.p2p.3"
++        versionCode = 329
+ 
+         // Generate native debug symbols to allow Google Play to symbolicate our native crashes
+         ndk.debugSymbolLevel = 'FULL'
+diff --git a/app/src/main/java/com/limelight/poca/DirectPath.java b/app/src/main/java/com/limelight/poca/DirectPath.java
+--- a/app/src/main/java/com/limelight/poca/DirectPath.java
++++ b/app/src/main/java/com/limelight/poca/DirectPath.java
+@@ -8,11 +8,12 @@
+ 
+ /** One account launch, never process-global route selection. No credentials in Intent extras or logs here. */
+ final class DirectPath {
+-    static final String PROTOCOL = "poca-quic-v1";
++    static final String PROTOCOL = "poca-quic-v2";
+     static final String PATH = "poca.path.direct";
+     private final Runnable progress;
+     private long handle;
+     private boolean cancelled;
++    private boolean relayed;
+ 
+     DirectPath(Runnable progress) { this.progress = progress; }
+     synchronized void check() throws IOException {
+@@ -22,11 +23,13 @@
+     <T> T select(String protocol, Probe<T> lan, Probe<T> wan) throws Exception {
+         check(); T local = lan.run(); check();
+         if (local != null) return local;
+-        if (!PROTOCOL.equals(protocol)) throw new IOException("设备在线，但局域网未能直连；当前服务端或被控端未启用账号 P2P。未使用中继。");
++        if (!PROTOCOL.equals(protocol)) throw new IOException("设备在线，但局域网未能直连；两端版本未同时支持 329 账号 P2P。");
+         progress.run(); check();
+-        return wan.run(); // never retry an authorization error or fall back to a relay
++        return wan.run(); // the native bridge decides on its own whether to use the broker relay
+     }
+     synchronized void close() { cancelled = true; if (handle != 0) { nativeClose(handle); handle = 0; } }
++    synchronized boolean relayed() { return relayed; }
++
+     String connect(String origin, JSONObject grant) throws Exception {
+         check();
+         JSONObject route = grant.getJSONObject("p2p");
+@@ -47,28 +50,45 @@
+                 grant.getLong("expires_at"),ip,route.toString());
+         check();
+         if (result != null && result.startsWith("127.")) {
+-            int sep = result.indexOf('|');
+-            String local = sep < 0 ? result : result.substring(0,sep);
+-            if (sep >= 0) {
+-                String proof = result.substring(sep+1);
+-                if ("verified-new-port".equals(proof) || "verified".equals(proof) || "signed-only".equals(proof) || "unseen".equals(proof))
+-                    android.util.Log.i("PocaRoute", "id="+sid+" stage=authenticated check="+proof);
+-            }
++            String[] parts = result.split("\\|", -1);
++            String local = parts[0];
++            String check = parts.length > 1 ? parts[1] : "";
++            String nat = parts.length > 2 ? natName(parts[2]) : "未知";
++            relayed = "relay".equals(check);
++            android.util.Log.i("PocaRoute", "id="+sid+" path="+(relayed?"udp-quic-relay":"udp-quic-direct")+" nat="+nat);
+             return local;
+         }
+         throw new IOException(failureMessage(result,sid));
+     }
+-    // Only a fixed diagnostic and the non-secret session ID are shown. Do not log grant JSON or addresses.
++
++    // Only fixed diagnostics and the non-secret session ID are shown. Never echo
++    // native payload, addresses, ports or grant JSON.
+     static String failureMessage(String result,long sid) {
+-        String why;
+-        if ("rendezvous".equals(result)) why="设备在线，但未完成 UDP 地址撮合。请检查两端到服务端 UDP 端口的连通性。";
+-        else if ("peer-unseen".equals(result)) why="已完成地址撮合，但本端未收到经验证的对端探测。请确认两端已更新到 328；若仍失败，可换一个网络对照。";
+-        else if ("peer-signed".equals(result)) why="已收到对端签名探测，但未确认 UDP 往返。可换一个网络对照。";
+-        else if ("peer-verified".equals(result)) why="已验证对端 UDP 往返，但 QUIC 安全握手或确认未完成。";
+-        else if ("peer".equals(result)) why="已完成地址撮合，但未能建立经验证的 UDP 直连。";
+-        else why="P2P 本地通道未能启动或连接已结束。";
+-        return why+"（会话 "+sid+"；未使用中继。）";
++        String[] p = result == null ? new String[0] : result.split("\\|", -1);
++        String why = p.length > 0 ? p[0] : "";
++        String self = p.length > 1 ? natName(p[1]) : "未知";
++        String peer = p.length > 2 ? natName(p[2]) : "未知";
++        boolean selfSymmetric = p.length > 1 && p[1].startsWith("edm");
++        String detail = "（本端 NAT：" + self + "；对端 NAT：" + peer + "；会话 " + sid + "）";
++        if ("rendezvous".equals(why)) return "设备在线，但未完成 UDP 地址撮合。请检查两端到服务端 UDP 端口的连通性。" + detail;
++        if ("peer-unseen".equals(why)) {
++            if (selfSymmetric) return "已完成地址撮合，但本端未收到经验证的对端探测：本端是对称型 NAT，UDP 直连打洞无法建立。服务端启用中继后会自动走中继（带宽受限），否则请换用有 IPv6 或可端口映射的网络。" + detail;
++            return "已完成地址撮合，但本端未收到经验证的对端探测。可换一个网络，或在服务端启用中继。" + detail;
++        }
++        if ("peer-signed".equals(why)) return "已收到对端签名探测，但未确认 UDP 往返。可换一个网络，或在服务端启用中继。" + detail;
++        if ("peer-relay-failed".equals(why)) return "已尝试服务器中继，但 QUIC 安全握手未完成。请确认两端均为 329 且服务端已启用 --p2p-relay。" + detail;
++        if ("peer-verified".equals(why)) return "已验证对端 UDP 往返，但 QUIC 安全握手或确认未完成。" + detail;
++        if ("peer".equals(why)) return "已完成地址撮合，但未能建立经验证的 UDP 直连。" + detail;
++        return "P2P 本地通道未能启动或连接已结束。" + detail;
+     }
++
++    static String natName(String code) {
++        if ("eim".equals(code)) return "锥形";
++        if ("edm-linear".equals(code)) return "对称(线性)";
++        if ("edm-random".equals(code)) return "对称(随机)";
++        return "未知/未探测";
++    }
++
+     private static native long nativeNew();
+     private static native String nativeStart(long handle,long sid,int base,long expires,String origin,String grant);
+     private static native void nativeClose(long handle);
+diff --git a/app/src/main/java/com/limelight/poca/AccountStreamLaunch.java b/app/src/main/java/com/limelight/poca/AccountStreamLaunch.java
+--- a/app/src/main/java/com/limelight/poca/AccountStreamLaunch.java
++++ b/app/src/main/java/com/limelight/poca/AccountStreamLaunch.java
+@@ -52,7 +52,7 @@
+                 try { address = new URI("tcp://"+route.getString("addr")); }
+                 catch (java.net.URISyntaxException e) { continue; }
+                 if (address.getHost()==null || address.getPort()<1 || address.getPort()>65535) continue;
+-                Intent intent = verify(parent,crypto,grant,new ComputerDetails.AddressTuple(address.getHost(),address.getPort()),false);
++                Intent intent = verify(parent,crypto,grant,new ComputerDetails.AddressTuple(address.getHost(),address.getPort()),false,attempt);
+                 if (intent!=null) return intent;
+             }
+             return null;
+@@ -60,13 +60,13 @@
+             // A separate grant activates UDP only when LAN actually failed. Old cert, token, and path are not reused.
+             JSONObject next = api.grant(id,fingerprint.toString(),bearer,DirectPath.PROTOCOL);
+             String local = attempt.connect(api.base,next);
+-            Intent intent = verify(parent,crypto,next,new ComputerDetails.AddressTuple(local,next.getInt("https_port")+5),true);
+-            if (intent==null) throw new IOException("P2P 通道已建立，但未能验证 Windows 串流服务或证书。未使用中继。");
++            Intent intent = verify(parent,crypto,next,new ComputerDetails.AddressTuple(local,next.getInt("https_port")+5),true,attempt);
++            if (intent==null) throw new IOException("P2P 通道已建立，但未能验证 Windows 串流服务或证书。");
+             return intent;
+         });
+     }
+     private static Intent verify(Activity parent, LimelightCryptoProvider crypto, JSONObject grant,
+-                                 ComputerDetails.AddressTuple tuple, boolean direct) throws Exception {
++                                 ComputerDetails.AddressTuple tuple, boolean direct, DirectPath attempt) throws Exception {
+         X509Certificate pin = (X509Certificate) CertificateFactory.getInstance("X.509").generateCertificate(
+                 new ByteArrayInputStream(Base64.decode(grant.getString("server_cert_der"),Base64.DEFAULT)));
+         NvHTTP http = new NvHTTP(tuple,grant.getInt("https_port"),"0123456789ABCDEF",pin,crypto,grant.getString("token"));
+@@ -78,7 +78,8 @@
+         if (app==null) throw new IOException("主机已验证，但未找到 Desktop 桌面应用");
+         Intent intent=ServerHelper.createStartIntent(parent,app,pc,"0123456789ABCDEF");
+         intent.setClass(parent, AccountGame.class);
+-        android.util.Log.i("PocaRoute", "id="+grant.getLong("session_id")+" path="+(direct?"udp-quic-direct":"lan")+" host_verified");
++        String path = direct ? (attempt != null && attempt.relayed() ? "udp-quic-relay" : "udp-quic-direct") : "lan";
++        android.util.Log.i("PocaRoute", "id="+grant.getLong("session_id")+" path="+path+" host_verified");
+         return intent.putExtra(Game.EXTRA_ACCOUNT_TICKET,grant.getString("token")).putExtra(DirectPath.PATH,direct);
+     }
+ }
+diff --git a/app/src/test/java/com/limelight/poca/DirectPathTest.java b/app/src/test/java/com/limelight/poca/DirectPathTest.java
+--- a/app/src/test/java/com/limelight/poca/DirectPathTest.java
++++ b/app/src/test/java/com/limelight/poca/DirectPathTest.java
+@@ -7,11 +7,24 @@
+ 
+ public class DirectPathTest {
+     @Test public void distinguishesNoProofFromRoundTripAndNeverEchoesNativePayload() {
+-        assertTrue(DirectPath.failureMessage("peer-unseen",72).contains("未收到"));
+-        assertTrue(DirectPath.failureMessage("peer-signed",72).contains("未确认 UDP 往返"));
+-        assertTrue(DirectPath.failureMessage("peer-verified",72).contains("QUIC"));
++        String symmetric = DirectPath.failureMessage("peer-unseen|edm-linear|edm-random",72);
++        assertTrue(symmetric.contains("未收到"));
++        assertTrue(symmetric.contains("对称型"));
++        assertTrue(symmetric.contains("中继"));
++        assertTrue(symmetric.contains("本端 NAT：对称(线性)") && symmetric.contains("对端 NAT：对称(随机)"));
++        assertTrue(DirectPath.failureMessage("peer-signed|eim|unknown",72).contains("未确认 UDP 往返"));
++        assertTrue(DirectPath.failureMessage("peer-verified|eim|eim",72).contains("QUIC"));
++        assertTrue(DirectPath.failureMessage("peer-relay-failed|eim|eim",72).contains("中继"));
+         String unknown=DirectPath.failureMessage("should-not-echo",72);
+         assertFalse(unknown.contains("should-not-echo")); assertTrue(unknown.contains("会话 72"));
++        assertTrue(DirectPath.failureMessage(null,73).contains("会话 73"));
++    }
++    @Test public void relayedPathIsReportedSeparatelyFromDirect() {
++        assertEquals("未知/未探测", DirectPath.natName("other"));
++        assertEquals("锥形", DirectPath.natName("eim"));
++        assertEquals("对称(线性)", DirectPath.natName("edm-linear"));
++        assertEquals("对称(随机)", DirectPath.natName("edm-random"));
++        assertFalse(new DirectPath(()->{}).relayed());
+     }
+     @Test public void lanSuccessNeverStartsNativeOrAsksForSecondGrant() throws Exception {
+         DirectPath path = new DirectPath(() -> fail("unexpected WAN progress"));
+@@ -28,7 +41,7 @@
+         AtomicInteger progress=new AtomicInteger(), grants=new AtomicInteger();
+         DirectPath path = new DirectPath(progress::incrementAndGet);
+         try {path.select("future-protocol",()->null,()->grants.incrementAndGet());fail();}
+-        catch(IOException expected){assertTrue(expected.getMessage().contains("未启用"));}
++        catch(IOException expected){assertTrue(expected.getMessage().contains("329"));}
+         int id=path.select(DirectPath.PROTOCOL,()->null,grants::incrementAndGet);
+         assertEquals(1,id); assertEquals(1,progress.get());
+     }

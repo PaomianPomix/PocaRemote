@@ -1,0 +1,434 @@
+diff --git a/app/build.gradle b/app/build.gradle
+index 1d627f0029e271f671473ab47d774e8e077ef257..c204bd8c2aaf750905f8860fdbc73a200f371a6c 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -11,8 +11,8 @@ android {
+         minSdk 21
+         targetSdk 36
+ 
+-        versionName "12.2-poca.toolbar.4"
+-        versionCode = 322
++        versionName "12.2-poca.toolbar.5"
++        versionCode = 324
+ 
+         // Generate native debug symbols to allow Google Play to symbolicate our native crashes
+         ndk.debugSymbolLevel = 'FULL'
+diff --git a/app/src/main/java/com/limelight/Game.java b/app/src/main/java/com/limelight/Game.java
+index d5e9832fbd51f5f4cddce1a1bcfdaa87e3b584ab..d669c6d175cad71358aecce6494ef8e9e861fdd7 100644
+--- a/app/src/main/java/com/limelight/Game.java
++++ b/app/src/main/java/com/limelight/Game.java
+@@ -2241,6 +2241,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+     // Account sessions override these hooks without changing legacy Moonlight launch semantics.
+     protected void configureSessionPreferences(PreferenceConfiguration prefs) {}
+     protected int requestedSessionOutput() { return 0; }
++    protected final void requestDisplayPrivacy(String operation) throws java.io.IOException { conn.setPrivacy(operation); }
+     public final com.limelight.poca.CaptureDisplays readSessionDisplays() throws java.io.IOException { return conn.readDisplays(); }
+     protected void streamReady() {}
+     protected void streamClosing() {}
+@@ -2265,6 +2266,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+                 handleKeyUp(new KeyEvent(KeyEvent.ACTION_UP, keyCode), true);
+     }
+     protected final boolean setLocalMute(boolean mute) { return sessionAudio != null && sessionAudio.setMuted(mute); }
++    protected final boolean hasRecentSessionFrame() { return decoderRenderer != null && decoderRenderer.hasRecentSurfaceFrame(); }
+     protected final String observedPicture() { return decoderRenderer.getObservedPicture(); }
+     protected final int observedVideoKbps() { return decoderRenderer.getObservedVideoKbps(); }
+     protected final void showSessionPerformance(boolean show) {
+diff --git a/app/src/main/java/com/limelight/binding/video/MediaCodecDecoderRenderer.java b/app/src/main/java/com/limelight/binding/video/MediaCodecDecoderRenderer.java
+index 5e260b3376786077b47854c094488e21c6f96c1b..c0e6a2da675d4fde8522c6e958efcbecb4eaf139 100644
+--- a/app/src/main/java/com/limelight/binding/video/MediaCodecDecoderRenderer.java
++++ b/app/src/main/java/com/limelight/binding/video/MediaCodecDecoderRenderer.java
+@@ -68,6 +68,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
+     private int initialWidth, initialHeight;
+     private final SessionVideoReadout sessionReadout = new SessionVideoReadout();
+     private long windowVideoBytes;
++    public boolean hasRecentSurfaceFrame() { return sessionReadout.hasRecentSurfaceFrame(SystemClock.uptimeMillis()); }
+     public String getObservedPicture() { return sessionReadout.picture(); }
+     public int getObservedVideoKbps() { return sessionReadout.kbps(SystemClock.uptimeMillis()); }
+     private void outputFormatChanged() {
+@@ -978,6 +979,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
+                     videoDecoder.releaseOutputBuffer(nextOutputBuffer, frameTimeNanos);
+ 
+                     lastRenderedFrameTimeNanos = frameTimeNanos;
++                    sessionReadout.submittedToSurface(SystemClock.uptimeMillis());
+                     activeWindowVideoStats.totalFramesRendered++;
+                 } catch (IllegalStateException ignored) {
+                     try {
+@@ -1061,6 +1063,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
+                                     videoDecoder.releaseOutputBuffer(lastIndex, System.nanoTime());
+                                 }
+ 
++                                sessionReadout.submittedToSurface(SystemClock.uptimeMillis());
++
+                                 activeWindowVideoStats.totalFramesRendered++;
+                             }
+                             else {
+diff --git a/app/src/main/java/com/limelight/binding/video/SessionVideoReadout.java b/app/src/main/java/com/limelight/binding/video/SessionVideoReadout.java
+index 321cad496293df830aec95dde5097f31a6654219..e90a95b239d072c24d8c4474d3e0322f4efa55b0 100644
+--- a/app/src/main/java/com/limelight/binding/video/SessionVideoReadout.java
++++ b/app/src/main/java/com/limelight/binding/video/SessionVideoReadout.java
+@@ -7,6 +7,12 @@ final class SessionVideoReadout {
+     private volatile String picture;
+     private volatile int rate = -1;
+     private volatile long sampleAt;
++    private volatile long lastSurfaceFrame = -1;
++    void submittedToSurface(long nowMs) { lastSurfaceFrame = nowMs; }
++    boolean hasRecentSurfaceFrame(long nowMs) {
++        long t = lastSurfaceFrame;
++        return t >= 0 && nowMs >= t && nowMs - t <= 6000;
++    }
+     String picture() { return picture; }
+     int kbps(long nowMs) { return nowMs - sampleAt > 2500 ? -1 : rate; }
+     void window(long bytes, long elapsedMs, long nowMs) {
+diff --git a/app/src/main/java/com/limelight/nvstream/NvConnection.java b/app/src/main/java/com/limelight/nvstream/NvConnection.java
+index 87e0cb5f9ad08b05050f238ab8b183f72b98407d..ec97ce8f4e42edba9cd76dffbe52ba1b99142219 100644
+--- a/app/src/main/java/com/limelight/nvstream/NvConnection.java
++++ b/app/src/main/java/com/limelight/nvstream/NvConnection.java
+@@ -54,9 +54,14 @@ public class NvConnection {
+     private volatile NvHTTP displayEndpoint; // published only by an account host advertising the extension
+ 
+     public void setRequestedOutput(int output) {
+-        if (output < 0 || output > 9999 || (output != 0 && accountTicket == null)) throw new IllegalArgumentException("output");
++        if (!com.limelight.poca.StreamProfile.validOutput(output) || (output != 0 && accountTicket == null)) throw new IllegalArgumentException("output");
+         context.requestedOutput = output;
+     }
++    public void setPrivacy(String operation) throws IOException {
++        NvHTTP endpoint=displayEndpoint;
++        if(endpoint==null || context.requestedOutput!=com.limelight.poca.StreamProfile.VIRTUAL) throw CaptureDisplays.unavailable(409);
++        endpoint.requestPocaPrivacy(operation);
++    }
+     public CaptureDisplays readDisplays() throws IOException {
+         NvHTTP endpoint = displayEndpoint;
+         return endpoint == null ? null : endpoint.readPocaDisplays();
+@@ -239,6 +244,7 @@ public class NvConnection {
+ 
+         String serverInfo = h.getServerInfo(true);
+         displayEndpoint = h.accountDisplaysAvailable(serverInfo) ? h : null;
++        if (context.requestedOutput == com.limelight.poca.StreamProfile.VIRTUAL && !h.supportsVirtual(serverInfo)) throw new HostHttpResponseException(409,"Host does not support virtual capture");
+         if (context.requestedOutput != 0 && displayEndpoint == null) {
+             throw new HostHttpResponseException(409, "Host does not support explicit capture output selection");
+         }
+diff --git a/app/src/main/java/com/limelight/nvstream/http/NvHTTP.java b/app/src/main/java/com/limelight/nvstream/http/NvHTTP.java
+index 7f352688c87b680c85bbf62ec56b5ff8bf459c28..0453fa77c32e4f759248297b8dd708f452e1fa37 100644
+--- a/app/src/main/java/com/limelight/nvstream/http/NvHTTP.java
++++ b/app/src/main/java/com/limelight/nvstream/http/NvHTTP.java
+@@ -327,7 +327,19 @@ public class NvHTTP {
+ 
+     static CaptureDisplays decodePocaDisplays(String xml) throws IOException, XmlPullParserException {
+         return CaptureDisplays.parse(getXmlString(xml, "PocaCurrent", true), getXmlString(xml, "PocaWidth", true),
+-                getXmlString(xml, "PocaHeight", true), getXmlString(xml, "PocaOutputs", true));
++                getXmlString(xml, "PocaHeight", true), getXmlString(xml, "PocaOutputs", true),
++                getXmlString(xml, "PocaVirtualState", false),getXmlString(xml, "PocaPrivacyAllowed", false));
++    }
++
++    public boolean supportsVirtual(String serverInfo) throws IOException, XmlPullParserException {
++        return accountTicket != null && "1".equals(getXmlString(serverInfo,"PocaVirtualVersion",false));
++    }
++    public void requestPocaPrivacy(String operation) throws IOException {
++        if (accountTicket == null || serverCert == null || httpsPort <= 0) throw CaptureDisplays.unavailable(401);
++        try (ResponseBody body=openHttpConnection(httpClientShortConnectTimeout,getHttpsUrl(true),"pocaprivacy","enabled="+operation)) {
++            if (body.source().request(8193) || !"accepted".equals(getXmlString(body.string(),"PocaPrivacyRequest",true))) throw CaptureDisplays.unavailable(0);
++        } catch (HostHttpResponseException e) {throw CaptureDisplays.unavailable(e.getErrorCode());}
++          catch (XmlPullParserException | RuntimeException e) {throw CaptureDisplays.unavailable(0);}
+     }
+ 
+     public CaptureDisplays readPocaDisplays() throws IOException {
+@@ -483,6 +495,7 @@ public class NvHTTP {
+                 throw new IOException("Refusing to send an account ticket to another endpoint");
+             }
+             requestBuilder.header("X-Poca-Token", accountTicket);
++            if ("pocaprivacy".equals(path)) requestBuilder.post(okhttp3.RequestBody.create(null, new byte[0]));
+         }
+ 
+         Request request = requestBuilder.build();
+@@ -836,7 +849,7 @@ public class NvHTTP {
+         String xmlStr = openHttpConnectionToString(httpClientLongConnectNoReadTimeout, getHttpsUrl(true), verb,
+             "appid=" + appId +
+             "&mode=" + context.negotiatedWidth + "x" + context.negotiatedHeight + "x" + fps +
+-            (accountTicket != null && context.requestedOutput > 0 ? "&pocaOutput=" + context.requestedOutput : "") +
++            (accountTicket != null && context.requestedOutput == com.limelight.poca.StreamProfile.VIRTUAL ? "&pocaVirtual=1" : accountTicket != null && context.requestedOutput > 0 ? "&pocaOutput=" + context.requestedOutput : "") +
+             "&additionalStates=1&sops=" + (enableSops ? 1 : 0) +
+             "&rikey="+bytesToHex(context.riKey.getEncoded()) +
+             "&rikeyid="+context.riKeyId +
+diff --git a/app/src/main/java/com/limelight/poca/AccountGame.java b/app/src/main/java/com/limelight/poca/AccountGame.java
+index 07a6fc51ec8f76c8adda1cd7617bef44625243e7..2e06795f6e3938ab22c8078793a11e7ca5d243a7 100644
+--- a/app/src/main/java/com/limelight/poca/AccountGame.java
++++ b/app/src/main/java/com/limelight/poca/AccountGame.java
+@@ -17,6 +17,16 @@ public final class AccountGame extends Game implements SessionToolbar.Actions {
+     private StreamProfile profile;
+     private SessionToolbar toolbar;
+     private boolean muted, perf, switching;
++    private final java.util.concurrent.ScheduledExecutorService privacyTimer=java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
++    private final PrivacyRenewal privacyRenewal = new PrivacyRenewal();
++    private volatile boolean foreground;
++    @Override protected void onResume(){super.onResume();foreground=true;}
++    @Override public void setSessionPrivacy(boolean on) throws java.io.IOException {
++        long request = privacyRenewal.stopRenewing(); // Even if an OFF request is lost, the Windows lease must expire.
++        if(on && (!foreground || !hasRecentSessionFrame() || observedPicture()==null)) throw CaptureDisplays.unavailable(409);
++        requestDisplayPrivacy(on?"1":"0");
++        if (on && foreground && hasRecentSessionFrame()) privacyRenewal.allowAfterAck(request);
++    }
+     private int targetKbps;
+     private String targetPicture;
+ 
+@@ -33,7 +43,12 @@ public final class AccountGame extends Game implements SessionToolbar.Actions {
+     @Override protected boolean initiallyMuted() { return muted; }
+     @Override protected void streamReady() {
+         if (isFinishing() || isDestroyed()) return;
+-        if (toolbar == null) toolbar = new SessionToolbar((FrameLayout)findViewById(R.id.surfaceView).getParent(),this);
++        if (toolbar == null) {
++            toolbar = new SessionToolbar((FrameLayout)findViewById(R.id.surfaceView).getParent(),this);
++            if(profile.output==StreamProfile.VIRTUAL) privacyTimer.scheduleWithFixedDelay(()->{
++                if(foreground && privacyRenewal.enabled() && hasRecentSessionFrame()) try { requestDisplayPrivacy("keep"); } catch(java.io.IOException ignored) { /* guard restores on timeout; keep never enables privacy */ }
++            },3,3,java.util.concurrent.TimeUnit.SECONDS);
++        }
+         toolbar.visible(!pip());
+     }
+     @Override protected void streamError(boolean accessDenied) {
+@@ -50,12 +65,13 @@ public final class AccountGame extends Game implements SessionToolbar.Actions {
+         setToolsVisible(!pip() && !switching && streamIsConnected());
+     }
+     @Override protected void onPause() {
++        foreground=false;
+         if (toolbar != null) toolbar.close();
+         super.onPause();
+     }
+-    @Override protected void streamClosing() { setToolsVisible(false); }
++    @Override protected void streamClosing() { privacyRenewal.stopRenewing(); setToolsVisible(false); }
+     @Override protected void onStop() { setToolsVisible(false); super.onStop(); }
+-    @Override protected void onDestroy() { if (toolbar!=null) { toolbar.detach(); toolbar=null; } super.onDestroy(); }
++    @Override protected void onDestroy() { privacyRenewal.stopRenewing();privacyTimer.shutdownNow(); if (toolbar!=null) { toolbar.detach(); toolbar=null; } super.onDestroy(); }
+     @Override public StreamProfile profile() { return profile; }
+     @Override public String metrics() {
+         String picture=observedPicture(); int kbps=observedVideoKbps();
+@@ -77,12 +93,12 @@ public final class AccountGame extends Game implements SessionToolbar.Actions {
+     }
+     @Override public void apply(StreamProfile next) { changeProfile(next, 0); }
+     @Override public void selectDisplay(int observed, int target) {
+-        if (target != observed) changeProfile(profile.withOutput(target), observed);
++        if (target != observed || profile.output == StreamProfile.VIRTUAL && target == 0) changeProfile(profile.withOutput(target), observed);
+     }
+     private void changeProfile(StreamProfile next, int observed) {
+         if (switching || !streamIsConnected() || profile.matches(next)) return;
+         switching=true; setToolsVisible(false);
+-        Toast.makeText(this,observed == 0 ? "正在用新画质重新连接…" : "正在重新连接到显示器 " + next.output + "…",Toast.LENGTH_SHORT).show();
++        Toast.makeText(this,next.output == StreamProfile.VIRTUAL ? "正在连接虚拟屏…" : next.output == 0 && profile.output == StreamProfile.VIRTUAL ? "正在还原并连接原桌面…" : observed == 0 ? "正在用新画质重新连接…" : "正在重新连接到显示器 " + next.output + "…",Toast.LENGTH_SHORT).show();
+         // Do not return CHANGE until native cleanup has finished; the next grant replaces the old one.
+         stopConnection(() -> {
+             setResult(AccountStreamActivity.CHANGE,new Intent().putExtra(AccountStreamActivity.SIZE,next.size)
+diff --git a/app/src/main/java/com/limelight/poca/AccountStreamActivity.java b/app/src/main/java/com/limelight/poca/AccountStreamActivity.java
+index cf2ea452ab722e5df03b5e5900600f786c7a97ec..cd00b0fbe4f72bbf2ab7be703d2f3043a96a166a 100644
+--- a/app/src/main/java/com/limelight/poca/AccountStreamActivity.java
++++ b/app/src/main/java/com/limelight/poca/AccountStreamActivity.java
+@@ -117,7 +117,7 @@ public class AccountStreamActivity extends Activity {
+         if (result == CHANGE && data != null) {
+             int size = data.getIntExtra(SIZE, -1), rate = data.getIntExtra(RATE, -1);
+             int output=data.getIntExtra(OUTPUT,0), observed=data.getIntExtra(OBSERVED,0);
+-            if (output < 0 || output > 9999 || observed < 0 || observed > 9999 || size < 0 || size >= StreamProfile.sizes() || rate < 0 || rate >= StreamProfile.rates()) { finish(); return; }
++            if (!StreamProfile.validOutput(output) || observed < 0 || observed > 9999 || size < 0 || size >= StreamProfile.sizes() || rate < 0 || rate >= StreamProfile.rates()) { finish(); return; }
+             StreamProfile next = new StreamProfile(size, rate, output);
+             if (!trial.change(next, observed)) { finish(); return; }
+             muted = data.getBooleanExtra(MUTED, false); performance = data.getBooleanExtra(PERF, false);
+diff --git a/app/src/main/java/com/limelight/poca/CaptureDisplays.java b/app/src/main/java/com/limelight/poca/CaptureDisplays.java
+index 88d1188f698536e6228634b333af5d1cfa03f59f..80983ee45b063a6d73c5dc1b5dcefe80b3aff092 100644
+--- a/app/src/main/java/com/limelight/poca/CaptureDisplays.java
++++ b/app/src/main/java/com/limelight/poca/CaptureDisplays.java
+@@ -10,7 +10,12 @@ import java.util.TreeSet;
+ public final class CaptureDisplays {
+     public final int current, width, height;
+     public final List<Integer> outputs;
+-    private CaptureDisplays(int current, int width, int height, TreeSet<Integer> outputs) {
++    public final String virtualState;
++    public final boolean privacyAllowed;
++    public boolean managed() { return "virtual".equals(virtualState) || "private".equals(virtualState); }
++    private CaptureDisplays(int current, int width, int height, TreeSet<Integer> outputs, String state, boolean mayHide) {
++        virtualState = "ready".equals(state) || "virtual".equals(state) || "private".equals(state) || "denied".equals(state) || "unavailable".equals(state) ? state : "unsupported";
++        privacyAllowed = managed() && mayHide;
+         this.current=current; this.width=width; this.height=height;
+         this.outputs=Collections.unmodifiableList(new ArrayList<>(outputs));
+     }
+@@ -37,6 +42,9 @@ public final class CaptureDisplays {
+         return value;
+     }
+     public static CaptureDisplays parse(String current, String width, String height, String csv) throws Failure {
++        return parse(current,width,height,csv,null,null);
++    }
++    public static CaptureDisplays parse(String current, String width, String height, String csv, String state, String allow) throws Failure {
+         int active=number(current,9999), w=number(width,65535), h=number(height,65535);
+         if (csv==null || csv.length()>640) throw unavailable(0);
+         String[] ids=csv.split(",",-1);
+@@ -44,6 +52,6 @@ public final class CaptureDisplays {
+         TreeSet<Integer> outputs=new TreeSet<>();
+         for (String id : ids) if (!outputs.add(number(id,9999))) throw unavailable(0);
+         if (!outputs.contains(active)) throw unavailable(0);
+-        return new CaptureDisplays(active,w,h,outputs);
++        return new CaptureDisplays(active,w,h,outputs,state,"1".equals(allow));
+     }
+ }
+diff --git a/app/src/main/java/com/limelight/poca/PrivacyRenewal.java b/app/src/main/java/com/limelight/poca/PrivacyRenewal.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..e1623d9dffb6d19cd64767a8a8a6a4e930f1c3ab
+--- /dev/null
++++ b/app/src/main/java/com/limelight/poca/PrivacyRenewal.java
+@@ -0,0 +1,18 @@
++package com.limelight.poca;
++
++/** A stop is effective locally before any network reply. A late enable ACK cannot revive a closed session. */
++final class PrivacyRenewal {
++    private long generation;
++    private boolean enabled;
++
++    synchronized long stopRenewing() {
++        enabled = false;
++        return ++generation;
++    }
++
++    synchronized void allowAfterAck(long request) {
++        if (generation == request) enabled = true;
++    }
++
++    synchronized boolean enabled() { return enabled; }
++}
+diff --git a/app/src/main/java/com/limelight/poca/SessionToolbar.java b/app/src/main/java/com/limelight/poca/SessionToolbar.java
+index b6e7de1f58ff021e7e04f36a700e876a330bda0b..ce7bfcf25765ecb25c0c671208012d8783371d17 100644
+--- a/app/src/main/java/com/limelight/poca/SessionToolbar.java
++++ b/app/src/main/java/com/limelight/poca/SessionToolbar.java
+@@ -41,6 +41,7 @@ final class SessionToolbar {
+         void togglePerf();
+         void apply(StreamProfile profile);
+         default CaptureDisplays readSessionDisplays() throws IOException { return null; }
++        default void setSessionPrivacy(boolean on) throws IOException { throw CaptureDisplays.unavailable(403); }
+         default void selectDisplay(int observed, int target) { apply(profile().withOutput(target)); }
+     }
+     private final FrameLayout frame;
+@@ -151,6 +152,15 @@ final class SessionToolbar {
+     private boolean viewing(Dialog dialog, int generation) {
+         return panel == dialog && dialog.isShowing() && generation == displayGeneration && handle.isShown();
+     }
++    // A POST ack is not the state: read the observed topology again after the transition.
++    private void setPrivacy(Dialog dialog, LinearLayout section, boolean enable) {
++        cancelDisplays();final int serial=displayGeneration;section.removeAllViews();
++        TextView status=label(section,"正在等待 Windows 确认…",14,0xffb8daed);
++        displayQuery=displayIO.submit(()->{
++            try { actions.setSessionPrivacy(enable);main.postDelayed(()->{if(viewing(dialog,serial)) showDisplays(dialog,section);},800); }
++            catch (IOException e) { main.post(()->{if(viewing(dialog,serial)){status.setText("未能确认更改，请刷新查看实际状态。");button(section,"刷新屏幕状态",()->showDisplays(dialog,section));}}); }
++        });
++    }
+     private void showDisplays(Dialog dialog, LinearLayout section) {
+         if (panel != dialog || !dialog.isShowing()) return;
+         cancelDisplays();
+@@ -174,7 +184,20 @@ final class SessionToolbar {
+                 } else {
+                     String current="当前采集：显示器 "+observed.current+" · "+observed.width+" × "+observed.height;
+                     message.setText(observed.outputs.size()==1 ? current+"\n仅一块可采集屏幕，无需切换。" : current);
+-                    for (int target : observed.outputs) if (target != observed.current) {
++                    if (observed.managed()) {
++                        boolean hidden="private".equals(observed.virtualState);
++                        message.setText(current+(hidden?"\n隐私屏已开启：Windows 当前仅输出到虚拟屏。":"\n虚拟屏已连接，物理桌面仍可见。"));
++                        if (hidden) button(section,"关闭隐私屏 · 恢复物理输出",()->setPrivacy(dialog,section,false));
++                        else if(observed.privacyAllowed) button(section,"开启隐私屏",()->new android.app.AlertDialog.Builder(frame.getContext())
++                            .setMessage("确认手机上已看到虚拟桌面？开启后电脑的物理显示器将无画面。本机可按 Ctrl+Alt+Shift+F11 恢复。")
++                            .setNegativeButton("取消",null).setPositiveButton("确认开启",(d,w)->{if(viewing(dialog,request))setPrivacy(dialog,section,true);}).show());
++                        else label(section,"本机未开放隐私屏，或紧急恢复快捷键不可用。",13,0xffb8daed);
++                        button(section,"退出虚拟屏 · 恢复原桌面",()->{close();actions.selectDisplay(0,0);});
++                    } else if ("ready".equals(observed.virtualState)) {
++                        button(section,"连接虚拟屏 · 短暂重连",()->{close();actions.selectDisplay(observed.current,StreamProfile.VIRTUAL);});
++                    } else if ("unavailable".equals(observed.virtualState)) label(section,"虚拟屏不可用：请在 Windows 本机检查专用显示驱动和启动选项。",13,0xffb8daed);
++                    else if("denied".equals(observed.virtualState)) label(section,"当前账号授权不允许虚拟屏或隐私屏。",13,0xffb8daed);
++                    for (int target : observed.outputs) if (!observed.managed() && target != observed.current) {
+                         button(section,"切到显示器 "+target+" · 短暂重连",() -> {
+                             if (!viewing(dialog,request)) return;
+                             close(); actions.selectDisplay(observed.current,target);
+@@ -229,7 +252,7 @@ final class SessionToolbar {
+         Runnable changed=() -> apply.setEnabled(size != actions.profile().size || rate != actions.profile().rate);
+         picker(box,"分辨率",sizes,size,i->{size=i;changed.run();}); picker(box,"目标码率",rates,rate,i->{rate=i;changed.run();});
+         box.addView(apply); apply.setOnClickListener(v -> { StreamProfile next=actions.profile().withQuality(size,rate); close(); actions.apply(next); });
+-        label(box,"仅更改本次会话，不修改全局设置。虚拟屏和隐私屏尚未提供。",13,0xffb9c7d5);
++        label(box,"画质设置仅用于本次会话；应用后短暂重连。虚拟屏和隐私屏在「切换屏幕」中。",13,0xffb9c7d5);
+         button(box,"收起工具栏",this::close);
+         dialog.setContentView(scroll); dialog.setCanceledOnTouchOutside(true);
+         Window w=dialog.getWindow(); w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT)); w.setDimAmount(.20f);
+diff --git a/app/src/main/java/com/limelight/poca/StreamProfile.java b/app/src/main/java/com/limelight/poca/StreamProfile.java
+index 16dd038b48a21dbe3b78173566c4a28c5058a372..d5378f111c826738bf40d8521f16f314828fbb42 100644
+--- a/app/src/main/java/com/limelight/poca/StreamProfile.java
++++ b/app/src/main/java/com/limelight/poca/StreamProfile.java
+@@ -5,12 +5,14 @@ public final class StreamProfile {
+     private static final int[] WIDTH = {0, 1280, 1920, 2560, 3840};
+     private static final int[] HEIGHT = {0, 720, 1080, 1440, 2160};
+     private static final int[] KBPS = {0, 5000, 10000, 20000, 40000, 80000};
++    public static final int VIRTUAL = -2; // policy selector; never sent to the host as a DISPLAY number
++    public static boolean validOutput(int n) { return n == VIRTUAL || (n >= 0 && n <= 9999); }
+     public static final StreamProfile INITIAL = new StreamProfile(0, 0);
+     public final int size, rate, output; // output is a Windows DISPLAY number; 0 follows the host default.
+ 
+     public StreamProfile(int size, int rate) { this(size, rate, 0); }
+     public StreamProfile(int size, int rate, int output) {
+-        if (output < 0 || output > 9999 || size < 0 || size >= WIDTH.length || rate < 0 || rate >= KBPS.length)
++        if (!validOutput(output) || size < 0 || size >= WIDTH.length || rate < 0 || rate >= KBPS.length)
+             throw new IllegalArgumentException("Invalid session profile");
+         this.size = size;
+         this.rate = rate;
+@@ -33,7 +35,7 @@ public final class StreamProfile {
+         boolean change(StreamProfile next) { return change(next, 0); }
+         boolean change(StreamProfile next, int observedBeforeSwitch) {
+             if (current.matches(next)) return false;
+-            previous = observedBeforeSwitch > 0 && current.output != next.output ? current.withOutput(observedBeforeSwitch) : current;
++            previous = current.output != VIRTUAL && observedBeforeSwitch > 0 && current.output != next.output ? current.withOutput(observedBeforeSwitch) : current;
+             current = next;
+             return true;
+         }
+diff --git a/app/src/test/java/com/limelight/binding/video/SessionVideoReadoutTest.java b/app/src/test/java/com/limelight/binding/video/SessionVideoReadoutTest.java
+index c54257fa8a5ff9e62a2bb8510dac8c90a6f23112..5199fabe7861ae36525700717878f9b290f9ba16 100644
+--- a/app/src/test/java/com/limelight/binding/video/SessionVideoReadoutTest.java
++++ b/app/src/test/java/com/limelight/binding/video/SessionVideoReadoutTest.java
+@@ -11,6 +11,13 @@ import static org.junit.Assert.*;
+ @RunWith(RobolectricTestRunner.class)
+ @Config(sdk=28, application=Application.class)
+ public class SessionVideoReadoutTest {
++    @org.junit.Test public void decoderFormatIsNotProofOfASurfaceFrame() {
++        SessionVideoReadout view=new SessionVideoReadout();
++        org.junit.Assert.assertFalse(view.hasRecentSurfaceFrame(0));
++        view.submittedToSurface(20);
++        org.junit.Assert.assertTrue(view.hasRecentSurfaceFrame(6020));
++        org.junit.Assert.assertFalse(view.hasRecentSurfaceFrame(6021));
++    }
+     @Test public void reportsDecodedCropNotMacroblockPaddingOrRequestedSize() {
+         SessionVideoReadout readout=new SessionVideoReadout(); assertNull(readout.picture());
+         MediaFormat f=MediaFormat.createVideoFormat("video/avc",1920,1088);
+diff --git a/app/src/test/java/com/limelight/poca/SessionToolbarTest.java b/app/src/test/java/com/limelight/poca/SessionToolbarTest.java
+index 9908b242555b0b05fc4aadd11199742e52a4d486..01608227d28fdfc909a7779130b872abedd95dbb 100644
+--- a/app/src/test/java/com/limelight/poca/SessionToolbarTest.java
++++ b/app/src/test/java/com/limelight/poca/SessionToolbarTest.java
+@@ -39,6 +39,33 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+     private volatile java.util.concurrent.CountDownLatch block, entered, finished;
+     private volatile int reads;
+     private int prior;
++    private volatile int privacyCalls;
++    @Override public void setSessionPrivacy(boolean on) { privacyCalls++; }
++    @Test public void readyProviderUsesPolicySelectorRatherThanWindowsNumber() throws Exception {
++        screens=CaptureDisplays.parse("1","1920","1080","1","ready","0"); View card=open();find(card,"切换屏幕").performClick();
++        awaitLabel(card,"连接虚拟屏 · 短暂重连").performClick();assertEquals(StreamProfile.VIRTUAL,applied.output);assertEquals(0,privacyCalls);
++    }
++    @Test public void failedDisableAndLateEnableCannotExtendPrivacy() {
++        PrivacyRenewal renewal = new PrivacyRenewal();
++        long first = renewal.stopRenewing(); renewal.allowAfterAck(first); assertTrue(renewal.enabled());
++        renewal.stopRenewing(); // The disabling POST has not arrived (or failed).
++        assertFalse(renewal.enabled()); renewal.allowAfterAck(first); assertFalse(renewal.enabled());
++        long pending = renewal.stopRenewing(); renewal.stopRenewing(); // Stream/activity closed before the reply.
++        renewal.allowAfterAck(pending); assertFalse(renewal.enabled());
++    }
++    @Test public void privacyRequiresAnObservedVirtualDesktopAndExplicitConfirmation() throws Exception {
++        screens=CaptureDisplays.parse("7","1920","1080","7,1","virtual","1");View card=open();find(card,"切换屏幕").performClick();
++        awaitLabel(card,"开启隐私屏").performClick();shadowOf(Looper.getMainLooper()).idle();
++        android.app.AlertDialog confirm=(android.app.AlertDialog)ShadowDialog.getLatestDialog();assertTrue(confirm.isShowing());assertEquals(0,privacyCalls);
++        confirm.getButton(android.app.AlertDialog.BUTTON_NEGATIVE).performClick();assertEquals(0,privacyCalls);assertNull(find(card,"切到显示器 1 · 短暂重连"));
++    }
++    @Test public void unknownOrDeniedStateNeverOffersPrivacyAndRevertNeverUsesAnExpiredNumber() throws Exception {
++        assertFalse(CaptureDisplays.parse("1","800","600","1","future","1").privacyAllowed);
++        screens=CaptureDisplays.parse("1","800","600","1","denied","1");View card=open();find(card,"切换屏幕").performClick();
++        awaitLabel(card,"当前账号授权不允许虚拟屏或隐私屏。");assertNull(find(card,"开启隐私屏"));assertNull(find(card,"连接虚拟屏 · 短暂重连"));
++        StreamProfile.Trial t=new StreamProfile.Trial();assertTrue(t.change(new StreamProfile(1,1,StreamProfile.VIRTUAL),4));
++        assertTrue(t.change(new StreamProfile(1,1,0),7));assertTrue(t.restore());assertEquals(StreamProfile.VIRTUAL,t.current.output);
++    }
+     private StreamProfile initial=StreamProfile.INITIAL;
+     @Override public CaptureDisplays readSessionDisplays() throws java.io.IOException {
+         reads++;

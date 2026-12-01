@@ -1,0 +1,852 @@
+diff --git a/src/platform/windows/display.h b/src/platform/windows/display.h
+index 8f5e9a7..e260758 100644
+--- a/src/platform/windows/display.h
++++ b/src/platform/windows/display.h
+@@ -4,6 +4,10 @@
+  */
+ #pragma once
+ 
++// standard includes
++#include <cstdint>
++#include <optional>
++
+ // platform includes
+ #include <d3d11.h>
+ #include <d3d11_4.h>
+@@ -194,21 +198,35 @@ namespace platf::dxgi {
+     linear,  ///< Linear scRGB input; apply the sRGB curve.
+     perceptual_quantizer,  ///< Linear scRGB input; encode with the Rec. 2100 PQ curve.
+     gamma_encoded,  ///< Input is already sRGB gamma-encoded; apply no transfer curve.
++    tonemap,  ///< Linear HDR scRGB input; map it into the SDR signal for an SDR client.
+   };
+ 
+   /**
+    * @brief Select the transfer handling for FP16 capture conversion.
+    *
+-   * HDR displays use the PQ shaders when the output format has them and the linear shaders otherwise,
+-   * regardless of `gamma_encoded_sdr`. SDR displays use the linear shaders unless the
+-   * `fp16_sdr_gamma_encoded` option is enabled, in which case no transfer curve is applied.
++   * HDR streams use the PQ shaders when the output format has them and the linear shaders
++   * otherwise. SDR streams from an HDR display use the tone-mapping shaders, which preserve the
++   * display's SDR reference white and roll off the HDR highlights instead of clipping them. SDR
++   * displays use the linear shaders unless the `fp16_sdr_gamma_encoded` option is enabled, in which
++   * case no transfer curve is applied.
+    *
+    * @param format Output surface format of the encoder.
+-   * @param hdr Whether the display uses an HDR (ST 2084) color space.
++   * @param display_hdr Whether the captured display uses an HDR (ST 2084) color space.
++   * @param stream_hdr Whether the encoded stream carries HDR (Rec. 2020 + PQ) video.
+    * @param gamma_encoded_sdr Whether the `fp16_sdr_gamma_encoded` option is enabled.
+    * @return Transfer handling for the FP16 conversion shaders.
+    */
+-  fp16_transfer_e select_fp16_transfer(DXGI_FORMAT format, bool hdr, bool gamma_encoded_sdr);
++  fp16_transfer_e select_fp16_transfer(DXGI_FORMAT format, bool display_hdr, bool stream_hdr, bool gamma_encoded_sdr);
++
++  /**
++   * @brief Convert a DISPLAYCONFIG_SDR_WHITE_LEVEL value to nits.
++   *
++   * The display reports SDR reference white as a multiple of 80 nits, scaled by 1000.
++   *
++   * @param level Raw value reported by DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL.
++   * @return SDR reference white in nits, or 0 when the display reported no usable value.
++   */
++  float sdr_white_nits_from_level(std::uint32_t level);
+ 
+   class hwdevice_t;
+ 
+@@ -472,6 +490,15 @@ namespace platf::dxgi {
+      * @return True when HDR metadata was written to `metadata`.
+      */
+     bool get_hdr_metadata(SS_HDR_METADATA &metadata) override;
++    /**
++     * @brief Report the luminance this display renders SDR content at while HDR is active.
++     *
++     * SDR content composited by Windows sits at this level inside the scRGB capture, so HDR to SDR
++     * tone mapping needs it to put SDR content back on its original code values.
++     *
++     * @return SDR reference white in nits, or `std::nullopt` when the display does not report one.
++     */
++    std::optional<float> sdr_white_level_nits();
+ 
+     /**
+      * @brief Convert a DXGI format enum to a diagnostic string.
+diff --git a/src/platform/windows/display_base.cpp b/src/platform/windows/display_base.cpp
+index 5d4d2ab..1654088 100644
+--- a/src/platform/windows/display_base.cpp
++++ b/src/platform/windows/display_base.cpp
+@@ -5,8 +5,12 @@
+ // standard includes
+ #include <array>
+ #include <cmath>
++#include <cstdint>
++#include <cwchar>
++#include <optional>
+ #include <thread>
+ #include <utility>
++#include <vector>
+ 
+ // platform includes
+ #include <initguid.h>
+@@ -841,6 +845,65 @@ namespace platf::dxgi {
+     return true;
+   }
+ 
++  /**
++   * @brief Convert a DISPLAYCONFIG_SDR_WHITE_LEVEL value to nits.
++   *
++   * @param level Raw value reported by DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL.
++   * @return SDR reference white in nits, or 0 when the display reported no level.
++   */
++  float sdr_white_nits_from_level(std::uint32_t level) {
++    // The display reports SDR reference white as a multiple of 80 nits, scaled by 1000.
++    return static_cast<float>(level) / 1000.0f * ::video::scrgb_reference_white_nits;
++  }
++
++  /**
++   * @brief Report the luminance this display renders SDR content at while HDR is active.
++   *
++   * @return SDR reference white in nits, or `std::nullopt` when the display does not report one.
++   */
++  std::optional<float> display_base_t::sdr_white_level_nits() {
++    DXGI_OUTPUT_DESC desc {};
++    if (FAILED(output->GetDesc(&desc))) {
++      return std::nullopt;
++    }
++
++    // The SDR white level is a property of the display configuration target, so first find the
++    // active path whose source is the GDI display this DXGI output captures.
++    UINT32 path_count = 0;
++    UINT32 mode_count = 0;
++    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &path_count, &mode_count) != ERROR_SUCCESS) {
++      return std::nullopt;
++    }
++
++    std::vector<DISPLAYCONFIG_PATH_INFO> paths(path_count);
++    std::vector<DISPLAYCONFIG_MODE_INFO> modes(mode_count);
++    if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &path_count, paths.data(), &mode_count, modes.data(), nullptr) != ERROR_SUCCESS) {
++      return std::nullopt;
++    }
++
++    for (UINT32 i = 0; i < path_count; ++i) {
++      DISPLAYCONFIG_SOURCE_DEVICE_NAME source {};
++      source.header = {DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, sizeof(source), paths[i].sourceInfo.adapterId, paths[i].sourceInfo.id};
++      if (DisplayConfigGetDeviceInfo(&source.header) != ERROR_SUCCESS) {
++        continue;
++      }
++      if (wcscmp(source.viewGdiDeviceName, desc.DeviceName) != 0) {
++        continue;
++      }
++
++      DISPLAYCONFIG_SDR_WHITE_LEVEL white_level {};
++      white_level.header = {DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL, sizeof(white_level), paths[i].targetInfo.adapterId, paths[i].targetInfo.id};
++      if (DisplayConfigGetDeviceInfo(&white_level.header) != ERROR_SUCCESS) {
++        return std::nullopt;
++      }
++
++      const auto nits = sdr_white_nits_from_level(white_level.SDRWhiteLevel);
++      return nits > 0.0f ? std::optional<float> {nits} : std::nullopt;
++    }
++
++    return std::nullopt;
++  }
++
+   /**
+    * @brief Names for DXGI_FORMAT values used in diagnostic logging.
+    */
+diff --git a/src/platform/windows/display_vram.cpp b/src/platform/windows/display_vram.cpp
+index 917c5c3..602e893 100644
+--- a/src/platform/windows/display_vram.cpp
++++ b/src/platform/windows/display_vram.cpp
+@@ -129,33 +129,62 @@ namespace platf::dxgi {
+   blob_t convert_yuv420_packed_uv_type0_ps_hlsl;  ///< Convert yuv420 packed uv type0 ps hlsl.
+   blob_t convert_yuv420_packed_uv_type0_ps_linear_hlsl;  ///< Convert yuv420 packed uv type0 ps linear hlsl.
+   blob_t convert_yuv420_packed_uv_type0_ps_perceptual_quantizer_hlsl;  ///< Convert yuv420 packed uv type0 ps perceptual quantizer hlsl.
++  blob_t convert_yuv420_packed_uv_type0_ps_tonemap_hlsl;  ///< Convert yuv420 packed uv type0 ps tonemap hlsl.
+   blob_t convert_yuv420_packed_uv_type0_vs_hlsl;  ///< Convert yuv420 packed uv type0 vs hlsl.
+   blob_t convert_yuv420_packed_uv_type0s_ps_hlsl;  ///< Convert yuv420 packed uv type0s ps hlsl.
+   blob_t convert_yuv420_packed_uv_type0s_ps_linear_hlsl;  ///< Convert yuv420 packed uv type0s ps linear hlsl.
+   blob_t convert_yuv420_packed_uv_type0s_ps_perceptual_quantizer_hlsl;  ///< Convert yuv420 packed uv type0s ps perceptual quantizer hlsl.
++  blob_t convert_yuv420_packed_uv_type0s_ps_tonemap_hlsl;  ///< Convert yuv420 packed uv type0s ps tonemap hlsl.
+   blob_t convert_yuv420_packed_uv_type0s_vs_hlsl;  ///< Convert yuv420 packed uv type0s vs hlsl.
+   blob_t convert_yuv420_planar_y_ps_hlsl;  ///< Convert yuv420 planar y ps hlsl.
+   blob_t convert_yuv420_planar_y_ps_linear_hlsl;  ///< Convert yuv420 planar y ps linear hlsl.
+   blob_t convert_yuv420_planar_y_ps_perceptual_quantizer_hlsl;  ///< Convert yuv420 planar y ps perceptual quantizer hlsl.
++  blob_t convert_yuv420_planar_y_ps_tonemap_hlsl;  ///< Convert yuv420 planar y ps tonemap hlsl.
+   blob_t convert_yuv420_planar_y_vs_hlsl;  ///< Convert yuv420 planar y vs hlsl.
+   blob_t convert_yuv444_packed_ayuv_ps_hlsl;  ///< Convert YUV444 packed ayuv ps hlsl.
+   blob_t convert_yuv444_packed_ayuv_ps_linear_hlsl;  ///< Convert YUV444 packed ayuv ps linear hlsl.
++  blob_t convert_yuv444_packed_ayuv_ps_tonemap_hlsl;  ///< Convert YUV444 packed ayuv ps tonemap hlsl.
+   blob_t convert_yuv444_packed_vs_hlsl;  ///< Convert YUV444 packed vs hlsl.
+   blob_t convert_yuv444_planar_ps_hlsl;  ///< Convert YUV444 planar ps hlsl.
+   blob_t convert_yuv444_planar_ps_linear_hlsl;  ///< Convert YUV444 planar ps linear hlsl.
+   blob_t convert_yuv444_planar_ps_perceptual_quantizer_hlsl;  ///< Convert YUV444 planar ps perceptual quantizer hlsl.
++  blob_t convert_yuv444_planar_ps_tonemap_hlsl;  ///< Convert YUV444 planar ps tonemap hlsl.
+   blob_t convert_yuv444_packed_y410_ps_hlsl;  ///< Convert YUV444 packed y410 ps hlsl.
+   blob_t convert_yuv444_packed_y410_ps_linear_hlsl;  ///< Convert YUV444 packed y410 ps linear hlsl.
+   blob_t convert_yuv444_packed_y410_ps_perceptual_quantizer_hlsl;  ///< Convert YUV444 packed y410 ps perceptual quantizer hlsl.
++  blob_t convert_yuv444_packed_y410_ps_tonemap_hlsl;  ///< Convert YUV444 packed y410 ps tonemap hlsl.
+   blob_t convert_yuv444_planar_vs_hlsl;  ///< Convert YUV444 planar vs hlsl.
+   blob_t cursor_ps_hlsl;  ///< Cursor ps hlsl.
+   blob_t cursor_ps_normalize_white_hlsl;  ///< Cursor ps normalize white hlsl.
+   blob_t cursor_vs_hlsl;  ///< Cursor vs hlsl.
+ 
+-  fp16_transfer_e select_fp16_transfer(DXGI_FORMAT format, bool hdr, bool gamma_encoded_sdr) {
++  /**
++   * @brief Report whether the optional scRGB to SDR tone-mapping shaders were compiled.
++   *
++   * These shaders live in the assets directory, which can lag behind a binary that was deployed on
++   * its own. A missing shader keeps the previous clipped capture instead of failing the session.
++   *
++   * @return True when every tone-mapping pixel shader is available.
++   */
++  bool tonemap_shaders_available() {
++    return convert_yuv420_planar_y_ps_tonemap_hlsl &&
++           convert_yuv420_packed_uv_type0_ps_tonemap_hlsl &&
++           convert_yuv420_packed_uv_type0s_ps_tonemap_hlsl &&
++           convert_yuv444_planar_ps_tonemap_hlsl &&
++           convert_yuv444_packed_ayuv_ps_tonemap_hlsl &&
++           convert_yuv444_packed_y410_ps_tonemap_hlsl;
++  }
++
++  fp16_transfer_e select_fp16_transfer(DXGI_FORMAT format, bool display_hdr, bool stream_hdr, bool gamma_encoded_sdr) {
+     using enum fp16_transfer_e;
+ 
+-    if (hdr) {
++    if (display_hdr) {
++      if (!stream_hdr) {
++        // The capture is HDR but the client asked for SDR, so the highlights have to be mapped into
++        // the SDR signal instead of clipped.
++        return tonemap;
++      }
++
+       // NV12 and AYUV have no PQ shaders, so HDR captures fall back to the linear shaders
+       const bool has_pq_shaders = format == DXGI_FORMAT_P010 || format == DXGI_FORMAT_R16_UINT || format == DXGI_FORMAT_Y410;
+       return has_pq_shaders ? perceptual_quantizer : linear;
+@@ -596,9 +625,10 @@ namespace platf::dxgi {
+      * @param frame_texture Frame texture.
+      * @param width Frame or display width in pixels.
+      * @param height Frame or display height in pixels.
++     * @param colorspace Colorimetry the encoder expects for this stream.
+      * @return 0 when output resources are initialized; nonzero on D3D failure.
+      */
+-    int init_output(ID3D11Texture2D *frame_texture, int width, int height) {
++    int init_output(ID3D11Texture2D *frame_texture, int width, int height, const ::video::sunshine_colorspace_t &colorspace) {
+       // The underlying frame pool owns the texture, so we must reference it for ourselves
+       frame_texture->AddRef();
+       output_texture.reset(frame_texture);
+@@ -622,18 +652,48 @@ namespace platf::dxgi {
+ 
+       const bool downscaling = display->width > width || display->height > height;
+ 
+-      const auto fp16_transfer = select_fp16_transfer(format, display->is_hdr(), config::video.fp16_sdr_gamma_encoded);
++      auto fp16_transfer = select_fp16_transfer(format, display->is_hdr(), ::video::colorspace_is_hdr(colorspace), config::video.fp16_sdr_gamma_encoded);
++      if (fp16_transfer == fp16_transfer_e::tonemap && !tonemap_shaders_available()) {
++        BOOST_LOG(warning) << "HDR to SDR tone-mapping shaders are missing from " SUNSHINE_SHADERS_DIR ", falling back to clipped SDR capture"sv;
++        fp16_transfer = fp16_transfer_e::linear;
++      }
+       if (fp16_transfer == fp16_transfer_e::gamma_encoded) {
+         BOOST_LOG(info) << "Treating FP16 SDR capture as gamma-encoded (fp16_sdr_gamma_encoded)"sv;
+       }
+ 
++      if (fp16_transfer == fp16_transfer_e::tonemap) {
++        const auto sdr_white_nits = display->sdr_white_level_nits();
++        if (sdr_white_nits) {
++          BOOST_LOG(info) << "Mapping HDR display output to SDR (SDR reference white "sv << *sdr_white_nits << " nits)"sv;
++        } else {
++          BOOST_LOG(warning) << "Display did not report an SDR reference white level, mapping HDR display output to SDR with the "sv
++                             << ::video::default_sdr_white_nits << " nit default"sv;
++        }
++
++        const auto tone_map = ::video::make_scrgb_to_sdr_constants({
++          .sdr_white_nits = sdr_white_nits.value_or(::video::default_sdr_white_nits),
++          .target_rec2020 = colorspace.colorspace == ::video::colorspace_e::bt2020sdr,
++        });
++
++        auto tone_map_buffer = make_buffer(device.get(), tone_map);
++        if (!tone_map_buffer) {
++          BOOST_LOG(error) << "Failed to create HDR to SDR tone mapping constant buffer"sv;
++          return -1;
++        }
++
++        device_ctx->PSSetConstantBuffers(1, 1, &tone_map_buffer);
++        this->tone_map_buffer = std::move(tone_map_buffer);
++      }
++
+       // Formats without PQ shaders pass their linear shader as perceptual_quantizer, which is never selected for them
+-      auto fp16_ps = [fp16_transfer](blob_t &gamma_encoded, blob_t &linear, blob_t &perceptual_quantizer) -> blob_t & {
++      auto fp16_ps = [fp16_transfer](blob_t &gamma_encoded, blob_t &linear, blob_t &perceptual_quantizer, blob_t &tonemap) -> blob_t & {
+         switch (fp16_transfer) {
+           case fp16_transfer_e::gamma_encoded:
+             return gamma_encoded;
+           case fp16_transfer_e::perceptual_quantizer:
+             return perceptual_quantizer;
++          case fp16_transfer_e::tonemap:
++            return tonemap;
+           default:
+             return linear;
+         }
+@@ -644,15 +704,15 @@ namespace platf::dxgi {
+           // Semi-planar 8-bit YUV 4:2:0
+           create_vertex_shader_helper(convert_yuv420_planar_y_vs_hlsl, convert_Y_or_YUV_vs);
+           create_pixel_shader_helper(convert_yuv420_planar_y_ps_hlsl, convert_Y_or_YUV_ps);
+-          create_pixel_shader_helper(fp16_ps(convert_yuv420_planar_y_ps_hlsl, convert_yuv420_planar_y_ps_linear_hlsl, convert_yuv420_planar_y_ps_linear_hlsl), convert_Y_or_YUV_fp16_ps);
++          create_pixel_shader_helper(fp16_ps(convert_yuv420_planar_y_ps_hlsl, convert_yuv420_planar_y_ps_linear_hlsl, convert_yuv420_planar_y_ps_linear_hlsl, convert_yuv420_planar_y_ps_tonemap_hlsl), convert_Y_or_YUV_fp16_ps);
+           if (downscaling) {
+             create_vertex_shader_helper(convert_yuv420_packed_uv_type0s_vs_hlsl, convert_UV_vs);
+             create_pixel_shader_helper(convert_yuv420_packed_uv_type0s_ps_hlsl, convert_UV_ps);
+-            create_pixel_shader_helper(fp16_ps(convert_yuv420_packed_uv_type0s_ps_hlsl, convert_yuv420_packed_uv_type0s_ps_linear_hlsl, convert_yuv420_packed_uv_type0s_ps_linear_hlsl), convert_UV_fp16_ps);
++            create_pixel_shader_helper(fp16_ps(convert_yuv420_packed_uv_type0s_ps_hlsl, convert_yuv420_packed_uv_type0s_ps_linear_hlsl, convert_yuv420_packed_uv_type0s_ps_linear_hlsl, convert_yuv420_packed_uv_type0s_ps_tonemap_hlsl), convert_UV_fp16_ps);
+           } else {
+             create_vertex_shader_helper(convert_yuv420_packed_uv_type0_vs_hlsl, convert_UV_vs);
+             create_pixel_shader_helper(convert_yuv420_packed_uv_type0_ps_hlsl, convert_UV_ps);
+-            create_pixel_shader_helper(fp16_ps(convert_yuv420_packed_uv_type0_ps_hlsl, convert_yuv420_packed_uv_type0_ps_linear_hlsl, convert_yuv420_packed_uv_type0_ps_linear_hlsl), convert_UV_fp16_ps);
++            create_pixel_shader_helper(fp16_ps(convert_yuv420_packed_uv_type0_ps_hlsl, convert_yuv420_packed_uv_type0_ps_linear_hlsl, convert_yuv420_packed_uv_type0_ps_linear_hlsl, convert_yuv420_packed_uv_type0_ps_tonemap_hlsl), convert_UV_fp16_ps);
+           }
+           break;
+ 
+@@ -660,15 +720,15 @@ namespace platf::dxgi {
+           // Semi-planar 16-bit YUV 4:2:0, 10 most significant bits store the value
+           create_vertex_shader_helper(convert_yuv420_planar_y_vs_hlsl, convert_Y_or_YUV_vs);
+           create_pixel_shader_helper(convert_yuv420_planar_y_ps_hlsl, convert_Y_or_YUV_ps);
+-          create_pixel_shader_helper(fp16_ps(convert_yuv420_planar_y_ps_hlsl, convert_yuv420_planar_y_ps_linear_hlsl, convert_yuv420_planar_y_ps_perceptual_quantizer_hlsl), convert_Y_or_YUV_fp16_ps);
++          create_pixel_shader_helper(fp16_ps(convert_yuv420_planar_y_ps_hlsl, convert_yuv420_planar_y_ps_linear_hlsl, convert_yuv420_planar_y_ps_perceptual_quantizer_hlsl, convert_yuv420_planar_y_ps_tonemap_hlsl), convert_Y_or_YUV_fp16_ps);
+           if (downscaling) {
+             create_vertex_shader_helper(convert_yuv420_packed_uv_type0s_vs_hlsl, convert_UV_vs);
+             create_pixel_shader_helper(convert_yuv420_packed_uv_type0s_ps_hlsl, convert_UV_ps);
+-            create_pixel_shader_helper(fp16_ps(convert_yuv420_packed_uv_type0s_ps_hlsl, convert_yuv420_packed_uv_type0s_ps_linear_hlsl, convert_yuv420_packed_uv_type0s_ps_perceptual_quantizer_hlsl), convert_UV_fp16_ps);
++            create_pixel_shader_helper(fp16_ps(convert_yuv420_packed_uv_type0s_ps_hlsl, convert_yuv420_packed_uv_type0s_ps_linear_hlsl, convert_yuv420_packed_uv_type0s_ps_perceptual_quantizer_hlsl, convert_yuv420_packed_uv_type0s_ps_tonemap_hlsl), convert_UV_fp16_ps);
+           } else {
+             create_vertex_shader_helper(convert_yuv420_packed_uv_type0_vs_hlsl, convert_UV_vs);
+             create_pixel_shader_helper(convert_yuv420_packed_uv_type0_ps_hlsl, convert_UV_ps);
+-            create_pixel_shader_helper(fp16_ps(convert_yuv420_packed_uv_type0_ps_hlsl, convert_yuv420_packed_uv_type0_ps_linear_hlsl, convert_yuv420_packed_uv_type0_ps_perceptual_quantizer_hlsl), convert_UV_fp16_ps);
++            create_pixel_shader_helper(fp16_ps(convert_yuv420_packed_uv_type0_ps_hlsl, convert_yuv420_packed_uv_type0_ps_linear_hlsl, convert_yuv420_packed_uv_type0_ps_perceptual_quantizer_hlsl, convert_yuv420_packed_uv_type0_ps_tonemap_hlsl), convert_UV_fp16_ps);
+           }
+           break;
+ 
+@@ -676,21 +736,21 @@ namespace platf::dxgi {
+           // Planar 16-bit YUV 4:4:4, 10 most significant bits store the value
+           create_vertex_shader_helper(convert_yuv444_planar_vs_hlsl, convert_Y_or_YUV_vs);
+           create_pixel_shader_helper(convert_yuv444_planar_ps_hlsl, convert_Y_or_YUV_ps);
+-          create_pixel_shader_helper(fp16_ps(convert_yuv444_planar_ps_hlsl, convert_yuv444_planar_ps_linear_hlsl, convert_yuv444_planar_ps_perceptual_quantizer_hlsl), convert_Y_or_YUV_fp16_ps);
++          create_pixel_shader_helper(fp16_ps(convert_yuv444_planar_ps_hlsl, convert_yuv444_planar_ps_linear_hlsl, convert_yuv444_planar_ps_perceptual_quantizer_hlsl, convert_yuv444_planar_ps_tonemap_hlsl), convert_Y_or_YUV_fp16_ps);
+           break;
+ 
+         case DXGI_FORMAT_AYUV:
+           // Packed 8-bit YUV 4:4:4
+           create_vertex_shader_helper(convert_yuv444_packed_vs_hlsl, convert_Y_or_YUV_vs);
+           create_pixel_shader_helper(convert_yuv444_packed_ayuv_ps_hlsl, convert_Y_or_YUV_ps);
+-          create_pixel_shader_helper(fp16_ps(convert_yuv444_packed_ayuv_ps_hlsl, convert_yuv444_packed_ayuv_ps_linear_hlsl, convert_yuv444_packed_ayuv_ps_linear_hlsl), convert_Y_or_YUV_fp16_ps);
++          create_pixel_shader_helper(fp16_ps(convert_yuv444_packed_ayuv_ps_hlsl, convert_yuv444_packed_ayuv_ps_linear_hlsl, convert_yuv444_packed_ayuv_ps_linear_hlsl, convert_yuv444_packed_ayuv_ps_tonemap_hlsl), convert_Y_or_YUV_fp16_ps);
+           break;
+ 
+         case DXGI_FORMAT_Y410:
+           // Packed 10-bit YUV 4:4:4
+           create_vertex_shader_helper(convert_yuv444_packed_vs_hlsl, convert_Y_or_YUV_vs);
+           create_pixel_shader_helper(convert_yuv444_packed_y410_ps_hlsl, convert_Y_or_YUV_ps);
+-          create_pixel_shader_helper(fp16_ps(convert_yuv444_packed_y410_ps_hlsl, convert_yuv444_packed_y410_ps_linear_hlsl, convert_yuv444_packed_y410_ps_perceptual_quantizer_hlsl), convert_Y_or_YUV_fp16_ps);
++          create_pixel_shader_helper(fp16_ps(convert_yuv444_packed_y410_ps_hlsl, convert_yuv444_packed_y410_ps_linear_hlsl, convert_yuv444_packed_y410_ps_perceptual_quantizer_hlsl, convert_yuv444_packed_y410_ps_tonemap_hlsl), convert_Y_or_YUV_fp16_ps);
+           break;
+ 
+         default:
+@@ -1070,6 +1130,7 @@ namespace platf::dxgi {
+ 
+     buf_t subsample_offset;  ///< Subsample offset.
+     buf_t color_matrix;  ///< Color matrix.
++    buf_t tone_map_buffer;  ///< HDR to SDR tone-mapping constants read by the FP16 conversion shaders.
+ 
+     blend_t blend_disable;  ///< Blend disable.
+     sampler_state_t sampler_linear;  ///< Sampler linear.
+@@ -1228,7 +1289,7 @@ namespace platf::dxgi {
+         frame_texture = (ID3D11Texture2D *) new_frame->data[0];
+       }
+ 
+-      return base.init_output(frame_texture, new_frame->width, new_frame->height);
++      return base.init_output(frame_texture, new_frame->width, new_frame->height, colorspace);
+     }
+ 
+   private:
+@@ -1291,7 +1352,7 @@ namespace platf::dxgi {
+       }
+ 
+       base.apply_colorspace(encoder_colorspace);
+-      return base.init_output(nvenc_d3d->get_input_texture(), client_config.width, client_config.height) == 0;
++      return base.init_output(nvenc_d3d->get_input_texture(), client_config.width, client_config.height, encoder_colorspace) == 0;
+     }
+ 
+     /**
+@@ -1812,7 +1873,7 @@ namespace platf::dxgi {
+       device_ctx->VSSetConstantBuffers(2, 1, &rotation);
+     }
+ 
+-    if (config.dynamicRange && is_hdr()) {
++    if (is_hdr()) {
+       // This shader will normalize scRGB white levels to a user-defined white level
+       status = device->CreatePixelShader(cursor_ps_normalize_white_hlsl->GetBufferPointer(), cursor_ps_normalize_white_hlsl->GetBufferSize(), nullptr, &cursor_ps);
+       if (status) {
+@@ -1820,10 +1881,15 @@ namespace platf::dxgi {
+         return -1;
+       }
+ 
+-      // Use a 300 nit target for the mouse cursor. We should really get
+-      // the user's SDR white level in nits, but there is no API that
+-      // provides that information to Win32 apps.
+-      std::array<float, 16 / sizeof(float)> white_multiplier_data {300.0f / 80.f};  // aligned to 16-byte
++      // The cursor texture is sRGB-encoded, so its white must be scaled to the white level the
++      // stream is encoded against. HDR streams get a fixed bright cursor, while an SDR stream from
++      // an HDR display is tone mapped, so the cursor follows SDR reference white to stay white.
++      float cursor_white_nits = 300.0f;
++      if (!config.dynamicRange) {
++        cursor_white_nits = sdr_white_level_nits().value_or(::video::default_sdr_white_nits);
++      }
++
++      std::array<float, 16 / sizeof(float)> white_multiplier_data {cursor_white_nits / ::video::scrgb_reference_white_nits};  // aligned to 16-byte
+       auto white_multiplier = make_buffer(device.get(), white_multiplier_data);
+       if (!white_multiplier) {
+         BOOST_LOG(warning) << "Failed to create cursor blending (normalized white) white multiplier constant buffer";
+@@ -2195,6 +2261,22 @@ namespace platf::dxgi {
+     compile_pixel_shader_helper(cursor_ps_normalize_white);
+     compile_vertex_shader_helper(cursor_vs);
+ 
++    // The tone-mapping shaders ship with the assets directory, which can lag behind a binary that
++    // was deployed on its own. Missing ones disable the mapping instead of preventing startup.
++    auto compile_optional_pixel_shader = [](blob_t &shader, LPCSTR file) {
++      shader = compile_pixel_shader(file);
++      if (!shader) {
++        BOOST_LOG(warning) << "Missing shader "sv << file << ", HDR to SDR tone mapping is unavailable"sv;
++      }
++    };
++
++    compile_optional_pixel_shader(convert_yuv420_packed_uv_type0_ps_tonemap_hlsl, SUNSHINE_SHADERS_DIR "/convert_yuv420_packed_uv_type0_ps_tonemap.hlsl");
++    compile_optional_pixel_shader(convert_yuv420_packed_uv_type0s_ps_tonemap_hlsl, SUNSHINE_SHADERS_DIR "/convert_yuv420_packed_uv_type0s_ps_tonemap.hlsl");
++    compile_optional_pixel_shader(convert_yuv420_planar_y_ps_tonemap_hlsl, SUNSHINE_SHADERS_DIR "/convert_yuv420_planar_y_ps_tonemap.hlsl");
++    compile_optional_pixel_shader(convert_yuv444_packed_ayuv_ps_tonemap_hlsl, SUNSHINE_SHADERS_DIR "/convert_yuv444_packed_ayuv_ps_tonemap.hlsl");
++    compile_optional_pixel_shader(convert_yuv444_planar_ps_tonemap_hlsl, SUNSHINE_SHADERS_DIR "/convert_yuv444_planar_ps_tonemap.hlsl");
++    compile_optional_pixel_shader(convert_yuv444_packed_y410_ps_tonemap_hlsl, SUNSHINE_SHADERS_DIR "/convert_yuv444_packed_y410_ps_tonemap.hlsl");
++
+     BOOST_LOG(info) << "Compiled shaders"sv;
+ 
+ #undef compile_vertex_shader_helper
+diff --git a/src/video_colorspace.cpp b/src/video_colorspace.cpp
+index 5479a77..7a15e2b 100644
+--- a/src/video_colorspace.cpp
++++ b/src/video_colorspace.cpp
+@@ -5,7 +5,9 @@
+ // this include
+ #include "video_colorspace.h"
+ 
++#include <algorithm>
+ #include <array>
++#include <cmath>
+ 
+ // local includes
+ #include "logging.h"
+@@ -151,6 +153,31 @@ namespace video {
+     return avcodec_colorspace;
+   }
+ 
++  /**
++   * @brief Build the shader constants that map HDR scRGB captures into an SDR signal.
++   *
++   * @param params Display SDR reference white level and target primaries for this stream.
++   * @return Constant buffer payload for the scRGB to SDR shaders.
++   */
++  scrgb_to_sdr_constants_t make_scrgb_to_sdr_constants(const scrgb_to_sdr_params_t &params) {
++    scrgb_to_sdr_constants_t constants {};
++
++    // Windows reports the luminance SDR content is composited at on an HDR display, which varies
++    // with the user's brightness slider. A missing or nonsensical report must not move the whole
++    // image off range, so fall back to the nominal desktop level and clamp the accepted range.
++    const float sdr_white_nits = std::isfinite(params.sdr_white_nits) && params.sdr_white_nits > 0.0f ?
++                                   std::clamp(params.sdr_white_nits, min_sdr_white_nits, max_sdr_white_nits) :
++                                   default_sdr_white_nits;
++
++    // scRGB defines 1.0 as 80 nits, so this scale puts SDR reference white back on 1.0 and lets the
++    // shader treat everything above it as HDR highlight.
++    constants.curve[0] = scrgb_reference_white_nits / sdr_white_nits;
++    constants.curve[1] = scrgb_to_sdr_knee;
++    constants.primaries[0] = params.target_rec2020 ? 1.0f : 0.0f;
++
++    return constants;
++  }
++
+   /**
+    * @brief Select static RGB-to-YUV conversion vectors for the requested colorspace and range.
+    * @note Unknown colorspaces fall back to Rec. 709.
+diff --git a/src/video_colorspace.h b/src/video_colorspace.h
+index 0d047d1..11df44a 100644
+--- a/src/video_colorspace.h
++++ b/src/video_colorspace.h
+@@ -78,6 +78,60 @@ namespace video {
+    */
+   avcodec_colorspace_t avcodec_colorspace_from_sunshine_colorspace(const sunshine_colorspace_t &sunshine_colorspace);
+ 
++  /**
++   * @brief Luminance that scRGB defines for a nominal reference white.
++   */
++  inline constexpr float scrgb_reference_white_nits = 80.0f;
++
++  /**
++   * @brief SDR reference white assumed when the display does not report its own.
++   */
++  inline constexpr float default_sdr_white_nits = 200.0f;
++
++  /**
++   * @brief Smallest SDR reference white level accepted from the display.
++   */
++  inline constexpr float min_sdr_white_nits = 80.0f;
++
++  /**
++   * @brief Largest SDR reference white level accepted from the display.
++   */
++  inline constexpr float max_sdr_white_nits = 1000.0f;
++
++  /**
++   * @brief scRGB level, relative to SDR reference white, where the tone-mapping shoulder starts.
++   */
++  inline constexpr float scrgb_to_sdr_knee = 0.8f;
++
++  /**
++   * @brief Inputs for the scRGB to SDR tone-mapping shader constants.
++   */
++  struct scrgb_to_sdr_params_t {
++    float sdr_white_nits = default_sdr_white_nits;  ///< Luminance the display renders SDR reference white at.
++    bool target_rec2020 = false;  ///< Whether the encoded stream uses Rec. 2020 primaries.
++  };
++
++  /**
++   * @brief Constant buffer payload read by the scRGB to SDR tone-mapping shaders.
++   */
++  struct alignas(16) scrgb_to_sdr_constants_t {
++    std::array<float, 4> curve;  ///< x = scRGB to SDR reference white scale, y = shoulder knee.
++    std::array<float, 4> primaries;  ///< x = 1 when the shader must output Rec. 2020 primaries.
++  };
++
++  /**
++   * @brief Build the shader constants that map HDR scRGB captures into an SDR signal.
++   *
++   * The curve scale converts linear scRGB luminance to multiples of SDR reference white, so SDR
++   * content keeps its code values instead of clipping. The knee is the level where the shader
++   * stops passing values through and starts compressing the remaining HDR highlights into the top
++   * of the SDR range.
++   *
++   * @param params Display SDR reference white level and target primaries for this stream.
++   * @return Constant buffer payload for the scRGB to SDR shaders.
++   */
++  scrgb_to_sdr_constants_t make_scrgb_to_sdr_constants(const scrgb_to_sdr_params_t &params);
++
+   /**
+    * @brief Pair of Sunshine and AVCodec colorimetry descriptions.
+    */
+diff --git a/src_assets/windows/assets/shaders/directx/convert_yuv420_packed_uv_type0_ps_tonemap.hlsl b/src_assets/windows/assets/shaders/directx/convert_yuv420_packed_uv_type0_ps_tonemap.hlsl
+new file mode 100644
+index 0000000..4af438b
+--- /dev/null
++++ b/src_assets/windows/assets/shaders/directx/convert_yuv420_packed_uv_type0_ps_tonemap.hlsl
+@@ -0,0 +1,5 @@
++#include "include/convert_tonemap_base.hlsl"
++
++#define LEFT_SUBSAMPLING
++
++#include "include/convert_yuv420_packed_uv_ps_base.hlsl"
+diff --git a/src_assets/windows/assets/shaders/directx/convert_yuv420_packed_uv_type0s_ps_tonemap.hlsl b/src_assets/windows/assets/shaders/directx/convert_yuv420_packed_uv_type0s_ps_tonemap.hlsl
+new file mode 100644
+index 0000000..cef042d
+--- /dev/null
++++ b/src_assets/windows/assets/shaders/directx/convert_yuv420_packed_uv_type0s_ps_tonemap.hlsl
+@@ -0,0 +1,5 @@
++#include "include/convert_tonemap_base.hlsl"
++
++#define LEFT_SUBSAMPLING_SCALE
++
++#include "include/convert_yuv420_packed_uv_ps_base.hlsl"
+diff --git a/src_assets/windows/assets/shaders/directx/convert_yuv420_planar_y_ps_tonemap.hlsl b/src_assets/windows/assets/shaders/directx/convert_yuv420_planar_y_ps_tonemap.hlsl
+new file mode 100644
+index 0000000..bc24063
+--- /dev/null
++++ b/src_assets/windows/assets/shaders/directx/convert_yuv420_planar_y_ps_tonemap.hlsl
+@@ -0,0 +1,3 @@
++#include "include/convert_tonemap_base.hlsl"
++
++#include "include/convert_yuv420_planar_y_ps_base.hlsl"
+diff --git a/src_assets/windows/assets/shaders/directx/convert_yuv444_packed_ayuv_ps_tonemap.hlsl b/src_assets/windows/assets/shaders/directx/convert_yuv444_packed_ayuv_ps_tonemap.hlsl
+new file mode 100644
+index 0000000..99b7fef
+--- /dev/null
++++ b/src_assets/windows/assets/shaders/directx/convert_yuv444_packed_ayuv_ps_tonemap.hlsl
+@@ -0,0 +1,3 @@
++#include "include/convert_tonemap_base.hlsl"
++
++#include "include/convert_yuv444_ps_base.hlsl"
+diff --git a/src_assets/windows/assets/shaders/directx/convert_yuv444_packed_y410_ps_tonemap.hlsl b/src_assets/windows/assets/shaders/directx/convert_yuv444_packed_y410_ps_tonemap.hlsl
+new file mode 100644
+index 0000000..9854e4d
+--- /dev/null
++++ b/src_assets/windows/assets/shaders/directx/convert_yuv444_packed_y410_ps_tonemap.hlsl
+@@ -0,0 +1,4 @@
++#include "include/convert_tonemap_base.hlsl"
++
++#define Y410
++#include "include/convert_yuv444_ps_base.hlsl"
+diff --git a/src_assets/windows/assets/shaders/directx/convert_yuv444_planar_ps_tonemap.hlsl b/src_assets/windows/assets/shaders/directx/convert_yuv444_planar_ps_tonemap.hlsl
+new file mode 100644
+index 0000000..d901076
+--- /dev/null
++++ b/src_assets/windows/assets/shaders/directx/convert_yuv444_planar_ps_tonemap.hlsl
+@@ -0,0 +1,4 @@
++#include "include/convert_tonemap_base.hlsl"
++
++#define PLANAR_VIEWPORTS
++#include "include/convert_yuv444_ps_base.hlsl"
+diff --git a/src_assets/windows/assets/shaders/directx/include/convert_tonemap_base.hlsl b/src_assets/windows/assets/shaders/directx/include/convert_tonemap_base.hlsl
+new file mode 100644
+index 0000000..23e48d0
+--- /dev/null
++++ b/src_assets/windows/assets/shaders/directx/include/convert_tonemap_base.hlsl
+@@ -0,0 +1,35 @@
++#include "include/common.hlsl"
++
++// Written by d3d_base_encode_device_t::init_output() from video::make_scrgb_to_sdr_constants().
++cbuffer tone_map_cbuffer : register(b1) {
++    float4 tone_map_curve;      // x = scRGB to SDR reference white scale, y = shoulder knee
++    float4 tone_map_primaries;  // x = 1 when the output must use Rec. 2020 primaries
++};
++
++// Map a linear scRGB color into the SDR signal. SDR reference white lands on 1.0 and everything
++// above the knee is compressed into the remaining headroom with a continuous exponential shoulder,
++// so HDR highlights roll off instead of clipping the whole frame to white.
++float3 scRGBToSDR(float3 rgb, float4 curve)
++{
++    float knee = curve.y;
++    float tau = 1.0 - knee;
++
++    rgb = max(rgb * curve.x, 0.0);
++
++    float3 over = max(rgb - knee, 0.0);
++    rgb = min(rgb, knee) + tau * (1.0 - exp(-over / tau));
++
++    return saturate(rgb);
++}
++
++float3 CONVERT_FUNCTION(float3 input)
++{
++    float3 rgb = input;
++
++    if (tone_map_primaries.x > 0.5) {
++        // scRGB uses Rec. 709 primaries, but the encoder expects the stream's primaries.
++        rgb = Rec709toRec2020(rgb);
++    }
++
++    return ApplySRGBCurve(scRGBToSDR(rgb, tone_map_curve));
++}
+diff --git a/tests/unit/platform/windows/test_display_vram.cpp b/tests/unit/platform/windows/test_display_vram.cpp
+index c8b6b3d..271b9b6 100644
+--- a/tests/unit/platform/windows/test_display_vram.cpp
++++ b/tests/unit/platform/windows/test_display_vram.cpp
+@@ -113,30 +113,30 @@ using platf::dxgi::fp16_transfer_e;
+ using platf::dxgi::select_fp16_transfer;
+ 
+ /**
+- * @brief Encoder output format, HDR state, option state, and expected FP16 transfer.
++ * @brief Encoder output format, display HDR state, stream HDR state, option state, and expected FP16 transfer.
+  */
+-using Fp16TransferParam = std::tuple<DXGI_FORMAT, bool, bool, fp16_transfer_e>;
++using Fp16TransferParam = std::tuple<DXGI_FORMAT, bool, bool, bool, fp16_transfer_e>;
+ 
+ /**
+- * @brief Parameterized coverage for every output format with HDR and the opt-in option toggled.
++ * @brief Parameterized coverage for every output format with the display and stream HDR states toggled.
+  */
+ struct Fp16TransferTest: testing::TestWithParam<Fp16TransferParam> {};
+ 
+ TEST_P(Fp16TransferTest, SelectsExpectedTransfer) {
+-  const auto &[format, hdr, gamma_encoded_sdr, expected] = GetParam();
++  const auto &[format, display_hdr, stream_hdr, gamma_encoded_sdr, expected] = GetParam();
+ 
+-  EXPECT_EQ(expected, select_fp16_transfer(format, hdr, gamma_encoded_sdr));
++  EXPECT_EQ(expected, select_fp16_transfer(format, display_hdr, stream_hdr, gamma_encoded_sdr));
+ }
+ 
+ INSTANTIATE_TEST_SUITE_P(
+   LinearSdrByDefault,
+   Fp16TransferTest,
+   testing::Values(
+-    Fp16TransferParam {DXGI_FORMAT_NV12, false, false, fp16_transfer_e::linear},
+-    Fp16TransferParam {DXGI_FORMAT_P010, false, false, fp16_transfer_e::linear},
+-    Fp16TransferParam {DXGI_FORMAT_R16_UINT, false, false, fp16_transfer_e::linear},
+-    Fp16TransferParam {DXGI_FORMAT_AYUV, false, false, fp16_transfer_e::linear},
+-    Fp16TransferParam {DXGI_FORMAT_Y410, false, false, fp16_transfer_e::linear}
++    Fp16TransferParam {DXGI_FORMAT_NV12, false, false, false, fp16_transfer_e::linear},
++    Fp16TransferParam {DXGI_FORMAT_P010, false, false, false, fp16_transfer_e::linear},
++    Fp16TransferParam {DXGI_FORMAT_R16_UINT, false, false, false, fp16_transfer_e::linear},
++    Fp16TransferParam {DXGI_FORMAT_AYUV, false, false, false, fp16_transfer_e::linear},
++    Fp16TransferParam {DXGI_FORMAT_Y410, false, false, false, fp16_transfer_e::linear}
+   )
+ );
+ 
+@@ -144,28 +144,78 @@ INSTANTIATE_TEST_SUITE_P(
+   GammaEncodedSdrWhenEnabled,
+   Fp16TransferTest,
+   testing::Values(
+-    Fp16TransferParam {DXGI_FORMAT_NV12, false, true, fp16_transfer_e::gamma_encoded},
+-    Fp16TransferParam {DXGI_FORMAT_P010, false, true, fp16_transfer_e::gamma_encoded},
+-    Fp16TransferParam {DXGI_FORMAT_R16_UINT, false, true, fp16_transfer_e::gamma_encoded},
+-    Fp16TransferParam {DXGI_FORMAT_AYUV, false, true, fp16_transfer_e::gamma_encoded},
+-    Fp16TransferParam {DXGI_FORMAT_Y410, false, true, fp16_transfer_e::gamma_encoded}
++    Fp16TransferParam {DXGI_FORMAT_NV12, false, false, true, fp16_transfer_e::gamma_encoded},
++    Fp16TransferParam {DXGI_FORMAT_P010, false, false, true, fp16_transfer_e::gamma_encoded},
++    Fp16TransferParam {DXGI_FORMAT_R16_UINT, false, false, true, fp16_transfer_e::gamma_encoded},
++    Fp16TransferParam {DXGI_FORMAT_AYUV, false, false, true, fp16_transfer_e::gamma_encoded},
++    Fp16TransferParam {DXGI_FORMAT_Y410, false, false, true, fp16_transfer_e::gamma_encoded}
+   )
+ );
+ 
+ INSTANTIATE_TEST_SUITE_P(
+-  HdrUnaffectedByOption,
++  HdrStreamUnaffectedByOption,
+   Fp16TransferTest,
+   testing::Values(
+-    Fp16TransferParam {DXGI_FORMAT_NV12, true, false, fp16_transfer_e::linear},
+-    Fp16TransferParam {DXGI_FORMAT_NV12, true, true, fp16_transfer_e::linear},
+-    Fp16TransferParam {DXGI_FORMAT_P010, true, false, fp16_transfer_e::perceptual_quantizer},
+-    Fp16TransferParam {DXGI_FORMAT_P010, true, true, fp16_transfer_e::perceptual_quantizer},
+-    Fp16TransferParam {DXGI_FORMAT_R16_UINT, true, false, fp16_transfer_e::perceptual_quantizer},
+-    Fp16TransferParam {DXGI_FORMAT_R16_UINT, true, true, fp16_transfer_e::perceptual_quantizer},
+-    Fp16TransferParam {DXGI_FORMAT_AYUV, true, false, fp16_transfer_e::linear},
+-    Fp16TransferParam {DXGI_FORMAT_AYUV, true, true, fp16_transfer_e::linear},
+-    Fp16TransferParam {DXGI_FORMAT_Y410, true, false, fp16_transfer_e::perceptual_quantizer},
+-    Fp16TransferParam {DXGI_FORMAT_Y410, true, true, fp16_transfer_e::perceptual_quantizer}
++    Fp16TransferParam {DXGI_FORMAT_NV12, true, true, false, fp16_transfer_e::linear},
++    Fp16TransferParam {DXGI_FORMAT_NV12, true, true, true, fp16_transfer_e::linear},
++    Fp16TransferParam {DXGI_FORMAT_P010, true, true, false, fp16_transfer_e::perceptual_quantizer},
++    Fp16TransferParam {DXGI_FORMAT_P010, true, true, true, fp16_transfer_e::perceptual_quantizer},
++    Fp16TransferParam {DXGI_FORMAT_R16_UINT, true, true, false, fp16_transfer_e::perceptual_quantizer},
++    Fp16TransferParam {DXGI_FORMAT_R16_UINT, true, true, true, fp16_transfer_e::perceptual_quantizer},
++    Fp16TransferParam {DXGI_FORMAT_AYUV, true, true, false, fp16_transfer_e::linear},
++    Fp16TransferParam {DXGI_FORMAT_AYUV, true, true, true, fp16_transfer_e::linear},
++    Fp16TransferParam {DXGI_FORMAT_Y410, true, true, false, fp16_transfer_e::perceptual_quantizer},
++    Fp16TransferParam {DXGI_FORMAT_Y410, true, true, true, fp16_transfer_e::perceptual_quantizer}
+   )
+ );
++
++INSTANTIATE_TEST_SUITE_P(
++  SdrStreamFromHdrDisplayIsToneMapped,
++  Fp16TransferTest,
++  testing::Values(
++    Fp16TransferParam {DXGI_FORMAT_NV12, true, false, false, fp16_transfer_e::tonemap},
++    Fp16TransferParam {DXGI_FORMAT_NV12, true, false, true, fp16_transfer_e::tonemap},
++    Fp16TransferParam {DXGI_FORMAT_P010, true, false, false, fp16_transfer_e::tonemap},
++    Fp16TransferParam {DXGI_FORMAT_P010, true, false, true, fp16_transfer_e::tonemap},
++    Fp16TransferParam {DXGI_FORMAT_R16_UINT, true, false, false, fp16_transfer_e::tonemap},
++    Fp16TransferParam {DXGI_FORMAT_R16_UINT, true, false, true, fp16_transfer_e::tonemap},
++    Fp16TransferParam {DXGI_FORMAT_AYUV, true, false, false, fp16_transfer_e::tonemap},
++    Fp16TransferParam {DXGI_FORMAT_AYUV, true, false, true, fp16_transfer_e::tonemap},
++    Fp16TransferParam {DXGI_FORMAT_Y410, true, false, false, fp16_transfer_e::tonemap},
++    Fp16TransferParam {DXGI_FORMAT_Y410, true, false, true, fp16_transfer_e::tonemap}
++  )
++);
++
++TEST(WindowsDisplayHdrTest, ConvertsReportedSdrWhiteLevelsToNits) {
++  // The display reports SDR reference white as a multiple of 80 nits, scaled by 1000.
++  EXPECT_FLOAT_EQ(0.0f, platf::dxgi::sdr_white_nits_from_level(0));
++  EXPECT_FLOAT_EQ(80.0f, platf::dxgi::sdr_white_nits_from_level(1000));
++  EXPECT_FLOAT_EQ(200.0f, platf::dxgi::sdr_white_nits_from_level(2500));
++  EXPECT_FLOAT_EQ(480.0f, platf::dxgi::sdr_white_nits_from_level(6000));
++}
++
++namespace platf::dxgi {
++  /**
++   * @brief Compile a pixel shader from the shader directory the same way the display backends do.
++   *
++   * @param file Shader file path.
++   * @return Compiled shader, or an empty blob when compilation fails.
++   */
++  blob_t compile_pixel_shader(LPCSTR file);
++}  // namespace platf::dxgi
++
++TEST(WindowsShaderTest, CompilesTheScRgbToSdrToneMappingShaders) {
++  const std::array<LPCSTR, 6> shaders {
++    SUNSHINE_SHADERS_DIR "/convert_yuv420_planar_y_ps_tonemap.hlsl",
++    SUNSHINE_SHADERS_DIR "/convert_yuv420_packed_uv_type0_ps_tonemap.hlsl",
++    SUNSHINE_SHADERS_DIR "/convert_yuv420_packed_uv_type0s_ps_tonemap.hlsl",
++    SUNSHINE_SHADERS_DIR "/convert_yuv444_planar_ps_tonemap.hlsl",
++    SUNSHINE_SHADERS_DIR "/convert_yuv444_packed_ayuv_ps_tonemap.hlsl",
++    SUNSHINE_SHADERS_DIR "/convert_yuv444_packed_y410_ps_tonemap.hlsl",
++  };
++
++  for (const auto *shader : shaders) {
++    EXPECT_TRUE(platf::dxgi::compile_pixel_shader(shader)) << shader;
++  }
++}
+ #endif
+diff --git a/tests/unit/test_video_colorspace.cpp b/tests/unit/test_video_colorspace.cpp
+index 45e1f6a..39abc5d 100644
+--- a/tests/unit/test_video_colorspace.cpp
++++ b/tests/unit/test_video_colorspace.cpp
+@@ -8,7 +8,9 @@
+ 
+ // standard includes
+ #include <array>
++#include <cmath>
+ #include <cstddef>
++#include <limits>
+ #include <tuple>
+ #include <type_traits>
+ #include <utility>
+@@ -129,3 +131,57 @@ TEST(VideoColorspaceTest, UnknownColorspaceUsesTheRec709Fallback) {
+     }
+   }
+ }
++
++/**
++ * @brief The tone-mapping constant buffer must stay 16-byte aligned and match the HLSL cbuffer layout.
++ */
++TEST(VideoColorspaceTest, PreservesScRgbToSdrConstantBufferLayout) {
++  static_assert(std::is_standard_layout_v<video::scrgb_to_sdr_constants_t>);
++  static_assert(std::is_trivially_copyable_v<video::scrgb_to_sdr_constants_t>);
++  static_assert(sizeof(video::scrgb_to_sdr_constants_t) == 32);
++  static_assert(alignof(video::scrgb_to_sdr_constants_t) == 16);
++  static_assert(offsetof(video::scrgb_to_sdr_constants_t, curve) == 0);
++  static_assert(offsetof(video::scrgb_to_sdr_constants_t, primaries) == 16);
++}
++
++TEST(VideoColorspaceTest, ScalesScRgbToTheReportedSdrWhiteLevel) {
++  const std::array cases {
++    std::pair {80.0f, 1.0f},
++    std::pair {200.0f, video::scrgb_reference_white_nits / 200.0f},
++    std::pair {480.0f, video::scrgb_reference_white_nits / 480.0f},
++    std::pair {1000.0f, video::scrgb_reference_white_nits / 1000.0f},
++  };
++
++  for (const auto &[sdr_white_nits, expected_scale] : cases) {
++    const auto constants = video::make_scrgb_to_sdr_constants({.sdr_white_nits = sdr_white_nits});
++    EXPECT_FLOAT_EQ(expected_scale, constants.curve[0]) << sdr_white_nits;
++    EXPECT_FLOAT_EQ(video::scrgb_to_sdr_knee, constants.curve[1]) << sdr_white_nits;
++    EXPECT_FLOAT_EQ(0.0f, constants.curve[2]) << sdr_white_nits;
++    EXPECT_FLOAT_EQ(0.0f, constants.curve[3]) << sdr_white_nits;
++    EXPECT_FLOAT_EQ(0.0f, constants.primaries[0]) << sdr_white_nits;
++    EXPECT_FLOAT_EQ(0.0f, constants.primaries[1]) << sdr_white_nits;
++  }
++}
++
++TEST(VideoColorspaceTest, IgnoresUnusableSdrWhiteLevelReports) {
++  const float infinity = std::numeric_limits<float>::infinity();
++  const float nan = std::numeric_limits<float>::quiet_NaN();
++  const std::array cases {
++    std::pair {0.0f, video::default_sdr_white_nits},
++    std::pair {-200.0f, video::default_sdr_white_nits},
++    std::pair {nan, video::default_sdr_white_nits},
++    std::pair {infinity, video::default_sdr_white_nits},
++    std::pair {40.0f, video::min_sdr_white_nits},
++    std::pair {5000.0f, video::max_sdr_white_nits},
++  };
++
++  for (const auto &[reported_nits, effective_nits] : cases) {
++    const auto constants = video::make_scrgb_to_sdr_constants({.sdr_white_nits = reported_nits});
++    EXPECT_FLOAT_EQ(video::scrgb_reference_white_nits / effective_nits, constants.curve[0]) << reported_nits;
++  }
++}
++
++TEST(VideoColorspaceTest, RequestsRec2020PrimariesOnlyWhenTheStreamUsesThem) {
++  EXPECT_FLOAT_EQ(1.0f, video::make_scrgb_to_sdr_constants({.target_rec2020 = true}).primaries[0]);
++  EXPECT_FLOAT_EQ(0.0f, video::make_scrgb_to_sdr_constants({.target_rec2020 = false}).primaries[0]);
++}

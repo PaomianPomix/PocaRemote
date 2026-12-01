@@ -1,0 +1,1514 @@
+diff --git a/cmake/compile_definitions/windows.cmake b/cmake/compile_definitions/windows.cmake
+index a7c18bde3d0747e65cccd4e296aac4c957c11da6..94949aca50cd567f947bde0945239b86415c3ed6 100644
+--- a/cmake/compile_definitions/windows.cmake
++++ b/cmake/compile_definitions/windows.cmake
+@@ -66,6 +66,7 @@ set(PLATFORM_TARGET_FILES
+         "${CMAKE_SOURCE_DIR}/src/platform/windows/publish.cpp"
+         "${CMAKE_SOURCE_DIR}/src/platform/windows/misc.h"
+         "${CMAKE_SOURCE_DIR}/src/platform/windows/misc.cpp"
++        "${CMAKE_SOURCE_DIR}/src/platform/windows/poca_virtual.cpp"
+         "${CMAKE_SOURCE_DIR}/src/platform/windows/input.cpp"
+         "${CMAKE_SOURCE_DIR}/src/platform/windows/display.h"
+         "${CMAKE_SOURCE_DIR}/src/platform/windows/display_base.cpp"
+diff --git a/src/nvhttp.cpp b/src/nvhttp.cpp
+index ab966e66f50d5c41502e0227f93110829b5a70d4..3030d09fb4d6f252a6ef7cc86f859244a14aedc2 100644
+--- a/src/nvhttp.cpp
++++ b/src/nvhttp.cpp
+@@ -232,7 +232,7 @@ namespace nvhttp {
+   using req_https_t = std::shared_ptr<typename SimpleWeb::ServerBase<SunshineHTTPS>::Request>;
+   // Only accessed on the single GameStream HTTPS event loop. Each account response closes its socket.
+   std::map<std::weak_ptr<req_https_t::element_type>, std::int64_t, std::owner_less<>> request_grants;  ///< Grant checked against this request's actual TLS leaf.
+-  std::weak_ptr<poca::display_report_t> display_report;  ///< Latest accepted launch; the stream owns its lifetime.
++  std::atomic<std::weak_ptr<poca::display_report_t>> display_report;  ///< Latest accepted launch; the stream owns its lifetime.
+ 
+   /**
+    * @brief Shared HTTP response object passed to redirect and discovery handlers.
+@@ -1284,6 +1284,7 @@ namespace nvhttp {
+     if constexpr (std::is_same_v<SunshineHTTPS, T>) {
+       if (poca::account_mode()) {
+         tree.put("root.PocaDisplaysVersion", 1);
++        tree.put("root.PocaVirtualVersion", 1);
+       }
+     }
+ #endif
+@@ -1458,11 +1459,29 @@ namespace nvhttp {
+     return true;
+   }
+ 
++  /** @brief Require both explicit account permissions for topology changes (old/missing scopes fail closed). */
++  bool managed_scope(const poca::session_t &g) {
++    auto yes = [&](const char *k) {
++      auto it = g.scope.find(k);
++      return it != g.scope.end() && it->second;
++    };
++    return g.session_id > 0 && yes("capture_desktop") && yes("virtual_display");
++  }
++
+   /** @brief Validate an explicit display before launching any application or changing display settings. */
+   bool prepare_display(pt::ptree &tree, const args_t &args, const poca::session_t &grant, rtsp_stream::launch_session_t &launch) {
+     const auto it = args.find("pocaOutput");
+     const bool desktop = grant.session_id > 0 && poca::allowed(grant, poca::CAP_CAPTURE_DESKTOP);
+-    if (it == args.end() && !desktop) {
++    const auto virt = args.find("pocaVirtual");
++    if (virt != args.end() && (!poca::account_mode() || !managed_scope(grant))) {
++      tree.put("root.<xmlattr>.status_code", 403);
++      return false;
++    }
++    if (virt != args.end() && (args.count("pocaVirtual") != 1 || virt->second != "1" || it != args.end())) {
++      tree.put("root.<xmlattr>.status_code", 400);
++      return false;
++    }
++    if (it == args.end() && virt == args.end() && !desktop) {
+       return true;
+     }
+     if (!desktop) {
+@@ -1481,7 +1500,16 @@ namespace nvhttp {
+         return false;
+       }
+     }
+-    auto report = std::make_shared<poca::display_report_t>(grant.session_id, wanted);
++    std::shared_ptr<poca::virtual_lease> lease;
++    if (virt != args.end()) {
++      if (rtsp_stream::session_count() != 0 || !(lease = poca::start_virtual(grant.session_id, launch.width, launch.height, launch.fps))) {
++        tree.put("root.<xmlattr>.status_code", 409);
++        tree.put("root.<xmlattr>.status_message", "Virtual display unavailable; check the local guard and dedicated detached display");
++        return false;
++      }
++      wanted = lease->output();
++    }
++    auto report = std::make_shared<poca::display_report_t>(grant.session_id, wanted, lease);
+     int unused = -1;
+     if (wanted && !report->enumerate(platf::display_names(platf::mem_type_e::dxgi), unused)) {
+       tree.put("root.<xmlattr>.status_code", 409);
+@@ -1490,7 +1518,7 @@ namespace nvhttp {
+     }
+     launch.poca_display = std::move(report);
+ #else
+-    if (it != args.end()) {
++    if (it != args.end() || virt != args.end()) {
+       tree.put("root.<xmlattr>.status_code", 400);
+       return false;
+     }
+@@ -1519,7 +1547,7 @@ namespace nvhttp {
+       tree.put("root.<xmlattr>.status_code", 403);
+       return;
+     }
+-    auto report = display_report.lock();
++    auto report = display_report.load().lock();
+     if (!report || report->grant != grant.session_id) {
+       tree.put("root.<xmlattr>.status_code", 409);
+       return;
+@@ -1541,6 +1569,58 @@ namespace nvhttp {
+     tree.put("root.PocaWidth", view.width);
+     tree.put("root.PocaHeight", view.height);
+     tree.put("root.PocaOutputs", outputs);
++#ifdef _WIN32
++    const auto lease = report->lease;
++    const bool permitted = managed_scope(grant);
++    tree.put("root.PocaVirtualState", !permitted ? "denied" : lease               ? lease->state() :
++                                                            poca::virtual_ready() ? "ready" :
++                                                                                    "unavailable");
++    tree.put("root.PocaPrivacyAllowed", permitted && lease && lease->can_hide() ? 1 : 0);
++#endif
++  }
++
++  /** @brief Request isolation or restoration for this exact live virtual capture; never accepts a target supplied by the client. */
++  void poca_privacy(resp_https_t response, req_https_t request) {
++    pt::ptree tree;
++    auto reply = util::fail_guard([&]() {
++      std::ostringstream text;
++      pt::write_xml(text, tree);
++      response->write(text.str());
++      response->close_connection_after_response = true;
++    });
++    if (!poca::account_mode()) {
++      tree.put("root.<xmlattr>.status_code", 404);
++      return;
++    }
++    poca::session_t grant;
++    if (!poca_stream_gate(tree, request, &grant)) {
++      return;
++    }
++    if (!managed_scope(grant)) {
++      tree.put("root.<xmlattr>.status_code", 403);
++      return;
++    }
++    const auto args = request->parse_query_string();
++    auto e = args.find("enabled");
++    if (args.count("enabled") != 1 || (e->second != "0" && e->second != "1" && e->second != "keep")) {
++      tree.put("root.<xmlattr>.status_code", 400);
++      return;
++    }
++    auto report = display_report.load().lock();
++    bool on = e->second != "0";
++    if (!report || report->grant != grant.session_id || !report->lease || (on && (report->snapshot().active != report->lease->output() || rtsp_stream::session_count() != 1))) {
++      tree.put("root.<xmlattr>.status_code", 409);
++      return;
++    }
++    if (on && !report->lease->can_hide()) {
++      tree.put("root.<xmlattr>.status_code", 403);
++      return;
++    }
++    bool accepted = e->second == "keep" ? report->lease->keep_private() : report->lease->privacy(on);
++    tree.put("root.<xmlattr>.status_code", accepted ? 200 : 409);
++    if (accepted) {
++      tree.put("root.PocaPrivacyRequest", "accepted");  // actual state is only reported after CCD observation
++    }
+   }
+ 
+   /**
+@@ -1665,7 +1745,7 @@ namespace nvhttp {
+     );
+     tree.put("root.gamesession", 1);
+ 
+-    display_report = launch_session->poca_display;
++    display_report.store(launch_session->poca_display);
+     rtsp_stream::launch_session_raise(launch_session);
+ 
+     // Stream was started successfully, we will revert the config when the app or session terminates
+@@ -1777,7 +1857,7 @@ namespace nvhttp {
+     );
+     tree.put("root.resume", 1);
+ 
+-    display_report = launch_session->poca_display;
++    display_report.store(launch_session->poca_display);
+     rtsp_stream::launch_session_raise(launch_session);
+   }
+ 
+@@ -1964,6 +2044,7 @@ namespace nvhttp {
+     };
+ #ifdef _WIN32
+     https_server.resource["^/pocadisplays$"]["GET"] = poca_displays;
++    https_server.resource["^/pocaprivacy$"]["POST"] = poca_privacy;
+ #endif
+     https_server.resource["^/applist$"]["GET"] = applist;
+     https_server.resource["^/appasset$"]["GET"] = appasset;
+diff --git a/src/platform/windows/poca_virtual.cpp b/src/platform/windows/poca_virtual.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..0fec9d3a71fe1c92ce5c76e6b6ee37085c0d346c
+--- /dev/null
++++ b/src/platform/windows/poca_virtual.cpp
+@@ -0,0 +1,197 @@
++/** @file src/platform/windows/poca_virtual.cpp
++ * @brief Narrow, anonymous IPC to the local watchdog. No command shell, elevation, or network endpoint. */
++#include "../../poca/poca_session.h"
++#include "../../poca/virtual_display.h"
++#include "../../poca/virtual_guard_driver.h"
++#include "../../poca/virtual_guard_wire.h"
++
++#include <chrono>
++#include <ctime>
++#include <filesystem>
++#include <thread>
++
++namespace poca {
++  namespace {
++    struct handle {
++      HANDLE h {};
++
++      ~handle() {
++        if (h && h != INVALID_HANDLE_VALUE) {
++          CloseHandle(h);
++        }
++      }
++    };  ///< Unique Windows handle.
++
++    std::filesystem::path helper() {
++      wchar_t name[32768];
++      auto len = GetModuleFileNameW(nullptr, name, 32768);
++      if (!len || len >= 32768) {
++        return {};
++      }
++      return std::filesystem::path(name).parent_path() / L"poca-display-guard.exe";
++    }
++
++    bool consent() {
++      wchar_t opt[16] {};
++      GetEnvironmentVariableW(L"POCA_DISPLAY_TOOLS", opt, 16);
++      return wcscmp(opt, L"virtual") == 0 || wcscmp(opt, L"privacy") == 0;
++    }
++
++    bool authorized(std::int64_t id) {
++      session_t s;
++      return account_mode() && load_session_file(s, default_session_path()) && s.session_id == id && std::time(nullptr) < s.expires_at && s.scope.contains("virtual_display") && s.scope.at("virtual_display") && s.scope.contains("capture_desktop") && s.scope.at("capture_desktop");
++    }
++
++    class lease final: public virtual_lease {
++      handle section, child;
++      wire::block *b {};
++      std::jthread pulse;  ///< Child checks these independently on parent death and loss of authorization.
++
++    public:
++      ~lease() override {
++        stop();
++        if (pulse.joinable()) {
++          pulse.request_stop();
++          pulse.join();
++        }
++        if (child.h) {
++          WaitForSingleObject(child.h, 4000);
++        }
++        if (b) {
++          UnmapViewOfFile(b);
++        }
++      }
++
++      bool open(std::int64_t grant, int width, int height, int fps) {
++        if (!authorized(grant) || !virtual_ready()) {
++          return false;
++        }
++        SECURITY_ATTRIBUTES inherit {sizeof(inherit), nullptr, TRUE};
++        section.h = CreateFileMappingW(INVALID_HANDLE_VALUE, &inherit, PAGE_READWRITE, 0, sizeof(wire::block), nullptr);
++        if (!section.h) {
++          return false;
++        }
++        b = static_cast<wire::block *>(MapViewOfFile(section.h, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(*b)));
++        if (!b) {
++          return false;
++        }
++        wire::put(b->width, width);
++        wire::put(b->height, height);
++        wire::put(b->fps, fps);
++        wire::put(b->abi, wire::version);
++        wire::put(b->pulse, GetTickCount());
++        handle parent {OpenProcess(SYNCHRONIZE, TRUE, GetCurrentProcessId())};
++        if (!parent.h) {
++          return false;
++        }
++        SIZE_T bytes = 0;
++        InitializeProcThreadAttributeList(nullptr, 1, 0, &bytes);
++        std::vector<BYTE> attrs(bytes);
++        auto list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attrs.data());
++        if (!InitializeProcThreadAttributeList(list, 1, 0, &bytes)) {
++          return false;
++        }
++        HANDLE inherited[] {section.h, parent.h};
++        STARTUPINFOEXW si {};
++        si.StartupInfo.cb = sizeof(si);
++        si.lpAttributeList = list;
++        PROCESS_INFORMATION proc {};
++        auto exe = helper().wstring(), cmd = L"\"" + exe + L"\" --inherited " + std::to_wstring(reinterpret_cast<uintptr_t>(section.h)) + L" " + std::to_wstring(reinterpret_cast<uintptr_t>(parent.h));
++        bool ok = UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited, sizeof(inherited), nullptr, nullptr) && CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, TRUE, EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW, nullptr, nullptr, &si.StartupInfo, &proc);
++        DeleteProcThreadAttributeList(list);
++        if (!ok) {
++          return false;
++        }
++        CloseHandle(proc.hThread);
++        child.h = proc.hProcess;
++        pulse = std::jthread([this, grant](std::stop_token quit) {
++          while (!quit.stop_requested() && !wire::get(b->stop)) {
++            if (!authorized(grant)) {
++              stop();
++              break;
++            }
++            wire::put(b->pulse, GetTickCount());
++            std::this_thread::sleep_for(std::chrono::milliseconds(450));
++          }
++        });
++        auto end = GetTickCount64() + 7000;
++        while (GetTickCount64() < end && !wire::get(b->stop) && WaitForSingleObject(child.h, 50) == WAIT_TIMEOUT) {
++          if (wire::get(b->status) == wire::extended) {
++            return output() > 0;
++          }
++        }
++        return false;
++      }
++
++      int output() const override {
++        return b ? wire::get(b->output) : 0;
++      }
++
++      const char *state() const override {
++        if (!b || wire::get(b->stop) || WaitForSingleObject(child.h, 0) != WAIT_TIMEOUT) {
++          return "unavailable";
++        }
++        switch (wire::get(b->status)) {
++          case wire::extended:
++            return "virtual";
++          case wire::isolated:
++            return "private";
++          default:
++            return "unavailable";
++        }
++      }
++
++      bool can_hide() const override {
++        return b && wire::get(b->can_private) != 0;
++      }
++
++      void captured(bool active) override {
++        if (b) {
++          wire::put(b->captured, active);
++        }
++      }
++
++      bool privacy(bool enabled) override {
++        if (!b || std::string_view(state()) == "unavailable" || (enabled && (!can_hide() || !wire::get(b->captured)))) {
++          return false;
++        }
++        if (enabled) {
++          wire::put(b->viewer, GetTickCount());
++        }
++        wire::put(b->privacy, enabled);
++        return true;
++      }
++
++      bool keep_private() override {
++        if (!b || !wire::get(b->privacy) || std::string_view(state()) != "private") {
++          return false;
++        }
++        wire::put(b->viewer, GetTickCount());
++        return true;
++      }
++
++      void stop() override {
++        if (b) {
++          wire::put(b->stop, 1);
++        }
++      }
++    };
++  }  // namespace
++
++  bool virtual_ready() {
++    if (!consent()) {
++      return false;
++    }
++    std::error_code error;
++    if (!std::filesystem::is_regular_file(helper(), error)) {
++      return false;
++    }
++    auto g = topo::query(QDC_ONLY_ACTIVE_PATHS), a = topo::query(QDC_ALL_PATHS);
++    return g && a && topo::has_local(*g) && (topo::spare(*g, *a).has_value() || vda::free(*a));
++  }
++
++  std::shared_ptr<virtual_lease> start_virtual(std::int64_t grant, int w, int h, int fps) {
++    auto l = std::make_shared<lease>();
++    return l->open(grant, w, h, fps) ? l : nullptr;
++  }
++}  // namespace poca
+diff --git a/src/poca/display_report.h b/src/poca/display_report.h
+index c2ea6862e32220aacf002cef3e53746032796a22..8d6171c2fef8ea12aff22f206dc7708dd61452e6 100644
+--- a/src/poca/display_report.h
++++ b/src/poca/display_report.h
+@@ -4,6 +4,8 @@
+  */
+ #pragma once
+ 
++#include "virtual_display.h"
++
+ #include <algorithm>
+ #include <charconv>
+ #include <cstdint>
+@@ -41,15 +43,21 @@ namespace poca {
+     const std::int64_t grant;  ///< Account grant which may read this report.
+     const int wanted;  ///< Explicit DISPLAY number, or zero for Sunshine's configured default.
+ 
++    const std::shared_ptr<virtual_lease> lease;  ///< Optional temporary desktop; shutdown is tied to capture.
++
+     /** @brief Bind the report to the desktop grant and optional explicit target. */
+-    display_report_t(std::int64_t grant, int wanted):
++    display_report_t(std::int64_t grant, int wanted, std::shared_ptr<virtual_lease> managed = {}):
+         grant {grant},
+-        wanted {wanted} {}
++        wanted {wanted},
++        lease {std::move(managed)} {}
+ 
+     /** @brief Record a fresh backend enumeration. Old indexes must never target a different output. */
+     bool enumerate(const std::vector<std::string> &names, int &index) {
+       std::lock_guard lock {mutex};
+       state = {};
++      if (lease) {
++        lease->captured(false);
++      }
+       bool found = false;
+       for (std::size_t i = 0; i < names.size(); ++i) {
+         const int n = native_display_number(names[i]);
+@@ -67,7 +75,7 @@ namespace poca {
+ 
+     /** @brief An explicit target must also match the initialized capture object, including shared encoders. */
+     bool accepts(std::string_view native_name) const {
+-      return !wanted || native_display_number(native_name) == wanted;
++      return (!lease || std::string_view(lease->state()) != "unavailable") && (!wanted || native_display_number(native_name) == wanted);
+     }
+ 
+     /** @brief Publish only after the encoder accepted this display and its input map was delivered. */
+@@ -77,16 +85,25 @@ namespace poca {
+       state.active = accepts(native_name) && width > 0 && height > 0 && std::binary_search(state.outputs.begin(), state.outputs.end(), n) ? n : 0;
+       state.width = state.active ? width : 0;
+       state.height = state.active ? height : 0;
++      if (lease) {
++        lease->captured(state.active != 0);
++      }
+     }
+ 
+     /** @brief Stop reporting active geometry while the encoder is being recreated. */
+     void pending() {
+       std::lock_guard lock {mutex};
+       state.active = state.width = state.height = 0;
++      if (lease) {
++        lease->captured(false);
++      }
+     }
+ 
+     /** @brief Discard the mapping when the launch ends. */
+     void invalidate() {
++      if (lease) {
++        lease->stop();
++      }
+       std::lock_guard lock {mutex};
+       state = {};
+     }
+diff --git a/src/poca/virtual_display.h b/src/poca/virtual_display.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..9294e8d454e8c6d1f24cfe018971d322cb73cf18
+--- /dev/null
++++ b/src/poca/virtual_display.h
+@@ -0,0 +1,22 @@
++/** @file src/poca/virtual_display.h
++ * @brief Session-scoped interface to a non-elevated local display watchdog. */
++#pragma once
++#include <cstdint>
++#include <memory>
++
++namespace poca {
++  struct virtual_lease {  ///< One controller, owned by one authenticated launch and never by a device-wide setting.
++    virtual ~virtual_lease() = default;
++    virtual int output() const = 0;  ///< Actual CCD-assigned GDI output.
++    virtual const char *state() const = 0;  ///< Observed state: virtual/private; never the requested command.
++    virtual bool can_hide() const = 0;  ///< Local consent and local emergency recovery are both armed.
++    virtual void captured(bool active) = 0;  ///< Encoder has a verified capture/mapping of the target.
++    virtual bool privacy(bool enabled) = 0;  ///< Request a transition, not proof of completion.
++    virtual bool keep_private() = 0;  ///< Renew only an existing display-isolation lease; never creates an account ticket.
++    virtual void stop() = 0;  ///< Release the temporary topology.
++  };
++#ifdef _WIN32
++  bool virtual_ready();  ///< Read-only desktop and local-provider preflight.
++  std::shared_ptr<virtual_lease> start_virtual(std::int64_t grant, int width, int height, int fps);  ///< Start an exclusive, watchdog-protected transaction.
++#endif
++}  // namespace poca
+diff --git a/src/poca/virtual_guard_driver.h b/src/poca/virtual_guard_driver.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..ab27e7af44a15d0f080ed274c7c9f811cf190a7b
+--- /dev/null
++++ b/src/poca/virtual_guard_driver.h
+@@ -0,0 +1,133 @@
++/** @file src/poca/virtual_guard_driver.h
++ * @brief Session-owned monitor via SudoMaker's public SudoVDA 0.2 I/O contract. Never installs a driver or modifies its settings.
++ * @see SudoMaker/SudoVDA, Common/Include/sudovda-ioctl.h, revision a4b09fa2aa731a964d0cb5d139cb1e6240e4da12.
++ */
++#pragma once
++#include "virtual_guard_topology.h"
++
++#include <objbase.h>
++#include <winioctl.h>
++
++namespace poca::vda {
++  inline constexpr GUID interface_id {0xe5bcc234, 0x1e0c, 0x418a, {0xa0, 0xd4, 0xef, 0x8b, 0x75, 0x01, 0x41, 0x4d}};
++
++  /** @brief Discover exactly one user-installed SudoVDA control interface. No driver requests during preflight. */
++  inline std::wstring device() {
++    std::wstring result;
++    auto s = SetupDiGetClassDevsW(&interface_id, nullptr, nullptr, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
++    if (s == INVALID_HANDLE_VALUE) {
++      return {};
++    }
++    SP_DEVICE_INTERFACE_DATA iface {sizeof(iface)};
++    for (DWORD i = 0; SetupDiEnumDeviceInterfaces(s, nullptr, &interface_id, i, &iface); ++i) {
++      DWORD bytes = 0;
++      SetupDiGetDeviceInterfaceDetailW(s, &iface, nullptr, 0, &bytes, nullptr);
++      if (i || bytes < sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_W) || bytes > 65536) {
++        result.clear();
++        break;
++      }
++      std::vector<BYTE> buf(bytes);
++      auto *info = reinterpret_cast<SP_DEVICE_INTERFACE_DETAIL_DATA_W *>(buf.data());
++      info->cbSize = sizeof(*info);
++      if (SetupDiGetDeviceInterfaceDetailW(s, &iface, info, bytes, nullptr, nullptr)) {
++        result = info->DevicePath;
++      }
++    }
++    SetupDiDestroyDeviceInfoList(s);
++    return result;
++  }
++
++  inline bool free(const topo::graph &all) {
++    if (device().empty()) {
++      return false;
++    }
++    for (auto &p : all.paths) {
++      if (p.targetInfo.targetAvailable && topo::hardware(p, L"Root\\SudoMaker\\SudoVDA", L"SudoVDA")) {
++        return false;
++      }
++    }
++    return true;
++  }
++
++  /** @brief Only the fresh GUID allocated by this lease can be unplugged. The driver's own timeout is required as a second safety net. */
++  class plug {
++    HANDLE h {INVALID_HANDLE_VALUE};
++    GUID guid {};
++    bool created {};
++
++    struct added {
++      LUID adapter;
++      UINT32 id;
++    };
++
++    struct args {
++      UINT width, height, milliHz;
++      GUID guid;
++      char name[14], serial[14];
++    };
++
++    static_assert(sizeof(args) == 56 && sizeof(added) == 12);
++
++    bool command(DWORD function, void *in, DWORD n, void *out, DWORD m) {
++      DWORD used {};
++      return DeviceIoControl(h, CTL_CODE(FILE_DEVICE_UNKNOWN, function, METHOD_BUFFERED, FILE_ANY_ACCESS), in, n, out, m, &used, nullptr) && used == m;
++    }
++
++  public:
++    ~plug() {
++      if (h != INVALID_HANDLE_VALUE) {
++        if (created) {
++          command(0x801, &guid, sizeof(guid), nullptr, 0);
++        }
++        CloseHandle(h);
++      }
++    }
++
++    std::optional<topo::key> attach(int w, int height, int fps) {
++      auto name = device();
++      if (name.empty() || FAILED(CoCreateGuid(&guid))) {
++        return {};
++      }
++      h = CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
++      if (h == INVALID_HANDLE_VALUE) {
++        return {};
++      }
++      BYTE version[4] {};
++      DWORD watchdog[2] {};
++      if (!command(0x803, nullptr, 0, watchdog, sizeof(watchdog)) || !watchdog[0] || !command(0x8ff, nullptr, 0, version, 4) || version[0] != 0 || version[1] != 2) {
++        return {};
++      }
++      args a {static_cast<UINT>(w), static_cast<UINT>(height), static_cast<UINT>(fps * 1000), guid, "PocaRemote", "PocaSession"};
++      added result {};
++      created = true;  // remove this GUID even if a partially completed call reports failure
++      if (!command(0x800, &a, sizeof(a), &result, sizeof(result))) {
++        return {};
++      }
++      return topo::id(result.adapter, result.id);
++    }
++
++    bool keep() {
++      return !created || command(0x888, nullptr, 0, nullptr, 0);
++    }
++  };
++}  // namespace poca::vda
++
++namespace poca::topo {
++  using dynamic_monitor = vda::plug;
++
++  inline bool idle_dynamic(const graph &all) {
++    return vda::free(all);
++  }
++
++  inline bool saved() {
++    return SetDisplayConfig(0, nullptr, 0, nullptr, SDC_APPLY | SDC_USE_DATABASE_CURRENT) == ERROR_SUCCESS;
++  }
++
++  inline bool arm_key() {
++    return RegisterHotKey(nullptr, 1, MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, VK_F11) != 0;
++  }
++
++  inline void disarm_key() {
++    UnregisterHotKey(nullptr, 1);
++  }
++}  // namespace poca::topo
+diff --git a/src/poca/virtual_guard_topology.h b/src/poca/virtual_guard_topology.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..fd662118d3c12fddaa10b6cb6a1582b85d368a2b
+--- /dev/null
++++ b/src/poca/virtual_guard_topology.h
+@@ -0,0 +1,261 @@
++/** @file src/poca/virtual_guard_topology.h
++ * @brief Temporary Windows CCD topology transactions for a dedicated virtual display. */
++#pragma once
++// SetupAPI depends on Win32 types on MinGW. Preserve this order.
++// clang-format off
++#include <windows.h>
++#include <setupapi.h>
++// clang-format on
++#include <algorithm>
++#include <cwchar>
++#include <optional>
++#include <set>
++#include <string>
++#include <tuple>
++#include <vector>
++
++namespace poca::topo {
++  using path = DISPLAYCONFIG_PATH_INFO;
++  using mode = DISPLAYCONFIG_MODE_INFO;
++  using key = std::tuple<LONG, DWORD, UINT32>;  ///< Adapter LUID and CCD target/source ID.
++
++  struct graph {
++    std::vector<path> paths;
++    std::vector<mode> modes;
++  };  ///< One exact QueryDisplayConfig snapshot.
++
++  inline key id(LUID a, UINT32 n) {
++    return {a.HighPart, a.LowPart, n};
++  }
++
++  inline key target(const path &p) {
++    return id(p.targetInfo.adapterId, p.targetInfo.id);
++  }
++
++  inline key source(const path &p) {
++    return id(p.sourceInfo.adapterId, p.sourceInfo.id);
++  }
++
++  inline std::set<key> targets(const graph &g) {
++    std::set<key> k;
++    for (const auto &p : g.paths) {
++      k.insert(target(p));
++    }
++    return k;
++  }
++
++  /** @brief Retry only topology-size races; no desktop writes. */
++  inline std::optional<graph> query(UINT32 flags) {
++    for (int tries = 0; tries < 4; ++tries) {
++      UINT32 np = 0, nm = 0;
++      if (GetDisplayConfigBufferSizes(flags, &np, &nm) != ERROR_SUCCESS || np > 4096 || nm > 16384 || !np) {
++        return {};
++      }
++      graph g;
++      g.paths.resize(np);
++      g.modes.resize(nm);
++      LONG rc = QueryDisplayConfig(flags, &np, g.paths.data(), &nm, g.modes.data(), nullptr);
++      if (rc == ERROR_INSUFFICIENT_BUFFER) {
++        continue;
++      }
++      if (rc != ERROR_SUCCESS) {
++        return {};
++      }
++      g.paths.resize(np);
++      g.modes.resize(nm);
++      return g;
++    }
++    return {};
++  }
++
++  template<class T>
++  inline bool device_name(T &n, DISPLAYCONFIG_DEVICE_INFO_TYPE type, LUID adapter, UINT32 index) {
++    n.header = {type, sizeof(n), adapter, index};
++    return DisplayConfigGetDeviceInfo(&n.header) == ERROR_SUCCESS;
++  }
++
++  inline std::wstring monitor(const path &p) {
++    DISPLAYCONFIG_TARGET_DEVICE_NAME n {};
++    return device_name(n, DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME, p.targetInfo.adapterId, p.targetInfo.id) ? n.monitorDevicePath : L"";
++  }
++
++  inline int number(const path &p) {
++    DISPLAYCONFIG_SOURCE_DEVICE_NAME n {};
++    if (!device_name(n, DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, p.sourceInfo.adapterId, p.sourceInfo.id)) {
++      return 0;
++    }
++    const std::wstring s = n.viewGdiDeviceName, prefix = LR"(\\.\DISPLAY)";
++    if (!s.starts_with(prefix)) {
++      return 0;
++    }
++    auto tail = s.substr(prefix.size());
++    if (tail.empty() || tail.size() > 4 || tail.front() == L'0' || tail.find_first_not_of(L"0123456789") != tail.npos) {
++      return 0;
++    }
++    return std::stoi(tail);
++  }
++
++  /** @brief Match the adapter's actual PnP hardware ID, not the monitor label, DISPLAY number, or 'non-primary' heuristic. */
++  inline bool hardware(const path &p, const wchar_t *id1, const wchar_t *id2) {
++    DISPLAYCONFIG_ADAPTER_NAME n {};
++    if (!device_name(n, DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME, p.targetInfo.adapterId, 0)) {
++      return false;
++    }
++    HDEVINFO ds = SetupDiCreateDeviceInfoList(nullptr, nullptr);
++    if (ds == INVALID_HANDLE_VALUE) {
++      return false;
++    }
++    SP_DEVICE_INTERFACE_DATA di {sizeof(di)};
++    SP_DEVINFO_DATA dev {sizeof(dev)};
++    DWORD bytes = 0;
++    bool ok = false;
++    if (SetupDiOpenDeviceInterfaceW(ds, n.adapterDevicePath, 0, &di)) {
++      SetupDiGetDeviceInterfaceDetailW(ds, &di, nullptr, 0, &bytes, nullptr);
++      if (bytes >= sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_W) && bytes <= 65536) {
++        std::vector<BYTE> b(bytes);
++        auto *detail = reinterpret_cast<SP_DEVICE_INTERFACE_DETAIL_DATA_W *>(b.data());
++        detail->cbSize = sizeof(*detail);
++        WCHAR ids[2048] {};
++        DWORD type = 0, used = 0;
++        if (SetupDiGetDeviceInterfaceDetailW(ds, &di, detail, bytes, nullptr, &dev) && SetupDiGetDeviceRegistryPropertyW(ds, &dev, SPDRP_HARDWAREID, &type, reinterpret_cast<BYTE *>(ids), sizeof(ids) - 2 * sizeof(WCHAR), &used) && type == REG_MULTI_SZ) {
++          for (const WCHAR *s = ids; *s; s += wcslen(s) + 1) {
++            if (!_wcsicmp(s, id1) || !_wcsicmp(s, id2)) {
++              ok = true;
++            }
++          }
++        }
++      }
++    }
++    SetupDiDestroyDeviceInfoList(ds);
++    return ok;
++  }
++
++  inline bool dedicated(const path &p) {
++    return hardware(p, L"Root\\MttVDD", L"MttVDD") || hardware(p, L"usbmmIdd", L"Root\\usbmmIdd");
++  }
++
++  /** @brief Require a real local connector before offering a temporary desktop. */
++  inline bool physical(const path &p) {
++    auto t = static_cast<UINT32>(p.targetInfo.outputTechnology);
++    return t == 0x80000000u || t <= 6 || (t >= 8 && t <= 14);
++  }
++
++  inline bool has_local(const graph &g) {
++    return std::any_of(g.paths.begin(), g.paths.end(), physical);
++  }
++
++  /** @brief Plan an extension only when exactly one spare monitor exists and won't clone an active source. */
++  inline std::optional<path> spare(const graph &orig, const graph &all) {
++    if (orig.paths.empty()) {
++      return {};
++    }
++    auto used = targets(orig);
++    std::set<key> sources, eligible;
++    std::optional<path> result;
++    for (auto &p : orig.paths) {
++      sources.insert(source(p));
++      if (dedicated(p)) {
++        return {};
++      }
++    }
++    for (auto &p : all.paths) {
++      if (!p.targetInfo.targetAvailable || used.contains(target(p)) || !dedicated(p)) {
++        continue;
++      }
++      eligible.insert(target(p));
++      if (!sources.contains(source(p)) && !result) {
++        result = p;
++      }
++    }
++    return eligible.size() == 1 ? result : std::nullopt;
++  }
++
++  inline graph extend(graph original, path extra) {
++    extra.flags = DISPLAYCONFIG_PATH_ACTIVE;
++    extra.sourceInfo.modeInfoIdx = extra.targetInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
++    original.paths.push_back(extra);
++    return original;
++  }
++
++  /** @brief Keep just the owned target with origin at (0,0); drop all unreferenced modes. */
++  inline std::optional<graph> only(const graph &g, key wanted) {
++    for (auto p : g.paths) {
++      if (target(p) == wanted) {
++        graph out;
++        auto idx = p.sourceInfo.modeInfoIdx;
++        if (idx >= g.modes.size() || g.modes[idx].infoType != DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE) {
++          return {};
++        }
++        auto sm = g.modes[idx];
++        sm.sourceMode.position = {0, 0};
++        p.sourceInfo.modeInfoIdx = 0;
++        out.modes.push_back(sm);
++        idx = p.targetInfo.modeInfoIdx;
++        if (idx != DISPLAYCONFIG_PATH_MODE_IDX_INVALID) {
++          if (idx >= g.modes.size() || g.modes[idx].infoType != DISPLAYCONFIG_MODE_INFO_TYPE_TARGET) {
++            return {};
++          }
++          p.targetInfo.modeInfoIdx = 1;
++          out.modes.push_back(g.modes[idx]);
++        }
++        out.paths.push_back(p);
++        return out;
++      }
++    }
++    return {};
++  }
++
++  /** @brief Compare restored visible geometry, not just the list of connected targets. */
++  inline bool same_layout(const graph &want, const graph &got) {
++    if (want.paths.empty() || want.paths.size() != got.paths.size() || targets(want) != targets(got)) {
++      return false;
++    }
++    for (const auto &p : want.paths) {
++      auto it = std::find_if(got.paths.begin(), got.paths.end(), [&](const path &q) {
++        return target(q) == target(p);
++      });
++      if (it == got.paths.end() || source(p) != source(*it) || p.targetInfo.rotation != it->targetInfo.rotation) {
++        return false;
++      }
++      auto i = p.sourceInfo.modeInfoIdx, j = it->sourceInfo.modeInfoIdx;
++      if (i >= want.modes.size() || j >= got.modes.size() || want.modes[i].infoType != DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE || got.modes[j].infoType != DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE) {
++        return false;
++      }
++      auto &a = want.modes[i].sourceMode, &b = got.modes[j].sourceMode;
++      if (a.width != b.width || a.height != b.height || a.position.x != b.position.x || a.position.y != b.position.y) {
++        return false;
++      }
++    }
++    return true;
++  }
++
++  /** @brief Validate before applying; never change the user's saved display profile. */
++  inline bool apply(graph g, bool negotiate = false) {
++    if (g.paths.empty()) {
++      return false;
++    }
++    UINT32 flags = SDC_USE_SUPPLIED_DISPLAY_CONFIG | (negotiate ? SDC_ALLOW_CHANGES : 0);
++    auto run = [&](UINT32 op) {
++      return SetDisplayConfig(static_cast<UINT32>(g.paths.size()), g.paths.data(), static_cast<UINT32>(g.modes.size()), g.modes.empty() ? nullptr : g.modes.data(), flags | op) == ERROR_SUCCESS;
++    };
++    return run(SDC_VALIDATE) && run(SDC_APPLY);
++  }
++
++  inline bool independent(const graph &g, key own, const std::wstring &identity, int *screen = nullptr) {
++    for (auto &p : g.paths) {
++      if (target(p) == own && monitor(p) == identity && !identity.empty()) {
++        for (auto &q : g.paths) {
++          if (target(q) != own && source(q) == source(p)) {
++            return false;
++          }
++        }
++        int n = number(p);
++        if (screen) {
++          *screen = n;
++        }
++        return n > 0;
++      }
++    }
++    return false;
++  }
++}  // namespace poca::topo
+diff --git a/src/poca/virtual_guard_wire.h b/src/poca/virtual_guard_wire.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..6e842151fd1651474acd5a0c8693924862a4d195
+--- /dev/null
++++ b/src/poca/virtual_guard_wire.h
+@@ -0,0 +1,36 @@
++/** @file src/poca/virtual_guard_wire.h
++ * @brief Private parent/child ABI. No named command channel or elevated service. */
++#pragma once
++#include <windows.h>
++
++namespace poca::wire {
++  constexpr LONG version = 324;  ///< Reject a mismatched helper before any display write.
++
++  enum phase : LONG {
++    starting,
++    extended,
++    isolated,
++    ended,
++    failed
++  };
++
++  struct block {
++    LONG abi, status, output, privacy, can_private, width, height, fps, stop, captured, pulse, viewer;
++  };  ///< Anonymous inherited section, interlocked fields only.
++
++  inline LONG get(LONG &v) {
++    return InterlockedCompareExchange(&v, 0, 0);
++  }  ///< Atomic cross-process load.
++
++  inline void put(LONG &v, LONG n) {
++    InterlockedExchange(&v, n);
++  }  ///< Atomic cross-process store.
++
++#ifdef POCA_DISPLAY_TEST_FIXTURE
++  constexpr auto mutex_name = L"Local\\PocaRemote-FixtureDisplayOwner-324";
++  constexpr auto restore_name = L"Local\\PocaRemote-FixtureDisplayRestore-324";
++#else
++  constexpr auto mutex_name = L"Local\\PocaRemote-DisplayOwner-324";  ///< One transaction per interactive desktop session.
++  constexpr auto restore_name = L"Local\\PocaRemote-DisplayRestore-324";  ///< Signals restoration only, never activation.
++#endif
++}  // namespace poca::wire
+diff --git a/tests/fixtures/poca_guard_backend.h b/tests/fixtures/poca_guard_backend.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..71ed4ae67dc281ab2afd72db8bf13f160404e90d
+--- /dev/null
++++ b/tests/fixtures/poca_guard_backend.h
+@@ -0,0 +1,159 @@
++/** @file tests/fixtures/poca_guard_backend.h
++ * @brief Hermetic CCD/IDD replacement, compiled only into a separate test binary. Cannot change displays or register hotkeys. */
++#pragma once
++#include <fstream>
++
++namespace poca::fixture {
++  using topo::extend;
++  using topo::graph;
++  using topo::key;
++  using topo::only;
++  using topo::path;
++  using topo::source;
++  using topo::target;
++  using topo::targets;
++
++  inline std::string scenario() {
++    const char *s = getenv("POCA_FIXTURE_CASE");
++    return s ? s : "";
++  }
++
++  inline path output(UINT32 i) {
++    path p {};
++    p.targetInfo.id = p.sourceInfo.id = i;
++    p.sourceInfo.modeInfoIdx = 0;
++    p.targetInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
++    p.targetInfo.outputTechnology = DISPLAYCONFIG_OUTPUT_TECHNOLOGY_HDMI;
++    p.targetInfo.targetAvailable = TRUE;
++    p.flags = DISPLAYCONFIG_PATH_ACTIVE;
++    return p;
++  }
++
++  inline graph two() {
++    graph g;
++    g.paths = {output(1), output(2)};
++    for (auto &p : g.paths) {
++      p.sourceInfo.modeInfoIdx = static_cast<UINT32>(g.modes.size());
++      topo::mode m {};
++      m.infoType = DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE;
++      m.id = p.sourceInfo.id;
++      m.sourceMode.width = 1600;
++      m.sourceMode.height = 900;
++      m.sourceMode.position = {static_cast<LONG>((m.id - 1) * 1600), 0};
++      g.modes.push_back(m);
++    }
++    return g;
++  }
++
++  inline graph current = two();
++  inline bool plugged = false;
++
++  inline void record(const char *s) {
++    if (auto p = getenv("POCA_FIXTURE_LOG")) {
++      std::ofstream(p, std::ios::app) << s << '\n';
++    }
++  }
++
++  inline std::optional<graph> query(UINT32 flags) {
++    auto g = current;
++    if (flags == QDC_ALL_PATHS && plugged) {
++      g.paths.push_back(output(3));
++    }
++    return g;
++  }
++
++  inline bool dedicated(const path &p) {
++    return scenario() == "cold-slot" && p.targetInfo.id == 3;
++  }
++
++  inline std::optional<path> spare(const graph &, const graph &) {
++    if (scenario() == "cold-slot") {
++      return output(3);
++    }
++    return {};
++  }
++
++  inline bool idle_dynamic(const graph &) {
++    return scenario() != "missing";
++  }
++
++  struct dynamic_monitor {
++    bool own {};
++
++    std::optional<key> attach(int, int, int) {
++      record("plug-owned");
++      own = plugged = true;
++      return target(output(3));
++    }
++
++    bool keep() {
++      return true;
++    }
++
++    ~dynamic_monitor() {
++      if (own) {
++        record("unplug-owned");
++      }
++    }
++  };
++
++  inline std::wstring monitor(const path &p) {
++    if (p.targetInfo.id == 3 && (scenario() == "no-identity" || ((scenario() == "cold-slot" || scenario() == "cold-plug") && !targets(current).contains(target(p))))) {
++      return L"";
++    }
++    return std::to_wstring(p.targetInfo.id);
++  }
++
++  inline bool independent(const graph &g, key own, const std::wstring &identity, int *n = nullptr) {
++    if (identity != L"3" || !targets(g).contains(own)) {
++      return false;
++    }
++    if (n) {
++      *n = 3;
++    }
++    return true;
++  }
++
++  inline bool apply(graph g, bool = false) {
++    auto ids = targets(g);
++    bool owns = ids.contains(target(output(3)));
++    if (owns && scenario() == "attachfail") {
++      return false;
++    }
++    if (owns && ids.size() == 1 && scenario() == "privacyfail") {
++      return false;
++    }
++    for (auto &p : g.paths) {
++      if (p.sourceInfo.modeInfoIdx < g.modes.size() && g.modes[p.sourceInfo.modeInfoIdx].id == p.sourceInfo.id) {
++        if (!owns && scenario() == "bad-layout") {
++          ++g.modes[p.sourceInfo.modeInfoIdx].sourceMode.position.x;
++        }
++        continue;
++      }
++      p.sourceInfo.modeInfoIdx = static_cast<UINT32>(g.modes.size());
++      topo::mode m {};
++      m.id = p.sourceInfo.id;
++      m.infoType = DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE;
++      m.sourceMode.position = {static_cast<LONG>(m.id * 100), 0};
++      g.modes.push_back(m);
++    }
++    current = g;
++    record(owns ? (ids.size() == 1 ? "only-virtual" : "extended") : "physical-original");
++    return true;
++  }
++
++  inline bool saved() {
++    if (scenario() == "saved-fail") {
++      return false;
++    }
++    current = two();
++    record("saved-local");
++    return true;
++  }
++
++  inline bool arm_key() {
++    return scenario() != "nohotkey";
++  }
++
++  inline void disarm_key() {}
++}  // namespace poca::fixture
+diff --git a/tests/unit/test_poca_displays.cpp b/tests/unit/test_poca_displays.cpp
+index 439cf4e8f13c01cba30aac622d0f3a49122bc3ea..67a4b0c1fd46a9681de90fbdd012ff26a80c0501 100644
+--- a/tests/unit/test_poca_displays.cpp
++++ b/tests/unit/test_poca_displays.cpp
+@@ -8,6 +8,9 @@
+ // local includes
+ #include "src/poca/display_report.h"
+ #include "src/video.h"
++#ifdef _WIN32
++  #include "src/poca/virtual_guard_topology.h"
++#endif
+ 
+ namespace {
+   /** @brief Capture stand-in that cannot return a desktop image or inject input. */
+@@ -102,3 +105,46 @@ TEST(PocaDisplays, CapturePortTracksSignedDesktopOriginPortraitSizeAndLetterbox)
+   EXPECT_NEAR(left.offset_x + (640 - left.client_offsetX) * left.scalar_inv, -540, 0.01);
+   EXPECT_NEAR(left.offset_y + 360 * left.scalar_inv, 660, 0.01);
+ }
++
++#ifdef _WIN32
++TEST(PocaDisplays, IndirectAndUnknownOutputsAreNotPhysicalPrivacyCandidates) {
++  namespace t = poca::topo;
++  t::path p {};
++  p.targetInfo.outputTechnology = DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_WIRED;
++  EXPECT_FALSE(t::physical(p));
++  p.targetInfo.outputTechnology = DISPLAYCONFIG_OUTPUT_TECHNOLOGY_OTHER;
++  EXPECT_FALSE(t::physical(p));
++  p.targetInfo.outputTechnology = DISPLAYCONFIG_OUTPUT_TECHNOLOGY_HDMI;
++  EXPECT_TRUE(t::physical(p));
++  EXPECT_TRUE(t::has_local(t::graph {{p}, {}}));
++  EXPECT_FALSE(t::has_local(t::graph {}));
++}
++
++TEST(PocaDisplays, PrivateTopologyKeepsOnlyTheOwnedTargetAtDesktopOrigin) {
++  namespace t = poca::topo;
++  t::graph original;
++  t::path p {}, v {};
++  p.targetInfo.id = 1;
++  v.targetInfo.id = 3;
++  v.sourceInfo.id = 2;
++  v.targetInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
++  v.sourceInfo.modeInfoIdx = 1;
++  t::mode current {};
++  current.infoType = DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE;
++  current.sourceMode.position = {1920, -120};
++  original.modes = {current, current};
++  original.paths = {p, v};
++  auto priv = t::only(original, t::target(v));
++  ASSERT_TRUE(priv);
++  ASSERT_EQ(1u, priv->paths.size());
++  EXPECT_EQ(t::target(v), t::target(priv->paths.front()));
++  EXPECT_EQ(0, priv->modes.front().sourceMode.position.x);
++  EXPECT_EQ(0, priv->modes.front().sourceMode.position.y);
++  EXPECT_EQ(1920, original.modes[1].sourceMode.position.x);
++  auto extended = t::extend(original, v);
++  EXPECT_EQ(DISPLAYCONFIG_PATH_MODE_IDX_INVALID, extended.paths.back().sourceInfo.modeInfoIdx);
++  original.paths[1].sourceInfo.modeInfoIdx = 17;
++  EXPECT_FALSE(t::only(original, t::target(v)));
++  EXPECT_FALSE(t::only(original, t::key {0, 0, 99}));
++}
++#endif
+diff --git a/tools/poca_display_guard.cpp b/tools/poca_display_guard.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..2340969e396474e29d265d86690fde0a3a62f3d8
+--- /dev/null
++++ b/tools/poca_display_guard.cpp
+@@ -0,0 +1,346 @@
++/** @file tools/poca_display_guard.cpp
++ * @brief Non-elevated, interactive-user display watchdog; no network, shell commands, or driver installation. */
++#include "../src/poca/virtual_guard_driver.h"
++#include "../src/poca/virtual_guard_wire.h"
++
++#include <filesystem>
++#include <iostream>
++#include <shellapi.h>
++using namespace poca;
++#ifdef POCA_DISPLAY_TEST_FIXTURE
++  #include "../tests/fixtures/poca_guard_backend.h"
++namespace surface = poca::fixture;
++#else
++namespace surface = poca::topo;
++#endif
++
++namespace {
++  using timer = ULONGLONG;
++
++  using topo::has_local;
++  using topo::physical;
++
++  std::filesystem::path marker() {
++    WCHAR b[32768];
++    auto n = GetEnvironmentVariableW(L"LOCALAPPDATA", b, 32768);
++    if (!n || n >= 32768) {
++      return {};
++    }
++    return std::filesystem::path(b) / L"PocaRemote" / L"DisplayRecovery" / L"v324.pending";
++  }
++
++  bool mark(const std::filesystem::path &p) {
++    std::error_code e;
++    std::filesystem::create_directories(p.parent_path(), e);
++    if (e) {
++      return false;
++    }
++    HANDLE h = CreateFileW(p.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
++    if (h == INVALID_HANDLE_VALUE) {
++      return false;
++    }
++    DWORD n = 0;
++    char text[] = "Temporary desktop transaction 324\n";
++    bool ok = WriteFile(h, text, sizeof(text) - 1, &n, nullptr) && n == sizeof(text) - 1 && FlushFileBuffers(h);
++    CloseHandle(h);
++    if (!ok) {
++      DeleteFileW(p.c_str());
++    }
++    return ok;
++  }
++
++  bool database() {
++    if (!surface::saved()) {
++      return false;
++    }
++    auto g = surface::query(QDC_ONLY_ACTIVE_PATHS);
++    return g && has_local(*g);
++  }
++
++  bool restore(const surface::graph &before, const std::filesystem::path &p) {
++    for (int i = 0; i < 3; ++i) {
++      if (surface::apply(before)) {
++        auto g = surface::query(QDC_ONLY_ACTIVE_PATHS);
++        if (g && topo::same_layout(before, *g)) {
++          DeleteFileW(p.c_str());
++          return true;
++        }
++      }
++      Sleep(200);
++    }
++    if (database()) {
++      DeleteFileW(p.c_str());
++      return true;
++    }
++    return false;
++  }
++
++  /** @brief Explicit local recovery, including after the watchdog itself was forcibly terminated. */
++  int rescue() {
++    HANDLE e = OpenEventW(EVENT_MODIFY_STATE, FALSE, wire::restore_name);
++    if (e) {
++      SetEvent(e);
++      CloseHandle(e);
++      std::wcout << L"Restoration requested.\n";
++      return 0;
++    }
++    auto p = marker();
++    if (p.empty() || !std::filesystem::exists(p)) {
++      std::wcout << L"No PocaRemote transaction to restore.\n";
++      return 0;
++    }
++    // Serialize stale-marker recovery with a freshly starting guard. Never change the
++    // desktop if that guard is in the middle of establishing its restore event.
++    HANDLE single = CreateMutexW(nullptr, FALSE, wire::mutex_name);
++    if (!single || GetLastError() == ERROR_ALREADY_EXISTS) {
++      if (single) {
++        CloseHandle(single);
++      }
++      std::wcerr << L"Another display transaction is starting. Retry local restoration.\n";
++      return 1;
++    }
++    if (!std::filesystem::exists(p)) {
++      CloseHandle(single);
++      return 0;
++    }
++    if (!database()) {
++      CloseHandle(single);
++      std::wcerr << L"Windows could not restore the saved topology. Use Windows Display Settings locally.\n";
++      return 1;
++    }
++    DeleteFileW(p.c_str());
++    CloseHandle(single);
++    return 0;
++  }
++
++  int guard(wire::block &b, HANDLE parent) {
++    WCHAR consent[16] {};
++    GetEnvironmentVariableW(L"POCA_DISPLAY_TOOLS", consent, 16);
++    if (wcscmp(consent, L"virtual") && wcscmp(consent, L"privacy")) {
++      return 3;
++    }
++    HANDLE single = CreateMutexW(nullptr, FALSE, wire::mutex_name);
++    if (!single || GetLastError() == ERROR_ALREADY_EXISTS) {
++      return 2;
++    }
++    HANDLE rescueEvent = CreateEventW(nullptr, TRUE, FALSE, wire::restore_name);
++    if (!rescueEvent || GetLastError() == ERROR_ALREADY_EXISTS) {
++      return 2;
++    }
++    auto original = surface::query(QDC_ONLY_ACTIVE_PATHS), all = surface::query(QDC_ALL_PATHS);
++    if (!original || !all || !has_local(*original) || !topo::same_layout(*original, *original)) {
++      return 3;
++    }
++    auto candidate = surface::spare(*original, *all);
++    if (!candidate && !surface::idle_dynamic(*all)) {
++      return 3;
++    }
++    surface::dynamic_monitor ephemeral;
++    auto p = marker();
++    if (p.empty() || !mark(p)) {
++      return 4;
++    }
++
++    struct Undo {
++      const surface::graph &g;
++      const std::filesystem::path &p;
++
++      ~Undo() {
++        restore(g, p);
++      }
++    } undo {*original, p};
++
++    const bool created = !candidate;
++    if (created) {
++      int w = wire::get(b.width), h = wire::get(b.height), fps = wire::get(b.fps);
++      if (w < 320 || w > 4096 || h < 240 || h > 4096 || fps < 1 || fps > 240) {
++        return 3;
++      }
++      auto bound = ephemeral.attach(w, h, fps);
++      if (!bound) {
++        return 3;
++      }
++      auto until = GetTickCount64() + 3000;
++      std::set<surface::key> used;
++      for (auto &old : original->paths) {
++        used.insert(surface::source(old));
++      }
++      do {
++        if (!ephemeral.keep()) {
++          return 3;
++        }
++        auto paths = surface::query(QDC_ALL_PATHS);
++        if (paths) {
++          for (auto &v : paths->paths) {
++            if (surface::target(v) == *bound && v.targetInfo.targetAvailable && !used.contains(surface::source(v))) {
++              candidate = v;
++              break;
++            }
++          }
++        }
++        if (!candidate) {
++          Sleep(80);
++        }
++      } while (!candidate && GetTickCount64() < until && !wire::get(b.stop) && WaitForSingleObject(parent, 0) == WAIT_TIMEOUT);
++      if (!candidate) {
++        return 3;
++      }
++    }
++    auto own = surface::target(*candidate);
++    auto identity = surface::monitor(*candidate);
++    auto extKeys = surface::targets(*original);
++    extKeys.insert(own);
++    if (!surface::apply(surface::extend(*original, *candidate), true)) {
++      return 5;
++    }
++    std::optional<surface::graph> extended;
++    int number = 0;
++    const auto until = GetTickCount64() + 3500;
++    do {
++      if (!ephemeral.keep()) {
++        return 5;
++      }
++      auto g = surface::query(QDC_ONLY_ACTIVE_PATHS);
++      if (g && surface::targets(*g) == extKeys) {
++        // Disconnected targets can lack a PnP monitor path until activated. Bind
++        // it exactly once while *all original outputs are still active*. The key
++        // is either the new driver-returned target or the single dedicated slot.
++        for (const auto &active : g->paths) {
++          if (surface::target(active) == own && (created || surface::dedicated(active))) {
++            auto actual = surface::monitor(active);
++            if (!actual.empty() && (identity.empty() || actual == identity) && surface::independent(*g, own, actual, &number)) {
++              identity = std::move(actual);
++              extended = std::move(g);
++            }
++            break;
++          }
++        }
++        if (extended) {
++          break;
++        }
++      }
++      Sleep(80);
++    } while (GetTickCount64() < until && WaitForSingleObject(parent, 0) == WAIT_TIMEOUT && !wire::get(b.stop));
++    if (!extended) {
++      return 5;
++    }
++    const bool emergency = surface::arm_key();
++    bool mayHide = emergency && !wcscmp(consent, L"privacy") && std::all_of(original->paths.begin(), original->paths.end(), physical);
++    wire::put(b.output, number);
++    wire::put(b.can_private, mayHide);
++    wire::put(b.status, wire::extended);
++    bool hidden = false, everCaptured = false;
++    timer unconfirmed = GetTickCount64(), lastCheck = 0;
++    for (;;) {
++      auto now = GetTickCount64();
++      MSG msg {};
++      while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
++        if (msg.message == WM_HOTKEY) {
++          SetEvent(rescueEvent);
++        }
++      }
++      if (WaitForSingleObject(parent, 0) != WAIT_TIMEOUT || WaitForSingleObject(rescueEvent, 0) != WAIT_TIMEOUT || wire::get(b.stop) || static_cast<DWORD>(GetTickCount() - static_cast<DWORD>(wire::get(b.pulse))) > 7000) {
++        break;
++      }
++      const bool capture = wire::get(b.captured) != 0;
++      if (capture) {
++        everCaptured = true;
++        unconfirmed = now;
++      } else if (now - unconfirmed > (everCaptured ? 6500u : 25000u)) {
++        break;
++      }
++      const bool requested = wire::get(b.privacy) != 0;
++      if (hidden && requested && static_cast<DWORD>(GetTickCount() - static_cast<DWORD>(wire::get(b.viewer))) > 12000) {
++        break;
++      }
++      if (requested != hidden) {
++        if (requested && (!capture || !mayHide)) {
++          wire::put(b.privacy, 0);
++          continue;
++        }
++        auto current = surface::query(QDC_ONLY_ACTIVE_PATHS);
++        if (!current || surface::targets(*current) != (hidden ? std::set<surface::key> {own} : extKeys) || !surface::independent(*current, own, identity)) {
++          break;
++        }
++        auto next = requested ? surface::only(*current, own) : extended;
++        if (!next || !surface::apply(*next)) {
++          break;
++        }
++        hidden = requested;
++        lastCheck = 0;
++      }
++      if (!lastCheck || now - lastCheck >= 350) {
++        if (!ephemeral.keep()) {
++          break;
++        }
++        auto g = surface::query(QDC_ONLY_ACTIVE_PATHS);
++        int active = 0;
++        if (!g || surface::targets(*g) != (hidden ? std::set<surface::key> {own} : extKeys) || !surface::independent(*g, own, identity, &active) || active != number) {
++          break;
++        }
++        wire::put(b.status, hidden ? wire::isolated : wire::extended);
++        lastCheck = now;
++      }
++      Sleep(75);
++    }
++    wire::put(b.status, wire::ended);
++    if (emergency) {
++      surface::disarm_key();
++    }
++    return 0;
++  }
++}  // namespace
++
++/** @brief --probe is read-only. Only inherited handles may start a transaction. */
++int wmain(int argc, wchar_t **argv) {
++#ifdef POCA_DISPLAY_TEST_FIXTURE
++  if (argc == 2 && !wcscmp(argv[1], L"--verify-fake-backend")) {
++    std::cout << "POCA_TEST_BACKEND_324\n";
++    return 0;
++  }
++#endif
++  try {
++    if (argc == 2 && !wcscmp(argv[1], L"--restore")) {
++      return rescue();
++    }
++    if (argc == 2 && !wcscmp(argv[1], L"--probe")) {
++      auto g = surface::query(QDC_ONLY_ACTIVE_PATHS), a = surface::query(QDC_ALL_PATHS);
++      const auto pending = marker();
++      if (!pending.empty() && std::filesystem::exists(pending)) {
++        std::wcout << L"BUSY: a virtual desktop is active or recovery is pending. After ending the stream, use --restore locally if needed. No displays changed.\n";
++        return 3;
++      }
++      if (g && a && has_local(*g)) {
++        if (surface::spare(*g, *a)) {
++          std::wcout << L"READY: one dedicated detached Amyuni usbmmIdd/MttVDD target; attach/detach only. No displays changed.\n";
++          return 0;
++        }
++        if (surface::idle_dynamic(*a)) {
++          std::wcout << L"READY: idle SudoVDA interface; protocol, watchdog and capture are checked at session start. No displays changed.\n";
++          return 0;
++        }
++      }
++      std::wcout << L"UNAVAILABLE: requires an idle SudoVDA or one detached Amyuni usbmmIdd/MttVDD target, and an active physical screen in this desktop. No displays changed.\n";
++      return 3;
++    }
++    if (argc != 4 || wcscmp(argv[1], L"--inherited")) {
++      return 2;
++    }
++    HANDLE h = reinterpret_cast<HANDLE>(_wcstoui64(argv[2], nullptr, 10)), parent = reinterpret_cast<HANDLE>(_wcstoui64(argv[3], nullptr, 10));
++    if (WaitForSingleObject(parent, 0) != WAIT_TIMEOUT) {
++      return 2;
++    }
++    auto *b = static_cast<wire::block *>(MapViewOfFile(h, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(wire::block)));
++    if (!b || wire::get(b->abi) != wire::version) {
++      return 2;
++    }
++    int result = guard(*b, parent);
++    if (result) {
++      wire::put(b->status, wire::failed);
++    }
++    UnmapViewOfFile(b);
++    return result;
++  } catch (...) {
++    return 1;
++  }
++}

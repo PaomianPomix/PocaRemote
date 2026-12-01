@@ -1,0 +1,72 @@
+diff --git a/app/build.gradle b/app/build.gradle
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -11,8 +11,8 @@
+         minSdk 21
+         targetSdk 36
+ 
+-        versionName "12.2-poca.p2p.1"
+-        versionCode = 327
++        versionName "12.2-poca.p2p.2"
++        versionCode = 328
+ 
+         // Generate native debug symbols to allow Google Play to symbolicate our native crashes
+         ndk.debugSymbolLevel = 'FULL'
+diff --git a/app/src/main/java/com/limelight/poca/DirectPath.java b/app/src/main/java/com/limelight/poca/DirectPath.java
+--- a/app/src/main/java/com/limelight/poca/DirectPath.java
++++ b/app/src/main/java/com/limelight/poca/DirectPath.java
+@@ -42,13 +42,32 @@
+             try { System.loadLibrary("pocadirect"); id = handle = nativeNew(); }
+             catch (UnsatisfiedLinkError e) { throw new IOException("此安装包缺少适用于本机的 P2P 组件"); }
+         }
+-        String result = nativeStart(id,grant.getLong("session_id"),grant.getInt("https_port")+5,
++        long sid = grant.getLong("session_id");
++        String result = nativeStart(id,sid,grant.getInt("https_port")+5,
+                 grant.getLong("expires_at"),ip,route.toString());
+         check();
+-        if (result != null && result.startsWith("127.")) return result;
+-        if ("rendezvous".equals(result)) throw new IOException("设备在线，但未完成 UDP 地址撮合。请检查两端到服务端 UDP 端口的连通性；未使用中继。");
+-        if ("peer".equals(result)) throw new IOException("两端已完成地址撮合，但未能建立经验证的 UDP 直连。可能是 NAT 或防火墙限制；未使用中继。");
+-        throw new IOException("P2P 本地通道未能启动或连接已结束；未使用中继。");
++        if (result != null && result.startsWith("127.")) {
++            int sep = result.indexOf('|');
++            String local = sep < 0 ? result : result.substring(0,sep);
++            if (sep >= 0) {
++                String proof = result.substring(sep+1);
++                if ("verified-new-port".equals(proof) || "verified".equals(proof) || "signed-only".equals(proof) || "unseen".equals(proof))
++                    android.util.Log.i("PocaRoute", "id="+sid+" stage=authenticated check="+proof);
++            }
++            return local;
++        }
++        throw new IOException(failureMessage(result,sid));
++    }
++    // Only a fixed diagnostic and the non-secret session ID are shown. Do not log grant JSON or addresses.
++    static String failureMessage(String result,long sid) {
++        String why;
++        if ("rendezvous".equals(result)) why="设备在线，但未完成 UDP 地址撮合。请检查两端到服务端 UDP 端口的连通性。";
++        else if ("peer-unseen".equals(result)) why="已完成地址撮合，但本端未收到经验证的对端探测。请确认两端已更新到 328；若仍失败，可换一个网络对照。";
++        else if ("peer-signed".equals(result)) why="已收到对端签名探测，但未确认 UDP 往返。可换一个网络对照。";
++        else if ("peer-verified".equals(result)) why="已验证对端 UDP 往返，但 QUIC 安全握手或确认未完成。";
++        else if ("peer".equals(result)) why="已完成地址撮合，但未能建立经验证的 UDP 直连。";
++        else why="P2P 本地通道未能启动或连接已结束。";
++        return why+"（会话 "+sid+"；未使用中继。）";
+     }
+     private static native long nativeNew();
+     private static native String nativeStart(long handle,long sid,int base,long expires,String origin,String grant);
+diff --git a/app/src/test/java/com/limelight/poca/DirectPathTest.java b/app/src/test/java/com/limelight/poca/DirectPathTest.java
+--- a/app/src/test/java/com/limelight/poca/DirectPathTest.java
++++ b/app/src/test/java/com/limelight/poca/DirectPathTest.java
+@@ -6,6 +6,13 @@
+ import static org.junit.Assert.*;
+ 
+ public class DirectPathTest {
++    @Test public void distinguishesNoProofFromRoundTripAndNeverEchoesNativePayload() {
++        assertTrue(DirectPath.failureMessage("peer-unseen",72).contains("未收到"));
++        assertTrue(DirectPath.failureMessage("peer-signed",72).contains("未确认 UDP 往返"));
++        assertTrue(DirectPath.failureMessage("peer-verified",72).contains("QUIC"));
++        String unknown=DirectPath.failureMessage("should-not-echo",72);
++        assertFalse(unknown.contains("should-not-echo")); assertTrue(unknown.contains("会话 72"));
++    }
+     @Test public void lanSuccessNeverStartsNativeOrAsksForSecondGrant() throws Exception {
+         DirectPath path = new DirectPath(() -> fail("unexpected WAN progress"));
+         assertEquals("LAN",path.select(DirectPath.PROTOCOL, ()->"LAN", ()->{throw new AssertionError("requested a second ticket");}));
