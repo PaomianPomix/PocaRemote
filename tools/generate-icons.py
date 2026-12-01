@@ -35,6 +35,13 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+# Windows 控制台默认 cp1252；中文提示会抛 UnicodeEncodeError，统一按 UTF-8 输出。
+for stream in (sys.stdout, sys.stderr):
+    try:
+        stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "assets" / "branding" / "source" / "poca-mark.png"
 BRANDING = ROOT / "assets" / "branding"
@@ -342,7 +349,7 @@ class Writer:
 
     def write(self, path: Path, data: bytes) -> None:
         self.written += 1
-        if path.is_file() and path.read_bytes() == data:
+        if path.is_file() and same_content(path, data):
             return
         if self.check:
             self.drift.append(path)
@@ -354,6 +361,44 @@ class Writer:
         buffer = io.BytesIO()
         image.save(buffer, format="PNG", optimize=True)
         self.write(path, buffer.getvalue())
+
+
+def ico_frames(data: bytes) -> list[Image.Image]:
+    """Decode the PNG frames of an .ico written by :func:`ico_bytes`."""
+    count = struct.unpack_from("<H", data, 4)[0]
+    frames = []
+    for index in range(count):
+        size, offset = struct.unpack_from("<II", data, 6 + 16 * index + 8)
+        frames.append(Image.open(io.BytesIO(data[offset:offset + size])).convert("RGBA"))
+    return frames
+
+
+def same_pixels(left: Image.Image, right: Image.Image) -> bool:
+    return left.size == right.size and np.array_equal(np.array(left.convert("RGBA")), np.array(right.convert("RGBA")))
+
+
+def same_content(path: Path, data: bytes) -> bool:
+    """Compare by decoded pixels for rasters, by bytes for text.
+
+    PNG/ICO bytes depend on the local zlib build, so a byte comparison would
+    fail on a different Pillow/zlib version even when the artwork is identical;
+    what must stay reproducible is the pixels (which encode the traced geometry).
+    """
+    suffix = path.suffix.lower()
+    try:
+        if suffix == ".ico":
+            existing = ico_frames(path.read_bytes())
+            candidate = ico_frames(data)
+            return len(existing) == len(candidate) and all(same_pixels(a, b) for a, b in zip(existing, candidate))
+        if suffix == ".png":
+            existing = Image.open(path)
+            existing.load()
+            candidate = Image.open(io.BytesIO(data))
+            candidate.load()
+            return same_pixels(existing, candidate)
+    except Exception:
+        return False
+    return path.read_bytes() == data
 
 
 def ico_bytes(frames: list[Image.Image]) -> bytes:

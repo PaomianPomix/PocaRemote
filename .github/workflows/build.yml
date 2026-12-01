@@ -21,6 +21,7 @@ env:
   ANDROID_SHA: "b48494cb96bff23d8886c4775cc4f39a1075495d"
   COMMON_SHA: "94c65fd364d17b223f00a8763c9a5d94a66cb8dd"
   ANDROID_SUBMODULE: "app/src/main/jni/moonlight-core/moonlight-common-c"
+  PYTHONIOENCODING: "utf-8"
 
 jobs:
   server:
@@ -39,13 +40,13 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist/server
-          (cd server      && CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags '-s -w' -o ../../dist/server/pocad-linux-amd64 ./cmd/pocad)
-          (cd server      && CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 go build -trimpath -ldflags '-s -w' -o ../../dist/server/pocad-linux-arm64 ./cmd/pocad)
-          (cd server      && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags '-s -w' -o ../../dist/server/pocad-windows-amd64.exe ./cmd/pocad)
-          (cd cli/pocactl && CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags '-s -w' -o ../../../dist/server/pocactl-linux-amd64 ./cmd/pocactl)
-          (cd cli/pocactl && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags '-s -w' -o ../../../dist/server/pocactl-windows-amd64.exe ./cmd/pocactl)
-          (cd cli/pocatun && CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags '-s -w' -o ../../../dist/server/pocatun-linux-amd64 ./cmd/pocatun)
-          (cd cli/pocatun && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags '-s -w' -o ../../../dist/server/pocatun-windows-amd64.exe ./cmd/pocatun)
+          (cd server      && CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags '-s -w' -o ../dist/server/pocad-linux-amd64 ./cmd/pocad)
+          (cd server      && CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 go build -trimpath -ldflags '-s -w' -o ../dist/server/pocad-linux-arm64 ./cmd/pocad)
+          (cd server      && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags '-s -w' -o ../dist/server/pocad-windows-amd64.exe ./cmd/pocad)
+          (cd cli/pocactl && CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags '-s -w' -o ../../dist/server/pocactl-linux-amd64 ./cmd/pocactl)
+          (cd cli/pocactl && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags '-s -w' -o ../../dist/server/pocactl-windows-amd64.exe ./cmd/pocactl)
+          (cd cli/pocatun && CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags '-s -w' -o ../../dist/server/pocatun-linux-amd64 ./cmd/pocatun)
+          (cd cli/pocatun && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags '-s -w' -o ../../dist/server/pocatun-windows-amd64.exe ./cmd/pocatun)
           ls -l dist/server
       - name: 上传
         uses: actions/upload-artifact@v4
@@ -64,11 +65,14 @@ jobs:
           distribution: temurin
           java-version: "21"
       - uses: android-actions/setup-android@v3
+        with:
+          # 新版 SDK 仓库已移除 legacy "tools" 包，动作默认值会让 sdkmanager 退出 1。
+          packages: platform-tools
       - name: 安装 SDK 组件
         run: |
           set -euo pipefail
           yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager --install "platforms;android-37" "build-tools;37.0.0" "ndk;29.0.14206865" "platform-tools"
+          sdkmanager --install "platforms;android-37" "build-tools;37.0.0" "ndk;29.0.14206865"
       - name: 检出上游基线
         run: |
           set -euo pipefail
