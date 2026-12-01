@@ -141,7 +141,7 @@ Android 主控端（`AccountActivity` / `SessionToolbar` / `AdminPanelActivity`�
 被控端控制台以 Edge 应用窗口出现，关掉窗口不等于退出。托盘提供窗口之外的三个入口：重新打开主界面、在不切窗口的情况下看状态、以及真正退出（下线被控端）。
 
 - **形态**：`System.Windows.Forms.NotifyIcon` + 原生 `ContextMenuStrip`。不画自绘浮层：通知区属于操作系统，原生菜单的键盘、DPI、屏幕阅读器与多显示器行为由 Windows 保证；视觉令牌用于图标的形状与状态色，不用于菜单皮肤。
-- **图标**：沿用 favicon 的三条水位条（深水底色 `water.4`，三条 `water.3` → `water.1`），右下角小圆点表示整体状态。32×32，运行时用 GDI+ 生成并缓存，不新增二进制资源。
+- **图标**：品牌方标 `assets/branding/windows/poca-tray-32.png`（源图绿色主形与橙色箭头，透明底，由 `tools/generate-icons.py` 从源图矢量生成，不改配色、不加底色），右下角小圆点表示整体状态。32×32 位图在运行时由 GDI+ 叠加白环与状态点并缓存，图标文件缺失时退化为纯色圆角块。
 - **状态色**：绿 `signal.ok`＝在线；琥珀 `signal.warn`＝服务不可达、在线但代理不可用、或会话走中继；青 `water.2`＝启动中/停止中；红 `signal.danger`＝错误；灰 `signal.idle`＝离线或守护未连接。与 Web 组件状态色同一套语义。
 - **左键**：打开主界面。已有窗口时激活并前置，不重复开窗；没有窗口时用独立 profile 起 Edge 应用窗口。左键与双击同义（重复触发只会激活）。
 - **右键菜单**（自上而下）：

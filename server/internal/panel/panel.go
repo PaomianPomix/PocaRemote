@@ -8,7 +8,7 @@ import (
 	"net/http"
 )
 
-//go:embed static/index.html
+//go:embed static
 var files embed.FS
 
 // Handler serves the embedded admin panel.

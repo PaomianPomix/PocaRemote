@@ -90,9 +90,38 @@ python tools\sunshine_build_win.py --step probe     # MSYS2/UCRT64 路线
 
 构建脚本会从上游 `build-deps` 获取预编译 FFmpeg；离线环境可用 `POCA_FFMPEG_TAR` / `POCA_SUNSHINE_SRC_TAR` 指向本地归档。实际步骤以脚本 `--help` 与脚本头部注释为准。
 
-### 4.4 打包
+### 4.4 Windows 被控端封包
 
-`tools/package_*.py` 负责把 Sunshine 运行时、`pocahost-agent`、启动脚本、用户文档（`docs/host-quickstart.md`）与许可证打成一个 Windows 被控端 zip。
+`tools/build-host-package.ps1` 把**已构建**的组件组装成可分发封包，逐项自检后产出便携 zip 与 NSIS 安装包：
+
+```powershell
+# 先构建 Sunshine（本机 MSYS2 路线）与控制台
+python tools\sunshine_build_win.py --step all
+# 再组装：脚本会顺手构建 Go 代理与控制台前端，并从 nodejs.org 取回校验过的 Node 运行时
+pwsh tools\build-host-package.ps1 -BuildAgent -BuildConsole
+# 产物：dist\host\PocaRemote-Host-<version>.zip、PocaRemote-Host-<version>-Setup.exe、SHA256SUMS.txt
+```
+
+- 输入约定：`host\Sunshine\cmake-build-win64\{sunshine.exe,zlib1.dll,assets\**}`、`host\poca-console\web\dist`、`host\pocahost-agent\pocahost-agent.exe`；缺任何一项脚本直接报错，不会产出半成品。
+- 安装包是**按用户安装**（`%LOCALAPPDATA%\Programs\PocaRemote`，HKCU 注册表，无需管理员），安装包与快捷方式都用 `assets\branding\windows\poca.ico`。
+- 控制台自带 Node 运行时（版本与 SHA-256 固定在 `tools/node-runtime.json`），安装后不依赖用户机器上的 Node.js；`-NoNodeRuntime` 可产出依赖系统 Node 的包。
+- NSIS 脚本在 `deploy/nsis/pocaremote-host.nsi`；没有 NSIS 的机器可用 `-SkipInstaller` 只出 zip（`makensis` 在 MSYS2 的 `ucrt64\bin` 里就有）。
+- 图形、图标与版本号的唯一来源是 `assets/branding/source/poca-mark.png` 与根目录 `VERSION`；改完品牌资源先跑 `python tools\generate-icons.py`。
+
+### 4.5 从基线重建上游组件
+
+`tools/upstream-pins.json` 记录三条补丁链的上游仓库、基线 commit 与补丁清单，`tools/apply-patch-chain.py` 按它重放：
+
+```powershell
+git init host\Sunshine
+git -C host\Sunshine remote add origin https://github.com/LizardByte/Sunshine.git
+git -C host\Sunshine fetch --depth 1 origin 00a29943a3a38b4c8f0e6c35806d12111b142cd0
+git -C host\Sunshine checkout FETCH_HEAD
+git -C host\Sunshine submodule update --init --recursive --depth 1
+python tools\apply-patch-chain.py --chain sunshine --repo host\Sunshine   # --check 只校验不落盘
+```
+
+Windows 上检出后是 CRLF 时，脚本会把文本文件归一为 LF 再应用补丁（与 `verify-patch-chain.ps1` 的做法一致）。CI 的 `Build Three Ends` 工作流用的就是这一步。
 
 ## 5. 补丁工作流（最重要）
 
@@ -100,7 +129,7 @@ python tools\sunshine_build_win.py --step probe     # MSYS2/UCRT64 路线
 
 | 链 | 目标仓库 | 补丁 | 校验命令 |
 |---|---|---|---|
-| android | moonlight-android | `0002–0004`、`0006–0012`、`0014`、`0016`、`0019–0025`、`0027`、`0029`、`0032–0038` | `pwsh tools/verify-patch-chain.ps1 -Chain android` |
+| android | moonlight-android | `0002–0004`、`0006–0012`、`0014`、`0016`、`0019–0025`、`0027`、`0029`、`0032–0039` | `pwsh tools/verify-patch-chain.ps1 -Chain android` |
 | sunshine | Sunshine | `0001`、`0005`、`0013`、`0015`、`0017`、`0018`、`0026`、`0028`、`0030` | `-Chain sunshine` |
 | common | moonlight-common-c | `0031` | `-Chain common` |
 

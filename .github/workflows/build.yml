@@ -1,0 +1,207 @@
+name: Build Three Ends
+
+# 三端产物：Windows 被控端（安装包 + 便携包）、Android 主控端（APK）、服务端与 CLI（二进制）。
+# 上游源码不随仓库分发，这里按 tools/upstream-pins.json 的基线 commit 检出并重放补丁。
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  SUNSHINE_SHA: "00a29943a3a38b4c8f0e6c35806d12111b142cd0"
+  SUNSHINE_BUILD_VERSION: "2026.1119.1"
+  ANDROID_SHA: "b48494cb96bff23d8886c4775cc4f39a1075495d"
+  COMMON_SHA: "94c65fd364d17b223f00a8763c9a5d94a66cb8dd"
+  ANDROID_SUBMODULE: "app/src/main/jni/moonlight-core/moonlight-common-c"
+
+jobs:
+  server:
+    name: 服务端 + CLI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24.x"
+          cache-dependency-path: "**/go.sum"
+      - name: 版本号
+        id: meta
+        run: echo "version=$(cat VERSION)" >> "$GITHUB_OUTPUT"
+      - name: 构建 pocad 与 CLI（Windows / Linux amd64 / arm64）
+        run: |
+          set -euo pipefail
+          mkdir -p dist/server
+          (cd server      && CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags '-s -w' -o ../../dist/server/pocad-linux-amd64 ./cmd/pocad)
+          (cd server      && CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 go build -trimpath -ldflags '-s -w' -o ../../dist/server/pocad-linux-arm64 ./cmd/pocad)
+          (cd server      && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags '-s -w' -o ../../dist/server/pocad-windows-amd64.exe ./cmd/pocad)
+          (cd cli/pocactl && CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags '-s -w' -o ../../../dist/server/pocactl-linux-amd64 ./cmd/pocactl)
+          (cd cli/pocactl && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags '-s -w' -o ../../../dist/server/pocactl-windows-amd64.exe ./cmd/pocactl)
+          (cd cli/pocatun && CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags '-s -w' -o ../../../dist/server/pocatun-linux-amd64 ./cmd/pocatun)
+          (cd cli/pocatun && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags '-s -w' -o ../../../dist/server/pocatun-windows-amd64.exe ./cmd/pocatun)
+          ls -l dist/server
+      - name: 上传
+        uses: actions/upload-artifact@v4
+        with:
+          name: pocaremote-server-${{ steps.meta.outputs.version }}
+          path: dist/server/*
+          if-no-files-found: error
+
+  android:
+    name: Android 主控端
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: android-actions/setup-android@v3
+      - name: 安装 SDK 组件
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager --install "platforms;android-37" "build-tools;37.0.0" "ndk;29.0.14206865" "platform-tools"
+      - name: 检出上游基线
+        run: |
+          set -euo pipefail
+          git init client-android/moonlight-android
+          git -C client-android/moonlight-android remote add origin https://github.com/moonlight-stream/moonlight-android.git
+          git -C client-android/moonlight-android fetch --depth 1 origin "$ANDROID_SHA"
+          git -C client-android/moonlight-android checkout FETCH_HEAD
+          # 上游把 moonlight-common-c 作为 submodule；这里显式检出我们校验过的 common 基线
+          sub="client-android/moonlight-android/$ANDROID_SUBMODULE"
+          rm -rf "$sub"
+          git init "$sub"
+          git -C "$sub" remote add origin https://github.com/moonlight-stream/moonlight-common-c.git
+          git -C "$sub" fetch --depth 1 origin "$COMMON_SHA"
+          git -C "$sub" checkout FETCH_HEAD
+      - name: 重放补丁链
+        run: |
+          set -euo pipefail
+          python3 tools/apply-patch-chain.py --chain common  --repo "client-android/moonlight-android/$ANDROID_SUBMODULE"
+          python3 tools/apply-patch-chain.py --chain android --repo client-android/moonlight-android
+      - name: 构建 APK
+        run: |
+          set -euo pipefail
+          cd client-android/moonlight-android
+          chmod +x gradlew
+          ./gradlew --no-daemon --stacktrace :app:assembleNonRootRelease
+      - name: 上传 APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: pocaremote-android
+          path: |
+            client-android/moonlight-android/app/build/outputs/apk/**/*.apk
+            client-android/moonlight-android/app/build/outputs/mapping/**/*.txt
+          if-no-files-found: error
+
+  host:
+    name: Windows 被控端（安装包）
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24.x"
+          cache-dependency-path: "**/go.sum"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: host/poca-console/web/pnpm-lock.yaml
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "11.x"
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            git
+            mingw-w64-ucrt-x86_64-boost
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-cppwinrt
+            mingw-w64-ucrt-x86_64-curl-winssl
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-miniupnpc
+            mingw-w64-ucrt-x86_64-nlohmann-json
+            mingw-w64-ucrt-x86_64-onevpl
+            mingw-w64-ucrt-x86_64-openssl
+            mingw-w64-ucrt-x86_64-opus
+            mingw-w64-ucrt-x86_64-toolchain
+            mingw-w64-ucrt-x86_64-qt6-static
+            mingw-w64-ucrt-x86_64-MinHook
+            mingw-w64-ucrt-x86_64-nsis
+
+      - name: 检出 Sunshine 基线
+        shell: pwsh
+        run: |
+          git init host/Sunshine
+          git -C host/Sunshine remote add origin https://github.com/LizardByte/Sunshine.git
+          git -C host/Sunshine fetch --depth 1 origin $env:SUNSHINE_SHA
+          git -C host/Sunshine checkout FETCH_HEAD
+          git -C host/Sunshine submodule update --init --recursive --depth 1
+
+      - name: 重放 sunshine 补丁链
+        run: python tools/apply-patch-chain.py --chain sunshine --repo host/Sunshine
+
+      - name: 记录 Node 路径（Sunshine Web 资源需要）
+        shell: pwsh
+        run: |
+          $nodeDir = Split-Path -Parent (Get-Command node).Source
+          "NODEJS_PATH=$nodeDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "node: $nodeDir"
+
+      - name: 编译 sunshine.exe（含品牌图标）
+        shell: msys2 {0}
+        env:
+          COMMIT: ${{ env.SUNSHINE_SHA }}
+          BRANCH: master
+          BUILD_VERSION: ${{ env.SUNSHINE_BUILD_VERSION }}
+        run: |
+          set -euo pipefail
+          cd host/Sunshine
+          export PATH="$PATH:$(cygpath "$NODEJS_PATH")"
+          node --version
+          cmake -B build -G Ninja -S . \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_WERROR=OFF \
+            -DBUILD_DOCS=OFF \
+            -DSUNSHINE_PUBLISHER_NAME=PocaRemote \
+            -DSUNSHINE_PUBLISHER_WEBSITE=https://github.com/PocaRemote \
+            -DSUNSHINE_PUBLISHER_ISSUE_URL=https://github.com/PocaRemote/issues \
+            -DSUNSHINE_ICON_PATH="$(cygpath -m "$GITHUB_WORKSPACE/assets/branding/windows/poca.ico")"
+          ninja -C build sunshine
+
+      - name: 封包（便携 zip + NSIS 安装包）
+        run: pwsh -NoProfile -File tools/build-host-package.ps1 -SunshineBuild host/Sunshine/build -BuildAgent -BuildConsole
+
+      - name: 安装包信息
+        shell: pwsh
+        run: |
+          Get-ChildItem dist/host -File | Format-Table Name,@{n='MB';e={[math]::Round($_.Length/1MB,1)}}
+          Get-Content dist/host/SHA256SUMS.txt
+
+      - name: 上传
+        uses: actions/upload-artifact@v4
+        with:
+          name: pocaremote-windows-host
+          path: |
+            dist/host/PocaRemote-Host-*.zip
+            dist/host/PocaRemote-Host-*-Setup.exe
+            dist/host/SHA256SUMS.txt
+          if-no-files-found: error

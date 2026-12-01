@@ -45,12 +45,17 @@ export function defaultDistDir() {
   return path.join(CONSOLE_ROOT, 'web', 'dist');
 }
 
-/** 默认二进制目录：环境变量优先，其次仓库 dist/m1 下的发行目录。 */
+/** 默认二进制目录：环境变量优先，其次仓库 dist 下的发行目录，最后是安装包根目录。
+ *
+ * 安装包把 sunshine.exe 放在 poca-console 的同级目录（poca-console 位于安装根下一级），
+ * 因此 CONSOLE_ROOT/.. 命中时无需用户手动选择 binDir。
+ */
 export function defaultBinDirCandidates() {
   return [
     process.env.POCA_CONSOLE_BIN_DIR,
     process.env.POCA_REMOTE_BIN_DIR,
     path.join(REPO_ROOT, 'dist', 'm1', DEFAULT_BIN_DIR_NAME),
+    path.join(CONSOLE_ROOT, '..'),
     path.join(DAEMON_DIR, '..', 'bin'),
   ].filter((value) => typeof value === 'string' && value.length > 0);
 }

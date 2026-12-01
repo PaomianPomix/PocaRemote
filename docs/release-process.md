@@ -56,10 +56,14 @@ pnpm -C host/poca-console/web build
 - [ ] Release 说明写清上游基线与已验证/未验证边界
 - [ ] 若发布二进制：对应源码获取方式已就绪（见 §5）
 
-### 3.3 建议的 CI
+### 3.3 CI
 
-GitHub Actions 至少跑 `release-check.ps1`、`check-docs.py`、`go test`、`pnpm build`；并开启 **secret scanning / push protection / Dependabot**。
-补丁链校验需要上游 fork checkout，可作为手动 workflow（有网时拉取上游基线后跑）。
+GitHub Actions 已内置两组工作流：
+
+- `.github/workflows/ci.yml`：`release-check.ps1`、`check-docs.py`、`generate-icons.py --check`、各 Go 模块单测、控制台前端构建；另有 Windows 任务跑守护 smoke、驱动逻辑自检与托盘自检。
+- `.github/workflows/build.yml`（`Build Three Ends`）：按 `tools/upstream-pins.json` 的基线检出上游、重放补丁链，构建三端产物（Windows 被控端安装包/便携包、Android APK、服务端与 CLI 二进制），作为构建产物上传。
+
+补丁链的完整重放校验（`pwsh tools/verify-patch-chain.ps1 -Chain all`）需要三条上游检出，仍在本地/发布前执行；CI 的三端构建本身就是「从基线重放并编译」的强校验。建议同时开启 **secret scanning / push protection / Dependabot**。
 
 ## 4. 公开仓库从哪里来
 
@@ -79,9 +83,10 @@ GitHub Actions 至少跑 `release-check.ps1`、`check-docs.py`、`go test`、`pn
 
 | 产物 | 生成方式 | 注意 |
 |---|---|---|
-| Windows 被控端 zip | `tools/package_*.py` | 内含 Sunshine 运行时、`pocahost-agent`、启动脚本、用户文档、LICENSE |
-| Android APK | Android 构建脚本（见 CONTRIBUTING §4.2） | 派生自 moonlight-android（GPL-3.0） |
-| 服务端 / CLI 二进制 | `go build`（跨平台交叉编译） | 自有代码 |
+| Windows 被控端安装包 `PocaRemote-Host-<version>-Setup.exe` | `pwsh tools/build-host-package.ps1` + `deploy/nsis/pocaremote-host.nsi` | 按用户安装（HKCU，无需管理员），内含 Sunshine 运行时、`pocahost-agent`、控制台（Web + 托盘）与固定版本的 Node 运行时；图标来自 `assets/branding` |
+| Windows 被控端便携包 `PocaRemote-Host-<version>.zip` | 同上 | 免安装解压即用；与安装包同一份文件树（`SHA256SUMS.txt` 提供校验和） |
+| Android APK | `Build Three Ends` 工作流（Android 任务） | 派生自 moonlight-android（GPL-3.0）；CI 产物未签名，发布需自行签名并给出上游基线 + 补丁区间 |
+| 服务端 / CLI 二进制 | `go build`（跨平台交叉编译，同一工作流） | 自有代码；`pocad`、`pocactl`、`pocatun` 各自产出 Windows/Linux（amd64 / arm64）版本 |
 
 ### 5.2 GPL 义务（分发二进制时）
 

@@ -33,6 +33,7 @@
 | [host/poca-console/README.md](../host/poca-console/README.md) | 控制台目录结构、启动方式、能力边界与安全边界 |
 | [host/poca-console/daemon/README.md](../host/poca-console/daemon/README.md) | 本地控制守护：启动参数、端点表、日志解码、自测与故障排查 |
 | [host/poca-console/web/README.md](../host/poca-console/web/README.md) | 控制台 SPA：开发、构建、界面审计与截图脚本 |
+| [assets/branding/README.md](../assets/branding/README.md) | 品牌图标：源图约束、生成器用法与各端消费副本 |
 
 ## 维护约定
 

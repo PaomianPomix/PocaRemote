@@ -14,11 +14,12 @@
 |---|---|---|---|---|---|
 | `host/` | [LizardByte/Sunshine](https://github.com/LizardByte/Sunshine) | `00a29943a3a38b4c8f0e6c35806d12111b142cd0`（tag `v2026.1120.12055`，2026-11-19） | GPL-3.0-only（上游 `CMakeLists.txt` 的 `PROJECT_LICENSE`、`package.json`、`pyproject.toml` 均为 GPL-3.0-only；附 GPLv3 全文与 `NOTICE`） | 会话能力门控、账号主机、显示选择、虚拟屏/隐私屏、编码器探测、UDP 日志节流、HDR→SDR 映射、会话内画质热切 | `poca-patches/0001`、`0005`、`0013`、`0015`、`0017`、`0018`、`0026`、`0028`、`0030` |
 | `common/` | [moonlight-stream/moonlight-common-c](https://github.com/moonlight-stream/moonlight-common-c) | `94c65fd364d17b223f00a8763c9a5d94a66cb8dd`（2026-11-13） | GPL-3.0（`LICENSE.txt` 为 GPLv3 全文，另含 GPL-3.0 §7 的"应用商店分发"附加许可） | 会话内画质参数结果回调 | `poca-patches/0031` |
-| `client-android/` | [moonlight-stream/moonlight-android](https://github.com/moonlight-stream/moonlight-android) | `b48494cb96bff23d8886c4775cc4f39a1075495d`（tag `v12.2`，2026-09-12） | GPL-3.0（`LICENSE.txt` 为 GPLv3 全文） | 账号登录、设备列表、原生管理面板、直连 P2P、会话工具栏与键盘、输入直通、虚拟鼠标、触控板模式、Windows 原生触摸、画质热切、UI 规范 | `poca-patches/0002`–`0004`、`0006`–`0012`、`0014`、`0016`、`0019`–`0025`、`0027`、`0029`、`0032`–`0038` |
+| `client-android/` | [moonlight-stream/moonlight-android](https://github.com/moonlight-stream/moonlight-android) | `b48494cb96bff23d8886c4775cc4f39a1075495d`（tag `v12.2`，2026-09-12） | GPL-3.0（`LICENSE.txt` 为 GPLv3 全文） | 账号登录、设备列表、原生管理面板、直连 P2P、会话工具栏与键盘、输入直通、虚拟鼠标、触控板模式、Windows 原生触摸、画质热切、UI 规范、启动图标 | `poca-patches/0002`–`0004`、`0006`–`0012`、`0014`、`0016`、`0019`–`0025`、`0027`、`0029`、`0032`–`0039` |
 
 说明：
 
-- 本项目对上游的修改以增量补丁（`poca-patches/*.patch`，共 38 个）形式提供，修改发生时间自 2026-11-20 起（见 `poca-patches/0001` 的补丁头日期及本仓库提交记录）。补丁文件是"修改"的显著标注；每个补丁只包含相对上游基线 commit 的差异。
+- 本项目对上游的修改以增量补丁（`poca-patches/*.patch`，共 39 个）形式提供，修改发生时间自 2026-11-20 起（见 `poca-patches/0001` 的补丁头日期及本仓库提交记录）。补丁文件是"修改"的显著标注；每个补丁只包含相对上游基线 commit 的差异。补丁链的上游仓库、基线 commit 与补丁清单以 [`tools/upstream-pins.json`](tools/upstream-pins.json) 为准。
+- 品牌图标（`assets/branding/`）是本项目自制资产，不从上游继承；Android 启动图标通过 `poca-patches/0039` 替换上游默认图标。
 - 上游的版权声明与许可证全文仍归各自上游项目所有，见对应上游仓库的 `LICENSE` / `LICENSE.txt` / `NOTICE`（Sunshine 的 `NOTICE` 含 Valve 商标声明；moonlight-common-c 的附加许可原文在其 `LICENSE.txt` 末尾）。
 - 构建 Android 端时使用的 moonlight-common-c 副本位于上游仓库 `app/src/main/jni/moonlight-core/` 下，同步方式见 `tools/sync-common-c.ps1`。
 
@@ -31,7 +32,7 @@
 3. 按 `tools/verify-patch-chain.ps1` 中记录的链顺序应用 `poca-patches/*.patch`（`-Chain sunshine|common|android` 分别校验三条链）；
 4. 按 `tools/` 下的构建脚本构建（Sunshine：`tools/sunshine_build_*.py`；Android：`tools/build-android-*.py|ps1`；通用构建还需本仓库的 `common/p2p` 与 `tools/build-android-p2p.py`）。
 
-本仓库当前不随附任何预编译二进制（不含 APK、EXE、DLL、预编译库等），因此不触发 GPL-3.0 对目标代码的"对应源码"提供义务。若将来在 Release 中分发二进制，将按 GPL-3.0 §6 同时提供对应源码：上游基线 commit + 本仓库补丁 + 构建脚本（或等价的网络获取方式，如发布对应的 fork 源码仓库/源码包）。
+本仓库当前不随附任何预编译二进制（不含 APK、EXE、DLL、预编译库等）；CI 的 `Build Three Ends` 工作流会把三端构建产物作为**工作流产物**上传，不进入仓库，因此仓库本身不触发 GPL-3.0 对目标代码的"对应源码"提供义务。若在 Release 中分发这些二进制，将按 GPL-3.0 §6 同时提供对应源码：上游基线 commit + 本仓库补丁 + 构建脚本（或等价的网络获取方式，如发布对应的 fork 源码仓库/源码包）。
 
 ## 四、运行期下载的第三方组件（不随本项目分发）
 
@@ -41,6 +42,12 @@
 |---|---|---|---|---|
 | 虚拟显示驱动 MttVDD | [VirtualDrivers/Virtual-Display-Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) | 25.7.23（Driver.Only 包） | MIT | 运行期从上游 GitHub Release 下载，SHA-256 + Authenticode 校验（见 `host/poca-console/daemon/driver-manifest.json`） |
 | nefcon 安装工具 | [nefarius/nefcon](https://github.com/nefarius/nefcon) | 1.14.0 | MIT | 同上 |
+
+### 随 Windows 安装包分发的运行时
+
+| 组件 | 上游项目 | 版本 | 许可证 | 说明 |
+|---|---|---|---|---|
+| Node.js（`runtime\node.exe`） | [nodejs/node](https://github.com/nodejs/node) | 24.23.0 | MIT（附第三方组件声明） | 控制台守护与托盘的内嵌运行时。构建时从 nodejs.org 官方分发下载并按 `tools/node-runtime.json` 的 SHA-256 校验；包内随附 `runtime\LICENSE-node.txt`。不需要时可用 `-NoNodeRuntime` 产出依赖系统 Node 的包 |
 
 ## 五、构建期工具（不随本仓库分发）
 

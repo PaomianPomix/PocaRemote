@@ -21,6 +21,11 @@ param(
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
 $repo = (Resolve-Path -LiteralPath (Join-Path $here '..\..')).Path
+# 安装包把 Node 运行时放在安装根下的 runtime\ 目录；优先用它，免去用户安装 Node。
+if ($NodeExe -eq 'node') {
+    $bundledNode = Join-Path $here '..\runtime\node.exe'
+    if (Test-Path -LiteralPath $bundledNode) { $NodeExe = (Resolve-Path -LiteralPath $bundledNode).Path }
+}
 $daemon = Join-Path $here 'daemon\main.mjs'
 $webDir = Join-Path $here 'web'
 $dist = Join-Path $webDir 'dist'

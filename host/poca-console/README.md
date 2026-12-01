@@ -66,7 +66,7 @@ cd web; pnpm dev
 
 ### 托盘
 
-`tray.ps1` 由 `start-console.ps1` 以隐藏窗口启动（`powershell.exe -NoProfile -STA`），每 2s 从 `/api/state` 读取状态，不读令牌。图标沿用 favicon 的三条水位条，右下状态点：绿＝在线，琥珀＝服务不可达/在线不可用/中继会话，青＝启动中/停止中，红＝错误，灰＝离线或守护未连接。
+`tray.ps1` 由 `start-console.ps1` 以隐藏窗口启动（`powershell.exe -NoProfile -STA`），每 2s 从 `/api/state` 读取状态，不读令牌。图标是品牌方标 `brand\poca-tray-32.png`（与 Web favicon 同一枚图标，由 `tools/generate-icons.py` 生成），右下状态点：绿＝在线，琥珀＝服务不可达/在线不可用/中继会话，青＝启动中/停止中，红＝错误，灰＝离线或守护未连接。
 
 - 打开主界面：已有窗口时激活并前置，不重复开窗；没有窗口时用独立 `edge-profile` 起一个 Edge 应用窗口。
 - 状态速览：只读六行（被控端、设备、会话、服务端、虚拟屏、控制台）+「刷新状态」。

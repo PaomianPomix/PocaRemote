@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/branding/poca-icon.svg" width="104" height="104" alt="PocaRemote">
+</p>
+
 # PocaRemote · 自部署 P2P/LAN 远程串流（GPL-3.0）
 
 PocaRemote 是一套可自部署的远程串流系统：**Windows 主机作为被控端、Android 设备作为主控端**，两端登录同一个自建账号服务后，主控从账号设备列表点选 Windows 主机即可发起串流，不需要手工配对。传输优先局域网直连；跨网时由账号服务做地址撮合并尝试 P2P 直连，对称 NAT 等直连不可达的场景可启用可选的会话级中继（默认不启动 TURN）。协议层沿用 GameStream（moonlight 系），被控端基于 Sunshine。
@@ -19,9 +23,11 @@ PocaRemote 是一套可自部署的远程串流系统：**Windows 主机作为�
 | `common/` | moonlight-common-c fork（GameStream 协议库，GPL-3.0）与 `p2p/`（Android/Windows 共用的账号直连传输） |
 | `client-android/` | moonlight-android fork（账号登录、设备列表、原生管理面板、直连、触控输入） |
 | `cli/` | `pocactl`（管理命令行 + 本地面板代理）与 `pocatun`（打洞隧道原型） |
-| `poca-patches/` | Android 与 Sunshine 的增量补丁；应用顺序由 `tools/verify-patch-chain.ps1` 校验 |
-| `tools/` | 构建、打包、补丁链与文档校验脚本（如 `tools/check-docs.py`） |
-| `deploy/` | systemd unit / Dockerfile / docker-compose / NSIS 打包脚本 |
+| `poca-patches/` | Android 与 Sunshine 的增量补丁；应用顺序由 `tools/upstream-pins.json` 与 `tools/verify-patch-chain.ps1` 校验 |
+| `assets/branding/` | 品牌图标：源图 + 可复现生成的全部派生资源（SVG / ICO / PNG / Android mipmap） |
+| `tools/` | 构建、打包、补丁链与文档校验脚本（如 `tools/build-host-package.ps1`、`tools/check-docs.py`） |
+| `deploy/` | systemd unit / Dockerfile / docker-compose / NSIS 安装包脚本 |
+| `.github/workflows/` | CI：质量门禁、Windows 自检，以及三端产物构建（被控端安装包 / Android APK / 服务端） |
 | `docs/` | 可公开的产品文档：控制台设计规范、本地 API 契约、虚拟屏驱动管理、服务端管理（见 [文档索引](docs/README.md)） |
 
 上游 fork 的完整源码 checkout 不随本仓库分发（构建时按脚本浅克隆对应上游版本，再应用 `poca-patches/` 的补丁）；仓库里只有本地代码与增量补丁。
@@ -29,6 +35,8 @@ PocaRemote 是一套可自部署的远程串流系统：**Windows 主机作为�
 ## 快速开始（Windows 被控端控制台）
 
 首次部署账号服务、Windows 被控端与 Android 主控的完整步骤见 **[快速开始](docs/host-quickstart.md)**（随被控端发布包附带的用户文档）。
+
+也可以直接出安装包（按用户安装，无需管理员）：`pwsh tools\build-host-package.ps1 -BuildAgent -BuildConsole` 产出 `dist\host\PocaRemote-Host-<version>-Setup.exe` 与便携 zip，内含 Sunshine 运行时、账号代理、控制台与固定版本的 Node 运行时。
 
 ```powershell
 cd host\poca-console
@@ -39,7 +47,6 @@ cd host\poca-console
 窗口里完成上线、下线、设备登记、虚拟屏驱动下载/安装/启用/禁用与显示模式切换，并查看会话、链路、网络与日志。窗口可以关闭：托盘常驻，左键打开/激活主界面，右键提供「打开主界面 / 状态速览 / 退出程序」，`.\start-console.ps1 -Stop` 会优雅下线并关闭托盘与窗口。详见 [控制台使用说明](host/poca-console/README.md)、[设计规范](docs/host-console-design.md)、[本地 API 契约](docs/host-console-api.md) 与 [虚拟屏驱动管理](docs/host-console-driver.md)。
 
 ## 快速开始（服务端）
-
 在本地 `server/` 目录执行 `go build -o pocad ./cmd/pocad`（对小规格 Linux 测试机请在开发机交叉构建，再复制二进制）。首次通过临时环境变量 `POCA_BOOTSTRAP_ADMIN` 建立管理员，服务端放在 HTTPS 反向代理后：
 
 ```sh

@@ -30,15 +30,15 @@ const NAV: NavItem[] = [
 
 const SERVICE_NAV: NavItem[] = [{ id: "admin", label: "服务管理", icon: Shield }];
 
-export function LogoMark() {
+export function LogoMark({ className = "size-7" }: { className?: string }) {
   return (
-    <span className="flex size-7 items-center justify-center rounded-[7px] bg-water-4">
-      <svg viewBox="0 0 24 24" className="size-4" aria-hidden>
-        <rect x="4" y="12" width="3.4" height="7.4" rx="1.2" fill="#357f91" />
-        <rect x="10.3" y="8" width="3.4" height="11.4" rx="1.2" fill="#6fc0d1" />
-        <rect x="16.6" y="4.6" width="3.4" height="14.8" rx="1.2" fill="#b9e4ec" />
-      </svg>
-    </span>
+    <img
+      src="./brand-icon.svg"
+      alt=""
+      aria-hidden
+      draggable={false}
+      className={`${className} shrink-0 select-none`}
+    />
   );
 }
 

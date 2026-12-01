@@ -1,0 +1,97 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gates:
+    name: 质量门禁
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Python 依赖（图标生成器）
+        run: python -m pip install --disable-pip-version-check pillow numpy
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24.x"
+          cache-dependency-path: "**/go.sum"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.21.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: host/poca-console/web/pnpm-lock.yaml
+
+      - name: 文档相对链接
+        run: python tools/check-docs.py
+
+      - name: 图标资产与源图一致
+        run: python tools/generate-icons.py --check
+
+      - name: 发布门禁（泄露/内部产物/二进制/许可证/索引）
+        run: pwsh -NoProfile -File tools/release-check.ps1
+
+      - name: Go 单测
+        run: |
+          set -euo pipefail
+          for dir in server cli/pocactl cli/pocatun host/pocahost-agent common/p2p; do
+            echo "::group::go test $dir"
+            (cd "$dir" && go test ./...)
+            echo "::endgroup::"
+          done
+
+      - name: 控制台前端构建
+        run: |
+          pnpm -C host/poca-console/web install --frozen-lockfile
+          pnpm -C host/poca-console/web build
+
+  windows-selftest:
+    name: Windows 自检（守护 / 驱动 / 托盘）
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Python 依赖（图标生成器）
+        run: python -m pip install --disable-pip-version-check pillow numpy
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.21.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: host/poca-console/web/pnpm-lock.yaml
+
+      - name: 图标资产与源图一致
+        run: python tools/generate-icons.py --check
+
+      - name: 控制台前端构建
+        run: |
+          pnpm -C host/poca-console/web install --frozen-lockfile
+          pnpm -C host/poca-console/web build
+
+      - name: 控制台守护自检（dry-run 整链）
+        run: node host/poca-console/daemon/scripts/smoke.mjs
+
+      - name: 虚拟屏驱动逻辑自检
+        run: node host/poca-console/daemon/scripts/check-driver.mjs
+
+      - name: 托盘自检
+        run: pwsh -NoProfile -File host/poca-console/tray.ps1 -SelfTest

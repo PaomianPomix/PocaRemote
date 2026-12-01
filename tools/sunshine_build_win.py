@@ -155,6 +155,12 @@ CMAKE_ARGS = [
     "-DBUILD_DOCS=OFF",
 ]
 
+# Brand the executable's icon resource with the repository's own icon (created by
+# tools/generate-icons.py). Sunshine exposes SUNSHINE_ICON_PATH for exactly this.
+BRAND_ICON_WIN = os.path.join(REPO_WIN, "assets", "branding", "windows", "poca.ico")
+if os.path.isfile(BRAND_ICON_WIN):
+    CMAKE_ARGS.append(f"-DSUNSHINE_ICON_PATH={win_to_posix(BRAND_ICON_WIN)}")
+
 TIMES = {}
 REPORT = {
     "pinned_commit": PINNED,

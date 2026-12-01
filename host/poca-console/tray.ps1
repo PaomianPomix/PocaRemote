@@ -1,4 +1,4 @@
-# PocaRemote 控制台托盘：打开主界面 / 状态速览 / 退出程序。
+﻿# PocaRemote 控制台托盘：打开主界面 / 状态速览 / 退出程序。
 # 由 start-console.ps1 以隐藏窗口启动；Windows PowerShell 5.1（STA）。
 # 注意：本文件必须保存为 UTF-8 with BOM；Windows PowerShell 5.1 会按 ANSI 读取无 BOM 的 UTF-8。
 # 状态只经回环 API 读取（GET /api/state），不读令牌、不写控制台设置。
@@ -34,6 +34,7 @@ $script:ToneColors = @{
     idle   = '#93A9B3'
 }
 $script:Icons = @{}
+$script:TrayBrandImage = $null
 $script:View = $null
 $script:State = $null
 $script:Quitting = $false
@@ -332,7 +333,23 @@ function New-RoundedRectPath {
     return $path
 }
 
-# 托盘图标：与 favicon 同一枚「三根水位条」，右下角小圆点表示状态色。
+# 托盘图标：品牌方标（brand\poca-tray-32.png，由 tools/generate-icons.py 生成），
+# 右下角小圆点表示状态色。图标缺失时退化为纯色圆角块，托盘功能不受影响。
+function Get-TrayBrandImage {
+    if ($script:TrayBrandImage) { return $script:TrayBrandImage }
+    $candidates = @(
+        (Join-Path $PSScriptRoot 'brand\poca-tray-32.png'),
+        (Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'assets\branding\windows\poca-tray-32.png')
+    )
+    foreach ($candidate in $candidates) {
+        if (-not (Test-Path -LiteralPath $candidate)) { continue }
+        $loaded = [System.Drawing.Image]::FromFile((Resolve-Path -LiteralPath $candidate).Path)
+        try { $script:TrayBrandImage = New-Object System.Drawing.Bitmap $loaded } finally { $loaded.Dispose() }
+        return $script:TrayBrandImage
+    }
+    return $null
+}
+
 function New-TrayIcon {
     param([string]$Tone)
     if ([string]::IsNullOrWhiteSpace($Tone)) { $Tone = 'idle' }
@@ -344,25 +361,23 @@ function New-TrayIcon {
     $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
     try {
         $graphics.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+        $graphics.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
         $graphics.Clear([System.Drawing.Color]::Transparent)
 
-        $badge = New-RoundedRectPath -X 0 -Y 0 -Width 32 -Height 32 -Radius 7
-        $badgeBrush = New-Object System.Drawing.SolidBrush ([System.Drawing.ColorTranslator]::FromHtml('#144D5C'))
-        $graphics.FillPath($badgeBrush, $badge)
-        $badgeBrush.Dispose()
-        $badge.Dispose()
-
-        $bars = @(
-            @{ X = 7; Y = 17; H = 8; Color = '#357F91' },
-            @{ X = 14; Y = 11; H = 14; Color = '#6FC0D1' },
-            @{ X = 21; Y = 7; H = 18; Color = '#B9E4EC' }
-        )
-        foreach ($bar in $bars) {
-            $barPath = New-RoundedRectPath -X $bar.X -Y $bar.Y -Width 4 -Height $bar.H -Radius 1.4
-            $brush = New-Object System.Drawing.SolidBrush ([System.Drawing.ColorTranslator]::FromHtml($bar.Color))
-            $graphics.FillPath($brush, $barPath)
-            $brush.Dispose()
-            $barPath.Dispose()
+        $brand = Get-TrayBrandImage
+        if ($null -ne $brand) {
+            $graphics.DrawImage($brand, 0, 0, 32, 32)
+        } else {
+            $badge = New-RoundedRectPath -X 0 -Y 0 -Width 32 -Height 32 -Radius 7
+            $badgeBrush = New-Object System.Drawing.SolidBrush ([System.Drawing.ColorTranslator]::FromHtml('#144D5C'))
+            $graphics.FillPath($badgeBrush, $badge)
+            $badgeBrush.Dispose()
+            $badge.Dispose()
+            $mark = New-RoundedRectPath -X 9 -Y 9 -Width 14 -Height 14 -Radius 3
+            $markBrush = New-Object System.Drawing.SolidBrush ([System.Drawing.ColorTranslator]::FromHtml('#82CB6E'))
+            $graphics.FillPath($markBrush, $mark)
+            $markBrush.Dispose()
+            $mark.Dispose()
         }
 
         $ringBrush = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::White)
@@ -755,6 +770,10 @@ function Start-TrayApp {
         foreach ($icon in @($script:Icons.Values)) {
             try { $icon.Dispose() } catch { /* ignore */ }
         }
+        if ($null -ne $script:TrayBrandImage) {
+            try { $script:TrayBrandImage.Dispose() } catch { /* ignore */ }
+            $script:TrayBrandImage = $null
+        }
         if ($null -ne $script:Form) {
             try { if (-not $script:Form.IsDisposed) { $script:Form.Dispose() } } catch { /* ignore */ }
         }
@@ -942,6 +961,7 @@ function Invoke-TraySelfTest {
 
     foreach ($icon in @($script:Icons.Values)) { $icon.Dispose() }
     $script:Icons.Clear()
+    if ($null -ne $script:TrayBrandImage) { $script:TrayBrandImage.Dispose(); $script:TrayBrandImage = $null }
 
     $total = $script:TestPass + $script:TestFail
     if ($script:TestFail -gt 0) {

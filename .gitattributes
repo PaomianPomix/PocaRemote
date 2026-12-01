@@ -22,6 +22,7 @@
 
 # 二进制：不做行尾转换
 *.png binary
+*.ico binary
 *.jpg binary
 *.jpeg binary
 *.webp binary
