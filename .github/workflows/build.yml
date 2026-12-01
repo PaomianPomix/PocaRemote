@@ -71,8 +71,17 @@ jobs:
       - name: 安装 SDK 组件
         run: |
           set -euo pipefail
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager --install "platforms;android-37" "build-tools;37.0.0" "ndk;29.0.14206865"
+          sdkmanager --version
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          # 平台包按小版本发布（37.0/37.1/37.2），没有裸的 "platforms;android-37"；
+          # compileSdk 37 需要的 android-37 由 AGP 在构建时补齐（与本机 SDK 布局一致）。
+          for pkg in "platform-tools" "platforms;android-37.0" "build-tools;37.0.0" "ndk;29.0.14206865"; do
+            echo "::group::sdkmanager --install $pkg"
+            sdkmanager --install "$pkg"
+            echo "::endgroup::"
+          done
+          sdkmanager --list_installed | sed -n '1,30p'
+          ls -1 "$ANDROID_HOME/platforms" "$ANDROID_HOME/build-tools" "$ANDROID_HOME/ndk"
       - name: 检出上游基线
         run: |
           set -euo pipefail
@@ -148,6 +157,7 @@ jobs:
             mingw-w64-ucrt-x86_64-opus
             mingw-w64-ucrt-x86_64-toolchain
             mingw-w64-ucrt-x86_64-qt6-static
+            mingw-w64-ucrt-x86_64-libtiff
             mingw-w64-ucrt-x86_64-MinHook
             mingw-w64-ucrt-x86_64-nsis
 
