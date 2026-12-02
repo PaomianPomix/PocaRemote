@@ -68,7 +68,15 @@ function Measure-File([string]$Path) { [math]::Round((Get-Item -LiteralPath $Pat
 
 function Copy-Tree([string]$Source, [string]$Destination, [string[]]$ExcludeNames = @()) {
     $sourceRoot = (Resolve-Path -LiteralPath $Source).Path
-    Get-ChildItem -LiteralPath $sourceRoot -Recurse -File -Force | ForEach-Object {
+    # Sunshine 的 build/assets 里 shaders 是指向上游 src_assets 的 junction，
+    # 不跟随链接会漏掉 assets/shaders/directx/*.hlsl，运行期报 "Couldn't compile ... [0x80070003]"。
+    try {
+        $files = Get-ChildItem -LiteralPath $sourceRoot -Recurse -File -Force -FollowSymlink -ErrorAction Stop
+    } catch {
+        Write-Warning "跟随符号链接枚举失败，退回不跟随模式（可能导致 assets/shaders 缺失）：$($_.Exception.Message)"
+        $files = Get-ChildItem -LiteralPath $sourceRoot -Recurse -File -Force
+    }
+    $files | ForEach-Object {
         $relative = $_.FullName.Substring($sourceRoot.Length).TrimStart('\', '/')
         $leaf = $_.Name
         foreach ($pattern in $ExcludeNames) { if ($leaf -like $pattern) { return } }
@@ -330,6 +338,17 @@ $expected = @(
     'THIRD-PARTY-NOTICES.md', 'PocaRemote.ico', 'README.txt', 'VERSION'
 )
 if ($nodeStage) { $expected += 'runtime\node.exe' }
+# Sunshine 运行期必需资产：缺 shaders 会在平台初始化时报
+# "Couldn't compile [assets/shaders/directx/...] [0x80070003]" / "Platform failed to initialize"。
+$runtimeAssets = @(
+    'assets\shaders\directx\convert_yuv420_packed_uv_type0_ps.hlsl',
+    'assets\shaders\directx\convert_yuv420_packed_uv_type0_vs.hlsl',
+    'assets\web\index.html'
+)
+$missingAssets = @($runtimeAssets | Where-Object { -not (Test-Path -LiteralPath (Join-Path $stage $_)) })
+if ($missingAssets.Count) {
+    throw ("封包缺少 Sunshine 运行期资产（会导致 Platform failed to initialize）：`n  " + ($missingAssets -join "`n  "))
+}
 $missing = @($expected | Where-Object { -not (Test-Path -LiteralPath (Join-Path $stage $_)) })
 if ($missing.Count) { throw ("封包缺少文件：`n  " + ($missing -join "`n  ")) }
 $files = @(Get-ChildItem -LiteralPath $stage -Recurse -File -Force)

@@ -70,8 +70,11 @@ VIAddVersionKey /LANG=0 "LegalCopyright" "GPL-3.0-or-later；上游 Sunshine 为
 !insertmacro MUI_LANGUAGE "English"
 
 Function .onInit
+  ; 只在用户没有显式用 /D 指定目录时，沿用上次的安装位置。
+  ; NSIS 会先用 /D 覆盖 $INSTDIR，因此“仍等于默认值”就说明这次没传 /D。
   ReadRegStr $0 HKCU "${REGKEY}" "InstallDir"
   ${If} $0 != ""
+  ${AndIf} $INSTDIR == "$LOCALAPPDATA\Programs\PocaRemote"
     StrCpy $INSTDIR $0
   ${EndIf}
 FunctionEnd
