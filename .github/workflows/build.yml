@@ -215,7 +215,8 @@ jobs:
             -DSUNSHINE_PUBLISHER_WEBSITE=https://github.com/PocaRemote \
             -DSUNSHINE_PUBLISHER_ISSUE_URL=https://github.com/PocaRemote/issues \
             -DSUNSHINE_ICON_PATH="$(cygpath -m "$GITHUB_WORKSPACE/assets/branding/windows/poca.ico")"
-          ninja -C build sunshine
+          # sunshine 目标只出 exe；配置页是单独的 web-ui 目标（npm ci + vite build）
+          ninja -C build sunshine web-ui
 
       - name: 封包（便携 zip + NSIS 安装包）
         run: pwsh -NoProfile -File tools/build-host-package.ps1 -SunshineBuild host/Sunshine/build -BuildAgent -BuildConsole
