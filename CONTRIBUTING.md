@@ -102,7 +102,7 @@ pwsh tools\build-host-package.ps1 -BuildAgent -BuildConsole
 # 产物：dist\host\PocaRemote-Host-<version>.zip、PocaRemote-Host-<version>-Setup.exe、SHA256SUMS.txt
 ```
 
-- 输入约定：`host\Sunshine\cmake-build-win64\{sunshine.exe,zlib1.dll,assets\**}`、`host\poca-console\web\dist`、`host\pocahost-agent\pocahost-agent.exe`；缺任何一项脚本直接报错，不会产出半成品。
+- 输入约定：`host\Sunshine\cmake-build-win64\{sunshine.exe,assets\**}`、`host\poca-console\web\dist`、`host\pocahost-agent\pocahost-agent.exe`；缺关键项脚本直接报错，不会产出半成品。Sunshine 若动态链接 MSYS2 运行时（objdump 解析导入表），脚本会把对应 DLL 一并放进封包。
 - 安装包是**按用户安装**（`%LOCALAPPDATA%\Programs\PocaRemote`，HKCU 注册表，无需管理员），安装包与快捷方式都用 `assets\branding\windows\poca.ico`。
 - 控制台自带 Node 运行时（版本与 SHA-256 固定在 `tools/node-runtime.json`），安装后不依赖用户机器上的 Node.js；`-NoNodeRuntime` 可产出依赖系统 Node 的包。
 - NSIS 脚本在 `deploy/nsis/pocaremote-host.nsi`；没有 NSIS 的机器可用 `-SkipInstaller` 只出 zip（`makensis` 在 MSYS2 的 `ucrt64\bin` 里就有）。
