@@ -25,6 +25,13 @@ import subprocess
 import sys
 from pathlib import Path
 
+# Windows 控制台默认是 cp1252，中文进度行会直接抛 UnicodeEncodeError。
+for stream in (sys.stdout, sys.stderr):
+    try:
+        stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 ROOT = Path(__file__).resolve().parents[1]
 PINS = ROOT / "tools" / "upstream-pins.json"
 

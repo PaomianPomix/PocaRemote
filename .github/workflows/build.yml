@@ -21,6 +21,7 @@ env:
   ANDROID_SHA: "b48494cb96bff23d8886c4775cc4f39a1075495d"
   COMMON_SHA: "94c65fd364d17b223f00a8763c9a5d94a66cb8dd"
   ANDROID_SUBMODULE: "app/src/main/jni/moonlight-core/moonlight-common-c"
+  PYTHONIOENCODING: "utf-8"
 
 jobs:
   server:
@@ -39,13 +40,13 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist/server
-          (cd server      && CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags '-s -w' -o ../../dist/server/pocad-linux-amd64 ./cmd/pocad)
-          (cd server      && CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 go build -trimpath -ldflags '-s -w' -o ../../dist/server/pocad-linux-arm64 ./cmd/pocad)
-          (cd server      && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags '-s -w' -o ../../dist/server/pocad-windows-amd64.exe ./cmd/pocad)
-          (cd cli/pocactl && CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags '-s -w' -o ../../../dist/server/pocactl-linux-amd64 ./cmd/pocactl)
-          (cd cli/pocactl && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags '-s -w' -o ../../../dist/server/pocactl-windows-amd64.exe ./cmd/pocactl)
-          (cd cli/pocatun && CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags '-s -w' -o ../../../dist/server/pocatun-linux-amd64 ./cmd/pocatun)
-          (cd cli/pocatun && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags '-s -w' -o ../../../dist/server/pocatun-windows-amd64.exe ./cmd/pocatun)
+          (cd server      && CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags '-s -w' -o ../dist/server/pocad-linux-amd64 ./cmd/pocad)
+          (cd server      && CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 go build -trimpath -ldflags '-s -w' -o ../dist/server/pocad-linux-arm64 ./cmd/pocad)
+          (cd server      && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags '-s -w' -o ../dist/server/pocad-windows-amd64.exe ./cmd/pocad)
+          (cd cli/pocactl && CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags '-s -w' -o ../../dist/server/pocactl-linux-amd64 ./cmd/pocactl)
+          (cd cli/pocactl && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags '-s -w' -o ../../dist/server/pocactl-windows-amd64.exe ./cmd/pocactl)
+          (cd cli/pocatun && CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags '-s -w' -o ../../dist/server/pocatun-linux-amd64 ./cmd/pocatun)
+          (cd cli/pocatun && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags '-s -w' -o ../../dist/server/pocatun-windows-amd64.exe ./cmd/pocatun)
           ls -l dist/server
       - name: 上传
         uses: actions/upload-artifact@v4
@@ -64,11 +65,23 @@ jobs:
           distribution: temurin
           java-version: "21"
       - uses: android-actions/setup-android@v3
+        with:
+          # 新版 SDK 仓库已移除 legacy "tools" 包，动作默认值会让 sdkmanager 退出 1。
+          packages: platform-tools
       - name: 安装 SDK 组件
         run: |
           set -euo pipefail
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager --install "platforms;android-37" "build-tools;37.0.0" "ndk;29.0.14206865" "platform-tools"
+          sdkmanager --version
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          # 平台包按小版本发布（37.0/37.1/37.2），没有裸的 "platforms;android-37"；
+          # compileSdk 37 需要的 android-37 由 AGP 在构建时补齐（与本机 SDK 布局一致）。
+          for pkg in "platform-tools" "platforms;android-37.0" "build-tools;37.0.0" "ndk;29.0.14206865"; do
+            echo "::group::sdkmanager --install $pkg"
+            sdkmanager --install "$pkg"
+            echo "::endgroup::"
+          done
+          sdkmanager --list_installed | sed -n '1,30p'
+          ls -1 "$ANDROID_HOME/platforms" "$ANDROID_HOME/build-tools" "$ANDROID_HOME/ndk"
       - name: 检出上游基线
         run: |
           set -euo pipefail
@@ -83,6 +96,8 @@ jobs:
           git -C "$sub" remote add origin https://github.com/moonlight-stream/moonlight-common-c.git
           git -C "$sub" fetch --depth 1 origin "$COMMON_SHA"
           git -C "$sub" checkout FETCH_HEAD
+          # moonlight-common-c 的 enet/nanors 是它自己的 submodule（缺 obl 会报 "No rule to make target ... oblas_common.c"）
+          git -C "$sub" submodule update --init --recursive --depth 1
       - name: 重放补丁链
         run: |
           set -euo pipefail
@@ -144,6 +159,11 @@ jobs:
             mingw-w64-ucrt-x86_64-opus
             mingw-w64-ucrt-x86_64-toolchain
             mingw-w64-ucrt-x86_64-qt6-static
+            mingw-w64-ucrt-x86_64-libtiff
+            mingw-w64-ucrt-x86_64-harfbuzz
+            mingw-w64-ucrt-x86_64-freetype
+            mingw-w64-ucrt-x86_64-libpng
+            mingw-w64-ucrt-x86_64-zlib
             mingw-w64-ucrt-x86_64-MinHook
             mingw-w64-ucrt-x86_64-nsis
 
@@ -165,6 +185,16 @@ jobs:
           $nodeDir = Split-Path -Parent (Get-Command node).Source
           "NODEJS_PATH=$nodeDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           Write-Host "node: $nodeDir"
+
+      - name: 定位 MSYS2（打包需要 makensis / strip）
+        shell: pwsh
+        run: |
+          $candidates = @($env:MSYS2_ROOT, 'C:\msys64', (Join-Path $env:RUNNER_TEMP 'msys64'), (Join-Path $env:RUNNER_TEMP 'MSYS2')) |
+            Where-Object { $_ -and (Test-Path -LiteralPath (Join-Path $_ 'ucrt64\bin\makensis.exe')) }
+          $root = $candidates | Select-Object -First 1
+          if (-not $root) { throw '找不到含 ucrt64\bin\makensis.exe 的 MSYS2 根目录' }
+          "MSYS2_ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "MSYS2_ROOT=$root"
 
       - name: 编译 sunshine.exe（含品牌图标）
         shell: msys2 {0}

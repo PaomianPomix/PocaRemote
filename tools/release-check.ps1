@@ -195,7 +195,11 @@ foreach ($f in $publish) {
     if ($binExt -contains $ext) { Add-Finding 'BLOCK' 'binary' "二进制/运行数据会入库：$f" }
     $full = Join-Path $Repo $f
     if (-not (Test-Path -LiteralPath $full)) { continue }
-    $len = (Get-Item -LiteralPath $full).Length
+    # .NET 的 FileInfo 在 Windows/Linux 上都按字面路径判断，比 Get-Item 稳；
+    # 若发布集合里有磁盘上不存在的路径（例如大小写不一致的检出），报 INFO 而不是崩掉。
+    $info = [System.IO.FileInfo]::new($full)
+    if (-not $info.Exists) { Add-Finding 'INFO' 'missing' "发布集合中的路径在磁盘上不存在：$f"; continue }
+    $len = $info.Length
     $total += $len
     if ($len -gt 1MB) { Add-Finding 'BLOCK' 'size' ("大文件会入库：{0}（{1:N1} MB）" -f $f, ($len / 1MB)) }
     elseif ($len -gt 300KB -and $imgExt -notcontains $ext) { Add-Finding 'WARN' 'size' ("偏大文件：{0}（{1:N0} KB）" -f $f, ($len / 1KB)) }
