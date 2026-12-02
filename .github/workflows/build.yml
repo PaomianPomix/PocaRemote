@@ -108,7 +108,15 @@ jobs:
           set -euo pipefail
           cd client-android/moonlight-android
           chmod +x gradlew
-          ./gradlew --no-daemon --stacktrace :app:assembleNonRootRelease
+          # 上游 wrapper 指向的镜像在部分出口网络下会超时；CI 改走官方分发，并在失败时重试
+          sed -i 's|^distributionUrl=.*|distributionUrl=https\\://services.gradle.org/distributions/gradle-9.7.1-bin.zip|' gradle/wrapper/gradle-wrapper.properties
+          grep distributionUrl gradle/wrapper/gradle-wrapper.properties
+          for attempt in 1 2 3; do
+            if ./gradlew --no-daemon --stacktrace :app:assembleNonRootRelease; then exit 0; fi
+            echo "gradle attempt $attempt failed; retrying" >&2
+            sleep 15
+          done
+          exit 1
       - name: 上传 APK
         uses: actions/upload-artifact@v4
         with:
@@ -136,8 +144,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: pnpm
-          cache-dependency-path: host/poca-console/web/pnpm-lock.yaml
+      - name: pnpm 仓储放到工作区（不复用 runner 缓存，避免缺文件）
+        shell: pwsh
+        run: |
+          pnpm config set store-dir "$env:GITHUB_WORKSPACE\.pnpm-store"
+          pnpm config get store-dir
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "11.x"
@@ -219,6 +230,8 @@ jobs:
           ninja -C build sunshine web-ui
 
       - name: 封包（便携 zip + NSIS 安装包）
+        env:
+          POCA_FALLBACK_VITE: "1"
         run: pwsh -NoProfile -File tools/build-host-package.ps1 -SunshineBuild host/Sunshine/build -BuildAgent -BuildConsole
 
       - name: 安装包信息

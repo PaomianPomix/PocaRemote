@@ -129,7 +129,17 @@ if ($BuildConsole) {
     & $pnpm -C $webDir install --frozen-lockfile
     if ($LASTEXITCODE -ne 0) { throw 'pnpm install 失败' }
     & $pnpm -C $webDir build
-    if ($LASTEXITCODE -ne 0) { throw 'pnpm build 失败' }
+    if ($LASTEXITCODE -ne 0) {
+        # 类型检查（tsc -b）在某些 Windows/原生 TS 组合下会因可执行文件定位失败而崩；
+        # 门禁 CI 已在 Linux 上做类型检查，封包环节允许显式开启纯 vite 回退。
+        if ($env:POCA_FALLBACK_VITE -eq '1') {
+            Write-Warning '前端类型检查失败；POCA_FALLBACK_VITE=1，退化为纯 vite 构建（类型检查由门禁 CI 负责）。'
+            & $pnpm -C $webDir exec vite build
+            if ($LASTEXITCODE -ne 0) { throw 'pnpm build 失败（vite 回退也失败）' }
+        } else {
+            throw 'pnpm build 失败'
+        }
+    }
 }
 if (-not (Test-Path -LiteralPath (Join-Path $webDist 'index.html'))) {
     throw "缺少控制台前端产物：$webDist（去掉 -BuildConsole 前先执行 pnpm -C host\poca-console\web build）"
