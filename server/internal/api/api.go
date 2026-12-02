@@ -30,8 +30,8 @@ import (
 	"github.com/pocaremote/server/internal/ws"
 )
 
-// Version reported by /api/meta and logs.
-const Version = "0.2.3-p2p2"
+// Version reported by /api/meta and logs. 与仓库根目录 VERSION 保持一致（发布 tag v<版本>）。
+const Version = "0.1.0"
 
 // SessionTTL is the validity of a control-session ticket.
 const SessionTTL = 10 * time.Minute
