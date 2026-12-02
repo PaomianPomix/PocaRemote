@@ -55,6 +55,32 @@ jobs:
           path: dist/server/*
           if-no-files-found: error
 
+  console:
+    name: 控制台前端
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.21.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: host/poca-console/web/pnpm-lock.yaml
+      - name: 构建控制台 Web
+        run: |
+          set -euo pipefail
+          pnpm -C host/poca-console/web install --frozen-lockfile
+          pnpm -C host/poca-console/web build
+          ls -l host/poca-console/web/dist
+      - name: 上传前端产物（供 Windows 封包复用，避免在 Windows 上装 pnpm 依赖）
+        uses: actions/upload-artifact@v4
+        with:
+          name: poca-console-dist
+          path: host/poca-console/web/dist
+          if-no-files-found: error
+
   android:
     name: Android 主控端
     runs-on: ubuntu-latest
@@ -109,7 +135,7 @@ jobs:
           cd client-android/moonlight-android
           chmod +x gradlew
           # 上游 wrapper 指向的镜像在部分出口网络下会超时；CI 改走官方分发，并在失败时重试
-          sed -i 's|^distributionUrl=.*|distributionUrl=https\\://services.gradle.org/distributions/gradle-9.7.1-bin.zip|' gradle/wrapper/gradle-wrapper.properties
+          sed -i 's|^distributionUrl=.*|distributionUrl=https\://services.gradle.org/distributions/gradle-9.7.1-bin.zip|' gradle/wrapper/gradle-wrapper.properties
           grep distributionUrl gradle/wrapper/gradle-wrapper.properties
           for attempt in 1 2 3; do
             if ./gradlew --no-daemon --stacktrace :app:assembleNonRootRelease; then exit 0; fi
@@ -129,6 +155,7 @@ jobs:
   host:
     name: Windows 被控端（安装包）
     runs-on: windows-2022
+    needs: console
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -138,17 +165,9 @@ jobs:
         with:
           go-version: "1.24.x"
           cache-dependency-path: "**/go.sum"
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 11.21.0
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: pnpm 仓储放到工作区（不复用 runner 缓存，避免缺文件）
-        shell: pwsh
-        run: |
-          pnpm config set store-dir "$env:GITHUB_WORKSPACE\.pnpm-store"
-          pnpm config get store-dir
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "11.x"
@@ -177,6 +196,12 @@ jobs:
             mingw-w64-ucrt-x86_64-zlib
             mingw-w64-ucrt-x86_64-MinHook
             mingw-w64-ucrt-x86_64-nsis
+
+      - name: 取回控制台前端产物
+        uses: actions/download-artifact@v4
+        with:
+          name: poca-console-dist
+          path: host/poca-console/web/dist
 
       - name: 检出 Sunshine 基线
         shell: pwsh
@@ -230,9 +255,7 @@ jobs:
           ninja -C build sunshine web-ui
 
       - name: 封包（便携 zip + NSIS 安装包）
-        env:
-          POCA_FALLBACK_VITE: "1"
-        run: pwsh -NoProfile -File tools/build-host-package.ps1 -SunshineBuild host/Sunshine/build -BuildAgent -BuildConsole
+        run: pwsh -NoProfile -File tools/build-host-package.ps1 -SunshineBuild host/Sunshine/build -BuildAgent
 
       - name: 安装包信息
         shell: pwsh
