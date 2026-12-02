@@ -55,6 +55,7 @@ pnpm -C host/poca-console/web build
 - [ ] `docs/` 公开文档与截图不含内部信息；截图来自 dry-run/占位数据
 - [ ] Release 说明写清上游基线与已验证/未验证边界
 - [ ] 若发布二进制：对应源码获取方式已就绪（见 §5）
+- [ ] APK 已签名，证书 SHA-256 指纹与同一发布线的上一版一致（不一致会让用户无法覆盖升级）
 
 ### 3.3 CI
 
@@ -85,7 +86,7 @@ GitHub Actions 已内置两组工作流：
 |---|---|---|
 | Windows 被控端安装包 `PocaRemote-Host-<version>-Setup.exe` | `pwsh tools/build-host-package.ps1` + `deploy/nsis/pocaremote-host.nsi` | 按用户安装（HKCU，无需管理员），内含 Sunshine 运行时、`pocahost-agent`、控制台（Web + 托盘）与固定版本的 Node 运行时；图标来自 `assets/branding` |
 | Windows 被控端便携包 `PocaRemote-Host-<version>.zip` | 同上 | 免安装解压即用；与安装包同一份文件树（`SHA256SUMS.txt` 提供校验和） |
-| Android APK | `Build Three Ends` 工作流（Android 任务） | 派生自 moonlight-android（GPL-3.0）；CI 产物未签名，发布需自行签名并给出上游基线 + 补丁区间 |
+| Android APK | `Build Three Ends` 工作流（Android 任务） | 派生自 moonlight-android（GPL-3.0）；CI 用仓库 Secrets 注入发布密钥并调用 `tools/sign-android-apk.ps1` 完成 zipalign + apksigner（v1/v2/v3）；发布说明写明证书 SHA-256 指纹与上游基线 + 补丁区间 |
 | 服务端 / CLI 二进制 | `go build`（跨平台交叉编译，同一工作流） | 自有代码；`pocad`、`pocactl`、`pocatun` 各自产出 Windows/Linux（amd64 / arm64）版本 |
 
 ### 5.2 GPL 义务（分发二进制时）

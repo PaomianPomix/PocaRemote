@@ -77,6 +77,19 @@ pwsh tools\android_sdk_setup_build.ps1      # 组装 SDK 布局并构建 APK
 
 账号直连用的四个 JNI 传输库由 `tools/build-android-p2p.py --ndk <NDK 路径> --out <输出目录>` 单独构建；补丁链工具链改动后用 `tools/build-android-toolbar.ps1` 重新出包。
 
+**APK 必须签名**：`release` 构建类型没有签名配置，`assembleNonRootRelease` 产出的是未签名 APK；Android 7+ 安装时会报 `PackageInfo is null`（系统无法解析包信息）。签名统一用 `tools/sign-android-apk.ps1`（zipalign + apksigner v1/v2/v3 + 校验）：
+
+```powershell
+$env:ANDROID_KEYSTORE          = "$env:LOCALAPPDATA\PocaRemote\keys\pocaremote-release.p12"
+$env:ANDROID_KEYSTORE_PASSWORD = '<keystore 口令>'
+$env:ANDROID_KEY_PASSWORD      = '<私钥口令>'
+pwsh tools\sign-android-apk.ps1 -Apk <未签名 APK> -Out <输出 APK>   # -BuildTools 可指定 build-tools 目录
+```
+
+- CI 从仓库 Secrets 取密钥（`ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_PASSWORD`、`ANDROID_KEY_ALIAS`），在 `Build Three Ends` 的 Android 任务里解出临时密钥库后调用同一脚本；未配置密钥时只产出未签名 APK 并给出 warning。
+- 密钥库与口令**不进仓库、不进提交、不贴日志**（脚本用 `--ks-pass env:` / `--key-pass env:` 传递，口令不出现在命令行）。密钥库需离线备份：丢失后已安装用户只能卸载重装。
+- 发布说明写明签名证书的 SHA-256 指纹；同一发布线的后续版本必须用同一把密钥库，否则无法覆盖升级。
+
 ### 4.3 Windows 被控端（Sunshine）
 
 ```powershell

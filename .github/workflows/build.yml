@@ -143,12 +143,36 @@ jobs:
             sleep 15
           done
           exit 1
+      - name: 归档并签名 APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          version="$(cat VERSION)"
+          mkdir -p dist/android
+          apk="$(find client-android/moonlight-android/app/build/outputs/apk/nonRootRelease -name '*.apk' | head -1)"
+          if [ -z "$apk" ]; then echo "找不到未签名 APK" >&2; exit 1; fi
+          cp "$apk" "dist/android/PocaRemote-Android-$version-unsigned.apk"
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            ks="$RUNNER_TEMP/pocaremote-release.p12"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$ks"
+            export ANDROID_KEYSTORE="$ks"
+            pwsh -NoProfile -File tools/sign-android-apk.ps1 \
+              -Apk "dist/android/PocaRemote-Android-$version-unsigned.apk" \
+              -Out "dist/android/PocaRemote-Android-$version-signed.apk"
+            rm -f "dist/android/PocaRemote-Android-$version-unsigned.apk"
+          else
+            echo "::warning::未配置 ANDROID_KEYSTORE_BASE64，只能产出未签名 APK（无法安装）"
+          fi
       - name: 上传 APK
         uses: actions/upload-artifact@v4
         with:
           name: pocaremote-android
           path: |
-            client-android/moonlight-android/app/build/outputs/apk/**/*.apk
+            dist/android/*.apk
             client-android/moonlight-android/app/build/outputs/mapping/**/*.txt
           if-no-files-found: error
 
