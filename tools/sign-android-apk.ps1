@@ -59,11 +59,16 @@ function Resolve-BuildTool([string]$Name) {
         }
         throw "在 -BuildTools 下找不到 $Name：$BuildTools"
     }
-    foreach ($root in @($env:ANDROID_HOME, $env:ANDROID_SDK_ROOT, (Join-Path $env:LOCALAPPDATA 'Android\Sdk'))) {
+    $roots = @($env:ANDROID_HOME, $env:ANDROID_SDK_ROOT)
+    if ($env:LOCALAPPDATA) { $roots += (Join-Path $env:LOCALAPPDATA 'Android\Sdk') }
+    foreach ($root in $roots) {
         if (-not $root) { continue }
         $dir = Join-Path $root 'build-tools'
         if (-not (Test-Path -LiteralPath $dir)) { continue }
-        $newest = Get-ChildItem -LiteralPath $dir -Directory | Sort-Object { [version]($_.Name -replace '[^0-9.].*$', '') } -Descending | Select-Object -First 1
+        $newest = Get-ChildItem -LiteralPath $dir -Directory |
+            Where-Object { $_.Name -match '^\d+(\.\d+)*' } |
+            Sort-Object { [version]($_.Name -replace '[^0-9.].*$', '') } -Descending |
+            Select-Object -First 1
         if (-not $newest) { continue }
         foreach ($file in @($Name, "$Name.bat", "$Name.exe")) {
             $candidate = Join-Path $newest.FullName $file
