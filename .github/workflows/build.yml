@@ -96,6 +96,8 @@ jobs:
           git -C "$sub" remote add origin https://github.com/moonlight-stream/moonlight-common-c.git
           git -C "$sub" fetch --depth 1 origin "$COMMON_SHA"
           git -C "$sub" checkout FETCH_HEAD
+          # moonlight-common-c 的 enet/nanors 是它自己的 submodule（缺 obl 会报 "No rule to make target ... oblas_common.c"）
+          git -C "$sub" submodule update --init --recursive --depth 1
       - name: 重放补丁链
         run: |
           set -euo pipefail
@@ -158,6 +160,10 @@ jobs:
             mingw-w64-ucrt-x86_64-toolchain
             mingw-w64-ucrt-x86_64-qt6-static
             mingw-w64-ucrt-x86_64-libtiff
+            mingw-w64-ucrt-x86_64-harfbuzz
+            mingw-w64-ucrt-x86_64-freetype
+            mingw-w64-ucrt-x86_64-libpng
+            mingw-w64-ucrt-x86_64-zlib
             mingw-w64-ucrt-x86_64-MinHook
             mingw-w64-ucrt-x86_64-nsis
 
@@ -179,6 +185,16 @@ jobs:
           $nodeDir = Split-Path -Parent (Get-Command node).Source
           "NODEJS_PATH=$nodeDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           Write-Host "node: $nodeDir"
+
+      - name: 定位 MSYS2（打包需要 makensis / strip）
+        shell: pwsh
+        run: |
+          $candidates = @($env:MSYS2_ROOT, 'C:\msys64', (Join-Path $env:RUNNER_TEMP 'msys64'), (Join-Path $env:RUNNER_TEMP 'MSYS2')) |
+            Where-Object { $_ -and (Test-Path -LiteralPath (Join-Path $_ 'ucrt64\bin\makensis.exe')) }
+          $root = $candidates | Select-Object -First 1
+          if (-not $root) { throw '找不到含 ucrt64\bin\makensis.exe 的 MSYS2 根目录' }
+          "MSYS2_ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "MSYS2_ROOT=$root"
 
       - name: 编译 sunshine.exe（含品牌图标）
         shell: msys2 {0}

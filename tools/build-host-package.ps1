@@ -6,7 +6,8 @@
 
 .DESCRIPTION
 输入是「已经构建好」的各组件产物，脚本本身不编译 Sunshine：
-  host\Sunshine\cmake-build-win64\{sunshine.exe,zlib1.dll,assets\**}
+  host\Sunshine\cmake-build-win64\{sunshine.exe,assets\**}
+Sunshine 需要的 MSYS2 运行时 DLL（若有）由 objdump 解析导入表后自动补进包里。
 可用 -BuildAgent / -BuildConsole 让脚本顺手构建 Go 代理与控制台 Web。
 
 产物（默认写到 dist\host）：
@@ -84,11 +85,41 @@ Write-Step "校验输入产物"
 $sunshineDir = if ($SunshineBuild) { [IO.Path]::GetFullPath($SunshineBuild) } else { Join-Path $root 'host\Sunshine\cmake-build-win64' }
 $sunshineExe = Join-Path $sunshineDir 'sunshine.exe'
 $sunshineAssets = Join-Path $sunshineDir 'assets'
-$zlib = Join-Path $sunshineDir 'zlib1.dll'
-foreach ($required in @($sunshineExe, $zlib, (Join-Path $sunshineAssets 'apps.json'))) {
+foreach ($required in @($sunshineExe, (Join-Path $sunshineAssets 'apps.json'))) {
     if (-not (Test-Path -LiteralPath $required)) { throw "缺少 Sunshine 构建产物：$required（先跑 tools\sunshine_build_win.py）" }
 }
 Write-Note "Sunshine: $sunshineExe ($(Measure-File $sunshineExe) MB)"
+
+# Sunshine 是 MinGW 构建：除系统 DLL 外，任何 MSYS2 里的导入都要随包运行。
+# 用 objdump 读真实导入表，只打包能在 MSYS2 ucrt64\bin 找到的那些（系统 DLL 不在那里），
+# 避免把整个运行时目录或者已经不再需要的 DLL 塞进包里。
+function Get-SunshineRuntimeDlls {
+    param([string]$Exe, [string]$BuildDir)
+    $msysRoot = if ($env:MSYS2_ROOT) { $env:MSYS2_ROOT } else { 'C:\msys64' }
+    $msysBin = Join-Path $msysRoot 'ucrt64\bin'
+    $dlls = @()
+
+    $objdump = @(
+        (Join-Path $msysBin 'objdump.exe'),
+        'objdump'
+    ) | Where-Object { $_ -and ((Test-Path -LiteralPath $_) -or (Get-Command $_ -ErrorAction SilentlyContinue)) } |
+        Select-Object -First 1
+
+    if ($objdump) {
+        $imports = & $objdump -p $Exe 2>$null |
+            Select-String -Pattern 'DLL Name:\s*(.+)$' |
+            ForEach-Object { $_.Matches[0].Groups[1].Value.Trim() }
+        foreach ($name in $imports) {
+            $candidate = Join-Path $msysBin $name
+            if (Test-Path -LiteralPath $candidate) { $dlls += $candidate }
+        }
+    } else {
+        Write-Warning "未找到 objdump，改为按旧约定查找 zlib1.dll；若 sunshine.exe 仍依赖其他 MSYS2 DLL，安装包会缺文件。"
+        $legacy = Join-Path $BuildDir 'zlib1.dll'
+        if (Test-Path -LiteralPath $legacy) { $dlls += $legacy }
+    }
+    return @($dlls | Sort-Object -Unique)
+}
 
 $webDir = Join-Path $root 'host\poca-console\web'
 $webDist = Join-Path $webDir 'dist'
@@ -183,8 +214,16 @@ if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -F
 # 3.1 Sunshine 运行时
 $sunshineTarget = Join-Path $stage 'sunshine.exe'
 Copy-Item -LiteralPath $sunshineExe -Destination $sunshineTarget -Force
-Copy-Item -LiteralPath $zlib -Destination (Join-Path $stage 'zlib1.dll') -Force
 Copy-Tree -Source $sunshineAssets -Destination (Join-Path $stage 'assets')
+$runtimeDlls = @(Get-SunshineRuntimeDlls -Exe $sunshineTarget -BuildDir $sunshineDir)
+foreach ($dll in $runtimeDlls) {
+    Copy-Item -LiteralPath $dll -Destination (Join-Path $stage (Split-Path -Leaf $dll)) -Force
+}
+if ($runtimeDlls.Count) {
+    Write-Note ("随包运行时 DLL：" + (($runtimeDlls | ForEach-Object { Split-Path -Leaf $_ }) -join ', '))
+} else {
+    Write-Note 'sunshine.exe 不依赖额外的 MSYS2 DLL（全部静态链接）'
+}
 
 if ($Strip) {
     $stripTool = $null
@@ -274,7 +313,7 @@ Set-Content -LiteralPath (Join-Path $stage 'README.txt') -Value $readme -Encodin
 # 3.6 交付前自检
 Write-Step '自检封包内容'
 $expected = @(
-    'sunshine.exe', 'zlib1.dll', 'assets\apps.json', 'pocahost-agent.exe',
+    'sunshine.exe', 'assets\apps.json', 'pocahost-agent.exe',
     'poca-console\start-console.ps1', 'poca-console\tray.ps1', 'poca-console\daemon\main.mjs',
     'poca-console\web\dist\index.html', 'poca-console\web\dist\favicon.svg',
     'poca-console\brand\poca-tray-32.png', 'docs\host-quickstart.md', 'LICENSE',
