@@ -1,6 +1,18 @@
 <p align="center">
-  <img src="assets/branding/poca-icon.svg" width="104" height="104" alt="PocaRemote">
+  <img src="pcrm.png" width="600" height="600" alt="PocaRemote">
 </p>
+
+## 简略介绍
+
+PocaRemote是一个基于日月神教和服务端握手的远程串流项目，致力于提供舒适便捷的远程办公、游戏串流、多屏协同体验。项目的部署需要一台公网服务器。
+
+目前已经实现的功能要点：
+- 多参数可调的LAN/P2P串流，优先选择LAN。
+- Windows原生触摸输入和全屏可用的触摸板模式实现优雅办公。
+- 键鼠直通方便领域展开。
+- 虚拟屏和隐私屏。
+
+注意：本项目除了引用的第三方库和部分美术之外基本上没有人类生成部分，可能会产生预期之外的行为。
 
 # PocaRemote · 自部署 P2P/LAN 远程串流（GPL-3.0）
 
