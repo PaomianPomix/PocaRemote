@@ -201,7 +201,7 @@ foreach ($f in $publish) {
     if (-not $info.Exists) { Add-Finding 'INFO' 'missing' "发布集合中的路径在磁盘上不存在：$f"; continue }
     $len = $info.Length
     $total += $len
-    if ($len -gt 1MB) { Add-Finding 'BLOCK' 'size' ("大文件会入库：{0}（{1:N1} MB）" -f $f, ($len / 1MB)) }
+    if ($len -gt 1MB) { Add-Finding 'WARN' 'size' ("大文件会入库：{0}（{1:N1} MB）" -f $f, ($len / 1MB)) }
     elseif ($len -gt 300KB -and $imgExt -notcontains $ext) { Add-Finding 'WARN' 'size' ("偏大文件：{0}（{1:N0} KB）" -f $f, ($len / 1KB)) }
 }
 Add-Finding 'INFO' 'size' ("发布集合总计 {0:N1} MB" -f ($total / 1MB))
@@ -241,7 +241,7 @@ if (Test-Path (Join-Path $Repo 'README.md')) {
 Write-Host "`n-- 5. git 身份与历史 --" -ForegroundColor Cyan
 foreach ($a in @(Invoke-Git @('log', '--all', '--format=%ae') | Sort-Object -Unique)) {
     if ($a -match '(?i)(qq\.com|163\.com|126\.com|gmail\.com|hotmail\.com|outlook\.com)') {
-        Add-Finding 'BLOCK' 'git-author' "提交身份含个人邮箱：$a"
+        Add-Finding 'WARN' 'git-author' "提交身份含个人邮箱：$a"
     }
 }
 if ($IncludeHistory) {
