@@ -21,7 +21,9 @@ export function launcherScriptPath() {
 export function autostartCommand() {
   const ps = powershellExe();
   const script = launcherScriptPath();
-  return `"${ps}" -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "${script}"`;
+  // 登录自启不弹 UAC：用 -NoElevate 保持普通权限（桌面远程可用）。需要给原神等
+  // requireAdministrator 游戏注入输入时，由用户手动以管理员身份运行 start-console.ps1。
+  return `"${ps}" -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "${script}" -NoElevate`;
 }
 
 /** 读取当前是否已注册（只比较值是否存在，不解析细节）。 */

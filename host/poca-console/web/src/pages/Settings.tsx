@@ -33,6 +33,7 @@ interface FormState {
   consolePort: string;
   binDir: string;
   autoStart: boolean;
+  audioTakeover: boolean;
   account: string;
   password: string;
   driverSource: DriverSourceMode;
@@ -48,6 +49,7 @@ const EMPTY_FORM: FormState = {
   consolePort: "",
   binDir: "",
   autoStart: false,
+  audioTakeover: true,
   account: "",
   password: "",
   driverSource: "auto",
@@ -125,6 +127,7 @@ export function SettingsPage() {
         consolePort: String(settings.consolePort ?? ""),
         binDir: settings.binDir ?? "",
         autoStart: Boolean(settings.autoStart),
+        audioTakeover: settings.audioTakeover !== false,
         account: "",
         password: "",
         driverSource: settings.driverSource ?? "auto",
@@ -212,6 +215,7 @@ export function SettingsPage() {
       consolePort: Number(form.consolePort),
       binDir: form.binDir.trim(),
       autoStart: form.autoStart,
+      audioTakeover: form.audioTakeover,
       driverSource: form.driverSource,
       driverMirror: normalizeDriverMirror(form.driverMirror),
     };
@@ -448,6 +452,26 @@ export function SettingsPage() {
               }}
             />
           </Field>
+
+          <div className="mt-3 flex items-center justify-between gap-3 border-t border-hairline pt-3">
+            <div className="min-w-0">
+              <span className="flex items-center gap-2 text-[12px] font-medium text-body">
+                音频接管
+                <Tag tone={form.audioTakeover ? "busy" : "ok"}>
+                  {form.audioTakeover ? "接管" : "保留本机"}
+                </Tag>
+              </span>
+              <span className="mt-0.5 block text-[11px] leading-4 text-muted">
+                关闭后保留本机扬声器输出 · 下次串流生效
+              </span>
+            </div>
+            <Toggle
+              checked={form.audioTakeover}
+              onChange={(next) => setField({ audioTakeover: next })}
+              label="音频接管"
+              disabled={!loaded}
+            />
+          </div>
         </div>
       </Card>
 

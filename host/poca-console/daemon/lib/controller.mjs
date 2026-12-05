@@ -20,7 +20,7 @@ import {
 } from './util.mjs';
 import { collectProcessInfo } from './probes.mjs';
 import { parseSunshineConf } from './parsers.mjs';
-import { ensureSunshinePenTouch } from './bootstrap.mjs';
+import { ensureSunshinePenTouch, writeAudioTakeoverPolicy } from './bootstrap.mjs';
 import { normalizeServerUrl } from './settings.mjs';
 
 const CERT_WAIT_MS = 30000;
@@ -165,6 +165,14 @@ export class HostController {
         throw new Error(`无法更新 sunshine.conf 的 native_pen_touch：${errorText(error)}`);
       }
 
+      // 音频接管策略要在每次串流开始时能被 Sunshine 读到；写不进去就宁可不上线，
+      // 否则用户以为“保留本机声音”已经生效，实际默认播放设备仍会被切走。
+      try {
+        await writeAudioTakeoverPolicy(paths.audioPolicyFile, runtime.settings.audioTakeover !== false);
+      } catch (error) {
+        throw new Error(`无法写入音频接管策略：${errorText(error)}`);
+      }
+
       this.spawnSunshine(displayMode);
       runtime.events.add({ source: 'console', level: 'info', message: 'Sunshine 已拉起，等待 stream-cert.pem' });
       await this.waitForCert(certPath);
@@ -288,7 +296,11 @@ export class HostController {
       ...process.env,
       POCAREMOTE_ACCOUNT_HOST: '1',
       POCAREMOTE_SESSION_FILE: paths.grantFile,
+      // Sunshine 在每次新串流开始时读取该策略文件；控制台保存设置后无需重启 Sunshine。
+      POCAREMOTE_AUDIO_POLICY: paths.audioPolicyFile,
     };
+    // 策略只由控制台维护：清掉父进程可能残留的环境值，避免旧启动脚本覆盖界面设置。
+    delete env.POCAREMOTE_AUDIO_TAKEOVER;
     // 显式覆盖父进程可能残留的 POCA_DISPLAY_TOOLS：物理模式必须不带该变量。
     delete env.POCA_DISPLAY_TOOLS;
     if (displayMode === 'virtual' || displayMode === 'privacy') {

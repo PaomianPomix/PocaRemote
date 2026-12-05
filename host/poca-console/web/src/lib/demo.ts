@@ -327,6 +327,7 @@ export function createDemoStore(
     binDir: "C:\\PocaRemote\\PocaRemote-Windows-Host",
     consolePort: 47800,
     autoStart: true,
+    audioTakeover: true,
     driverSource: "auto",
     driverMirror: null,
   };
@@ -725,6 +726,7 @@ export function createDemoStore(
       }
       settings = {
         ...next,
+        audioTakeover: next.audioTakeover !== false,
         driverSource: source,
         driverMirror: mirrorText,
       };

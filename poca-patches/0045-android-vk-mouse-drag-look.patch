@@ -1,0 +1,548 @@
+diff --git a/app/build.gradle b/app/build.gradle
+index eeaf5ed2b8a26f58af6ec8382191310532787d99..99bd3405450028a2f59b8fb19d048b33d1889876 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -11,8 +11,8 @@ android {
+         minSdk 21
+         targetSdk 36
+ 
+-        versionName "12.2-poca.p2p.17"
+-        versionCode = 343
++        versionName "12.2-poca.p2p.18"
++        versionCode = 344
+ 
+         // Generate native debug symbols to allow Google Play to symbolicate our native crashes
+         ndk.debugSymbolLevel = 'FULL'
+diff --git a/app/src/main/java/com/limelight/poca/vk/VirtualKeysLayer.java b/app/src/main/java/com/limelight/poca/vk/VirtualKeysLayer.java
+index 23633d6b431bca19d25d5e7fda34a60fa8ec2863..ea54d43a3d80000ad0bef69458cb5243ae11eef0 100644
+--- a/app/src/main/java/com/limelight/poca/vk/VirtualKeysLayer.java
++++ b/app/src/main/java/com/limelight/poca/vk/VirtualKeysLayer.java
+@@ -125,6 +125,7 @@ public final class VirtualKeysLayer {
+         lookSensitivity = store != null ? store.lookSensitivity() : DEFAULT_LOOK_SENSITIVITY;
+         lookButton = store != null ? store.lookButton() : MIN_LOOK_BUTTON;
+         lookTapClick = store == null || store.lookTapClick();
++        runtime.setDragLookSensitivity(lookSensitivity);
+         runtime.setPlan(plan);
+     }
+ 
+@@ -382,6 +383,8 @@ public final class VirtualKeysLayer {
+     }
+ 
+     private void applyLookConfig() {
++        // 鼠标单键拖动转视角用同一个灵敏度，避免开火拉枪比空区滑动快/慢。
++        runtime.setDragLookSensitivity(lookSensitivity);
+         if (lookLayer == null) return;
+         lookLayer.setSensitivity(lookSensitivity);
+         lookLayer.setLookButton(lookButton);
+@@ -453,7 +456,7 @@ public final class VirtualKeysLayer {
+         VkKey current = plan.keys.get(index);
+         VkKey merged = new VkKey(current.type, key.label, key.displayName, key.description,
+                 key.pressAndLock, key.pressCanBeDragged, key.sensitivity, key.lookButton,
+-                current.relX, current.relY, current.radiusDp, current.visible);
++                key.dragLook, current.relX, current.relY, current.radiusDp, current.visible);
+         updateKeyAt(index, merged);
+         // label / 灵敏度 / 视角鼠标键参与运行时判定，替换后必须更新运行时快照；编辑态
+         // 没有按住的键，setPlan 内部的 cancelAll 是幂等的。
+@@ -619,6 +622,9 @@ public final class VirtualKeysLayer {
+                 // 视角键的相对位移从真实触点起算：运行时 down 会记录这个起点，
+                 // 若传按键中心，按下后的第一次 move 会多出一段「手指离中心」的跳变。
+                 runtime.down(pointerId, index, parentX, parentY, radius);
++            } else if (VkKey.TYPE_SINGLE.equals(key.type) && key.dragLook) {
++                // 鼠标单键「拉枪」：以真实按下点为拖动起点，按住鼠标键的同时累计相对位移转视角。
++                runtime.down(pointerId, index, parentX, parentY, radius);
+             } else {
+                 float[] center = centerOf(key);
+                 runtime.down(pointerId, index, center[0], center[1], radius);
+diff --git a/app/src/main/java/com/limelight/poca/vk/VkBindDialog.java b/app/src/main/java/com/limelight/poca/vk/VkBindDialog.java
+index 32edca94b485a9713e598fe3b0a006f46fdeae73..f048747e830faa6a2d52c011ca8418b1be55cc0b 100644
+--- a/app/src/main/java/com/limelight/poca/vk/VkBindDialog.java
++++ b/app/src/main/java/com/limelight/poca/vk/VkBindDialog.java
+@@ -80,6 +80,8 @@ public final class VkBindDialog {
+     private String mainToken = "S";
+     private boolean pressAndLock;
+     private boolean pressCanBeDragged;
++    /** 单键按住拖动时是否同时转视角（鼠标键默认开，用于拉枪）。 */
++    private boolean dragLook;
+     private int sensitivity;
+     private int lookButton;
+ 
+@@ -115,6 +117,7 @@ public final class VkBindDialog {
+         this.lookButton = key.lookButton;
+         this.pressAndLock = key.pressAndLock;
+         this.pressCanBeDragged = key.pressCanBeDragged;
++        this.dragLook = key.dragLook;
+         if (VkKey.TYPE_SINGLE.equals(key.type)) {
+             List<String> parts = VkKeyCatalog.comboParts(key.label);
+             if (parts.size() >= 2) {
+@@ -378,6 +381,7 @@ public final class VkBindDialog {
+         content.addView(behaviorRow);
+         behaviorRow.addView(behaviorChip("单击锁定", true));
+         behaviorRow.addView(behaviorChip("按住可拖动", false));
++        behaviorRow.addView(dragLookChip());
+ 
+         refreshSingleSection();
+     }
+@@ -488,6 +492,26 @@ public final class VkBindDialog {
+ 
+     private Button behaviorLockButton;
+     private Button behaviorDragButton;
++    private Button behaviorDragLookButton;
++
++    /**
++     * 「按住拖动转视角」开关：鼠标单键默认开，用于边按开火键边拖动准星（拉枪）。
++     */
++    private Button dragLookChip() {
++        Button button = new Button(context);
++        button.setText("拖动转视角");
++        applyChipStyle(button, dragLook);
++        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
++                ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
++        params.rightMargin = dp(PocaTokens.SPACE_1);
++        button.setLayoutParams(params);
++        button.setOnClickListener(view -> {
++            dragLook = !dragLook;
++            refreshBehaviorChips();
++        });
++        behaviorDragLookButton = button;
++        return button;
++    }
+ 
+     private Button lookButtonChip(LinearLayout row, String text, int value) {
+         Button button = new Button(context);
+@@ -536,6 +560,10 @@ public final class VkBindDialog {
+     void selectSingleToken(String token) {
+         singleToken = token == null ? "" : VkKeyCatalog.normalize(token);
+         chipCtrl = chipShift = chipAlt = chipWin = false;
++        // 选到鼠标键时默认开启「拖动转视角」（拉枪）；换成普通键时回到关闭，用户仍可手动开。
++        if (!singleToken.isEmpty()) {
++            dragLook = VkKey.defaultDragLook(VkKey.TYPE_SINGLE, singleToken);
++        }
+         refreshSingleSection();
+     }
+ 
+@@ -570,6 +598,15 @@ public final class VkBindDialog {
+         refreshBehaviorChips();
+     }
+ 
++    void setDragLook(boolean enabled) {
++        dragLook = enabled;
++        refreshBehaviorChips();
++    }
++
++    boolean dragLook() {
++        return dragLook;
++    }
++
+     private void refreshSingleSection() {
+         if (chipButtonCtrl != null) {
+             applyChipStyle(chipButtonCtrl, chipCtrl);
+@@ -593,6 +630,7 @@ public final class VkBindDialog {
+     private void refreshBehaviorChips() {
+         if (behaviorLockButton != null) applyChipStyle(behaviorLockButton, pressAndLock);
+         if (behaviorDragButton != null) applyChipStyle(behaviorDragButton, pressCanBeDragged);
++        if (behaviorDragLookButton != null) applyChipStyle(behaviorDragLookButton, dragLook);
+     }
+ 
+     private void refreshSensitivity() {
+@@ -644,7 +682,7 @@ public final class VkBindDialog {
+             }
+             return new VkKey(editing.type, label, "", editing.description,
+                     pressAndLock, pressCanBeDragged, editing.sensitivity, editing.lookButton,
+-                    editing.relX, editing.relY, editing.radiusDp, editing.visible);
++                    dragLook, editing.relX, editing.relY, editing.radiusDp, editing.visible);
+         }
+         if (VkKey.TYPE_SCROLL.equals(editing.type)) {
+             return new VkKey(editing.type, editing.label, editing.displayName, editing.description,
+diff --git a/app/src/main/java/com/limelight/poca/vk/VkKey.java b/app/src/main/java/com/limelight/poca/vk/VkKey.java
+index 47fd90287ab8c1003146ebe9140836298bf54805..12e015b28ce4388f153acc6308dc8be475e7d18e 100644
+--- a/app/src/main/java/com/limelight/poca/vk/VkKey.java
++++ b/app/src/main/java/com/limelight/poca/vk/VkKey.java
+@@ -77,6 +77,11 @@ public final class VkKey {
+     public final int sensitivity;
+     /** 视角键拖动时按住的鼠标键：0=不按，1=左键，2=右键，3=中键；其余类型恒为 0。 */
+     public final int lookButton;
++    /**
++     * 单键按住后拖动时是否同时转视角（手游「拉枪」：按住开火键拖动准星）。
++     * 鼠标键默认开启；其它键可通过绑定对话框打开。非 {@link #TYPE_SINGLE} 恒为 false。
++     */
++    public final boolean dragLook;
+     /** 相对画面横向位置，0–100。 */
+     public final float relX;
+     /** 相对画面纵向位置，0–100。 */
+@@ -98,12 +103,25 @@ public final class VkKey {
+ 
+     /**
+      * 12 参构造：在灵敏度之后、坐标之前插入 {@code lookButton}（0–3，仅视角键有意义）。
++     * {@code dragLook} 按 label 推导：鼠标单键默认开启「拖动转视角」，其它键关闭。
+      * 构造时规范化：去空白、名称空串、灵敏度/鼠标键/坐标/半径钳制。
+      * 未知 {@code type} 保留原样（解析入口 {@link #fromJson(JSONObject)} 会拒绝）。
+      */
+     public VkKey(String type, String label, String displayName, String description,
+                  boolean pressAndLock, boolean pressCanBeDragged, int sensitivity,
+                  int lookButton, float relX, float relY, int radiusDp, boolean visible) {
++        this(type, label, displayName, description, pressAndLock, pressCanBeDragged,
++                sensitivity, lookButton, defaultDragLook(type, label), relX, relY, radiusDp, visible);
++    }
++
++    /**
++     * 13 参构造：显式指定 {@code dragLook}（单键按住拖动时是否同时转视角）。
++     * 非 {@link #TYPE_SINGLE} 会被规范化为 false。
++     */
++    public VkKey(String type, String label, String displayName, String description,
++                 boolean pressAndLock, boolean pressCanBeDragged, int sensitivity,
++                 int lookButton, boolean dragLook, float relX, float relY, int radiusDp,
++                 boolean visible) {
+         this.type = normalizeType(type);
+         this.label = trim(label);
+         this.displayName = trim(displayName);
+@@ -112,6 +130,7 @@ public final class VkKey {
+         this.pressCanBeDragged = pressCanBeDragged;
+         this.sensitivity = normalizeSensitivity(sensitivity);
+         this.lookButton = normalizeLookButton(lookButton);
++        this.dragLook = normalizeDragLook(this.type, dragLook);
+         this.relX = clampRel(relX);
+         this.relY = clampRel(relY);
+         this.radiusDp = normalizeRadius(radiusDp);
+@@ -127,34 +146,40 @@ public final class VkKey {
+ 
+     public VkKey withPosition(float relX, float relY) {
+         return new VkKey(type, label, displayName, description, pressAndLock, pressCanBeDragged,
+-                sensitivity, lookButton, relX, relY, radiusDp, visible);
++                sensitivity, lookButton, dragLook, relX, relY, radiusDp, visible);
+     }
+ 
+     public VkKey withRadius(int radiusDp) {
+         return new VkKey(type, label, displayName, description, pressAndLock, pressCanBeDragged,
+-                sensitivity, lookButton, relX, relY, radiusDp, visible);
++                sensitivity, lookButton, dragLook, relX, relY, radiusDp, visible);
+     }
+ 
+     public VkKey withDisplayName(String name) {
+         return new VkKey(type, label, name, description, pressAndLock, pressCanBeDragged,
+-                sensitivity, lookButton, relX, relY, radiusDp, visible);
++                sensitivity, lookButton, dragLook, relX, relY, radiusDp, visible);
+     }
+ 
+     public VkKey withFlags(boolean pressAndLock, boolean pressCanBeDragged) {
+         return new VkKey(type, label, displayName, description, pressAndLock, pressCanBeDragged,
+-                sensitivity, lookButton, relX, relY, radiusDp, visible);
++                sensitivity, lookButton, dragLook, relX, relY, radiusDp, visible);
+     }
+ 
+     /** 换灵敏度（1–100，0/负数按默认 50，超界钳制），其余字段不变。 */
+     public VkKey withSensitivity(int sensitivity) {
+         return new VkKey(type, label, displayName, description, pressAndLock, pressCanBeDragged,
+-                sensitivity, lookButton, relX, relY, radiusDp, visible);
++                sensitivity, lookButton, dragLook, relX, relY, radiusDp, visible);
+     }
+ 
+     /** 换视角拖动时按住的鼠标键（0–3，越界钳制），其余字段不变。 */
+     public VkKey withLookButton(int lookButton) {
+         return new VkKey(type, label, displayName, description, pressAndLock, pressCanBeDragged,
+-                sensitivity, lookButton, relX, relY, radiusDp, visible);
++                sensitivity, lookButton, dragLook, relX, relY, radiusDp, visible);
++    }
++
++    /** 换「按住拖动时同时转视角」（仅单键有效），其余字段不变。 */
++    public VkKey withDragLook(boolean dragLook) {
++        return new VkKey(type, label, displayName, description, pressAndLock, pressCanBeDragged,
++                sensitivity, lookButton, dragLook, relX, relY, radiusDp, visible);
+     }
+ 
+     /**
+@@ -203,6 +228,11 @@ public final class VkKey {
+         } else {
+             extra.put("press_and_lock", pressAndLock);
+             extra.put("press_can_be_dragged", pressCanBeDragged);
++            // 单键显式写出 drag_look：鼠标键默认是 true，若只在 true 时写，
++            // 用户手动关闭后存盘再读会按默认回到 true，开关就白关了。
++            if (TYPE_SINGLE.equals(type)) {
++                extra.put("drag_look", dragLook);
++            }
+         }
+         out.put("extra", extra);
+         JSONObject position = new JSONObject();
+@@ -236,6 +266,10 @@ public final class VkKey {
+                 ? extra.optInt("sensitivity", DEFAULT_SENSITIVITY) : DEFAULT_SENSITIVITY;
+         int lookButton = extra != null
+                 ? extra.optInt("look_button", LOOK_BUTTON_NONE) : LOOK_BUTTON_NONE;
++        String label = o.optString("label", "");
++        // 旧方案没有 drag_look 字段：鼠标单键按默认开启，其它键关闭。
++        boolean dragLook = extra != null && extra.has("drag_look")
++                ? extra.optBoolean("drag_look", false) : defaultDragLook(type, label);
+         JSONObject icon = o.optJSONObject("icon");
+         int radius = icon != null ? icon.optInt("radius", DEFAULT_RADIUS_DP) : DEFAULT_RADIUS_DP;
+         boolean visible = icon == null || icon.optBoolean("visibility", true);
+@@ -246,9 +280,9 @@ public final class VkKey {
+             relX = (float) position.optDouble("rel_x", DEFAULT_REL);
+             relY = (float) position.optDouble("rel_y", DEFAULT_REL);
+         }
+-        return new VkKey(type, o.optString("label", ""), o.optString("display_name", ""),
++        return new VkKey(type, label, o.optString("display_name", ""),
+                 o.optString("description", ""), pressAndLock, pressCanBeDragged, sensitivity,
+-                lookButton, relX, relY, radius, visible);
++                lookButton, dragLook, relX, relY, radius, visible);
+     }
+ 
+     private static String normalizeType(String type) {
+@@ -281,6 +315,19 @@ public final class VkKey {
+         return Math.min(MAX_LOOK_BUTTON, lookButton);
+     }
+ 
++    /** 单键拖动转视角的默认值：鼠标键默认开（拉枪），其它键默认关。 */
++    public static boolean defaultDragLook(String type, String label) {
++        if (!TYPE_SINGLE.equals(normalizeType(type))) {
++            return false;
++        }
++        java.util.List<String> parts = VkKeyCatalog.comboParts(label);
++        return parts.size() == 1 && VkKeyCatalog.isMouseToken(parts.get(0));
++    }
++
++    private static boolean normalizeDragLook(String type, boolean dragLook) {
++        return TYPE_SINGLE.equals(type) && dragLook;
++    }
++
+     private static int normalizeRadius(int radiusDp) {
+         if (radiusDp <= 0) {
+             return DEFAULT_RADIUS_DP;
+diff --git a/app/src/main/java/com/limelight/poca/vk/VkRuntime.java b/app/src/main/java/com/limelight/poca/vk/VkRuntime.java
+index 0cd2f0e0af4d6e6d75b1ef8759abbb221f96fb14..0ea32cda3a25bf83799caee0ce007df03055a23f 100644
+--- a/app/src/main/java/com/limelight/poca/vk/VkRuntime.java
++++ b/app/src/main/java/com/limelight/poca/vk/VkRuntime.java
+@@ -62,6 +62,11 @@ public final class VkRuntime {
+     private final Map<Integer, Binding> pointers = new LinkedHashMap<>();
+     /** 所有已按下 token 的全局顺序（String=键盘 token，Integer=鼠标键），供 cancelAll 反序释放。 */
+     private final List<Object> pressOrder = new ArrayList<>();
++    /**
++     * 鼠标单键「按住拖动转视角」的灵敏度（1–100，默认 50）。
++     * 与全屏视角层共用工具栏的「灵敏度」，否则同一手势在按键上和空区上手感会不一致。
++     */
++    private int dragLookSensitivity = VkKey.DEFAULT_SENSITIVITY;
+ 
+     public VkRuntime(Sink sink) {
+         this.sink = sink;
+@@ -82,6 +87,15 @@ public final class VkRuntime {
+         allocate(count);
+     }
+ 
++    /**
++     * 设置鼠标单键「按住拖动转视角」的灵敏度（1–100）。
++     * 由 {@link VirtualKeysLayer} 跟随工具栏「视角移动 · 灵敏度」同步，手感与全屏视角一致。
++     */
++    public void setDragLookSensitivity(int sensitivity) {
++        dragLookSensitivity = Math.max(VkKey.MIN_SENSITIVITY,
++                Math.min(VkKey.MAX_SENSITIVITY, sensitivity));
++    }
++
+     /**
+      * 手指按下某个键。{@code centerX/centerY/radiusPx} 是该键中心与半径的像素值
+      * （由 {@link VkGeometry#centerPx} / {@link VkGeometry#radiusPx} 得到），用于方向盘扇区
+@@ -105,6 +119,12 @@ public final class VkRuntime {
+         Binding binding = new Binding(pointerId, keyIndex, key, centerX, centerY, radiusPx);
+         if (VkKey.TYPE_SINGLE.equals(key.type)) {
+             pointers.put(pointerId, binding);
++            // 鼠标单键开启「拖动转视角」时，centerX/centerY 是真实按下点（由 layer 传入），
++            // 用来累计拖动位移；普通单键仍用按键中心做越界判断。
++            if (key.dragLook) {
++                binding.lastX = centerX;
++                binding.lastY = centerY;
++            }
+             List<String> parts = VkKeyCatalog.comboParts(key.label);
+             int mouse = parts.size() == 1 ? VkKeyCatalog.mouseButton(parts.get(0)) : 0;
+             if (mouse != 0) {
+@@ -158,15 +178,25 @@ public final class VkRuntime {
+                 binding.scrollSent += units;
+             }
+         } else if (VkKey.TYPE_LOOK.equals(key.type)) {
+-            updateLook(binding, x - binding.lastX, y - binding.lastY);
++            updateLook(binding, x - binding.lastX, y - binding.lastY, key.sensitivity);
+             binding.lastX = x;
+             binding.lastY = y;
+         } else if (!key.pressCanBeDragged && !key.pressAndLock) {
+-            if (VkGeometry.outsideDragLimit(x - binding.centerX, y - binding.centerY,
++            if (key.dragLook) {
++                // 拉枪：按住鼠标键的同时拖动转视角；按钮保持按下，不因滑出按钮而松开。
++                updateLook(binding, x - binding.lastX, y - binding.lastY, dragLookSensitivity);
++                binding.lastX = x;
++                binding.lastY = y;
++            } else if (VkGeometry.outsideDragLimit(x - binding.centerX, y - binding.centerY,
+                     binding.radiusPx)) {
+                 releaseKey(binding.keyIndex);
+                 pointers.remove(pointerId);
+             }
++        } else if (key.dragLook) {
++            // press_can_be_dragged / 锁定键也允许拖动转视角（锁定键没有持续 pointer，一般走不到这里）。
++            updateLook(binding, x - binding.lastX, y - binding.lastY, dragLookSensitivity);
++            binding.lastX = x;
++            binding.lastY = y;
+         }
+     }
+ 
+@@ -234,9 +264,10 @@ public final class VkRuntime {
+     /**
+      * 视角拖动：把相对上一次的位移按 {@code sensitivity/50} 缩放，浮点余量累加，
+      * 取整后非 0 才发 {@link Sink#look}（避免慢速划动被逐帧取整成 0）。
++     * 也用于鼠标单键的「按住拖动转视角」（拉枪）。
+      */
+-    private void updateLook(Binding binding, float dx, float dy) {
+-        float[] scaled = VkGeometry.lookDelta(dx, dy, binding.key.sensitivity);
++    private void updateLook(Binding binding, float dx, float dy, int sensitivity) {
++        float[] scaled = VkGeometry.lookDelta(dx, dy, sensitivity);
+         binding.lookAccX += scaled[0];
+         binding.lookAccY += scaled[1];
+         int outX = (int) binding.lookAccX;
+diff --git a/app/src/test/java/com/limelight/poca/vk/VkBindDialogTest.java b/app/src/test/java/com/limelight/poca/vk/VkBindDialogTest.java
+index 96d22bdb57f6923aadaa183523cbb87438102995..26f96b79e776ee5d09195daa9430480904f70984 100644
+--- a/app/src/test/java/com/limelight/poca/vk/VkBindDialogTest.java
++++ b/app/src/test/java/com/limelight/poca/vk/VkBindDialogTest.java
+@@ -274,6 +274,20 @@ public class VkBindDialogTest {
+         assertEquals(VkKey.TYPE_SINGLE, built.type);
+     }
+ 
++    @Test
++    public void selectingMouseKeyDefaultsDragLookAndCanBeToggled() {
++        VkBindDialog bind = open(0);
++        assertFalse("普通键盘键默认不拖动转视角", bind.dragLook());
++        bind.selectSingleToken("MOUSE_PRIMARY");
++        assertTrue("选中鼠标键后默认开启拖动转视角（拉枪）", bind.dragLook());
++        bind.setDragLook(false);
++        assertFalse(bind.dragLook());
++        assertTrue(bind.save());
++        VkKey after = layer.currentPlan().keys.get(0);
++        assertEquals("MOUSE_PRIMARY", after.label);
++        assertFalse("用户显式关闭后保存为关闭", after.dragLook);
++    }
++
+     @Test
+     public void savingSingleKeyReplacesThroughLayerAndPreservesGeometry() {
+         VkKey before = layer.currentPlan().keys.get(0);
+diff --git a/app/src/test/java/com/limelight/poca/vk/VkKeyTest.java b/app/src/test/java/com/limelight/poca/vk/VkKeyTest.java
+index c79d8791dfbddf094755f688f852c5dab495be56..383a2b0d223ae0fccd0544024928b973d37f4fa2 100644
+--- a/app/src/test/java/com/limelight/poca/vk/VkKeyTest.java
++++ b/app/src/test/java/com/limelight/poca/vk/VkKeyTest.java
+@@ -400,6 +400,35 @@ public class VkKeyTest {
+         assertEquals(VkKey.MAX_RADIUS_DP, max.radiusDp);
+     }
+ 
++    @Test
++    public void mouseSingleKeyDefaultsDragLookOn() throws Exception {
++        // 鼠标键默认「按住拖动转视角」，这样旧方案里的开火键也能直接拉枪。
++        VkKey mouse = VkKey.fromJson(new JSONObject(
++                "{\"type\":\"single_key\",\"label\":\"MOUSE_PRIMARY\"}"));
++        assertTrue(mouse.dragLook);
++        VkKey keyboard = VkKey.fromJson(new JSONObject(
++                "{\"type\":\"single_key\",\"label\":\"W\"}"));
++        assertFalse(keyboard.dragLook);
++        VkKey scroll = VkKey.fromJson(new JSONObject(
++                "{\"type\":\"directional_mouse_scroll\"}"));
++        assertFalse(scroll.dragLook);
++    }
++
++    @Test
++    public void dragLookFlagRoundTripsAndCanBeDisabled() throws Exception {
++        VkKey on = new VkKey(VkKey.TYPE_SINGLE, "MOUSE_PRIMARY", "", "", false, false,
++                50, 0, true, 50f, 50f, 18, true);
++        VkKey parsedOn = VkKey.fromJson(new JSONObject(on.toJson()));
++        assertTrue(parsedOn.dragLook);
++        VkKey off = on.withDragLook(false);
++        VkKey parsedOff = VkKey.fromJson(new JSONObject(off.toJson()));
++        assertFalse(parsedOff.dragLook);
++        // 非单键即使显式打开也会被规范化关闭。
++        VkKey pad = new VkKey(VkKey.TYPE_DIRECTION, "W+A+S+D", "wasd", "", false, true,
++                50, 0, true, 20f, 70f, 30, true);
++        assertFalse(pad.dragLook);
++    }
++
+     private static VkKey lookKey(int lookButton) {
+         return new VkKey(VkKey.TYPE_LOOK, "", "", "", false, false, 50,
+                 lookButton, 50f, 50f, 34, true);
+diff --git a/app/src/test/java/com/limelight/poca/vk/VkLayerTest.java b/app/src/test/java/com/limelight/poca/vk/VkLayerTest.java
+index 9804dab5e8b6bd85ad9d579a619570077fd4cf24..c779339a26c385138ca4f5bbc7b882a3101a3836 100644
+--- a/app/src/test/java/com/limelight/poca/vk/VkLayerTest.java
++++ b/app/src/test/java/com/limelight/poca/vk/VkLayerTest.java
+@@ -753,6 +753,20 @@ public class VkLayerTest {
+         assertEquals(1, sink.count("key S up"));
+     }
+ 
++    @Test
++    public void mouseButtonDragLooksWhileHeld() {
++        // 按下鼠标左键并拖动：按键保持按下，同时发相对鼠标位移（拉枪）。
++        layout();
++        VkButtonView mouse = button(1);
++        float[] center = mouse.centerForTest();
++        assertTrue(dispatchAt(center[0], center[1], MotionEvent.ACTION_DOWN, 1000L));
++        assertEquals(1, sink.count("mouse 1 down"));
++        dispatchAt(center[0] + 30f, center[1] + 10f, MotionEvent.ACTION_MOVE, 1010L);
++        assertEquals(java.util.Collections.singletonList("look 30,10"), sink.of("look "));
++        dispatchAt(center[0] + 30f, center[1] + 10f, MotionEvent.ACTION_UP, 1020L);
++        assertEquals(1, sink.count("mouse 1 up"));
++    }
++
+     @Test
+     public void buttonAreaTouchIsNotRobbedByLookLayer() {
+         layer.setLookMode(true);
+diff --git a/app/src/test/java/com/limelight/poca/vk/VkRuntimeTest.java b/app/src/test/java/com/limelight/poca/vk/VkRuntimeTest.java
+index 9ca5229dcb8c79bf203be29c2a96269899c1d872..edd59f855642d70483a189a53eabd6b8e0e2de6d 100644
+--- a/app/src/test/java/com/limelight/poca/vk/VkRuntimeTest.java
++++ b/app/src/test/java/com/limelight/poca/vk/VkRuntimeTest.java
+@@ -570,4 +570,60 @@ public class VkRuntimeTest {
+         runtime.up(42);
+         assertTrue(recorder.events.isEmpty());
+     }
++
++    @Test
++    public void mouseButtonDragLooksWhileHeld() {
++        // 鼠标左键按下后拖动：保持 mouse down，同时按位移发 look（拉枪）。
++        downKey(1, KEY_MOUSE_LEFT);
++        assertEquals(Arrays.asList("mouse 1 down"), recorder.events);
++        runtime.move(1, CENTER + 30f, CENTER + 10f);
++        assertEquals(Arrays.asList("mouse 1 down", "look 30,10"), recorder.events);
++        runtime.move(1, CENTER + 50f, CENTER + 10f);
++        assertEquals(Arrays.asList("mouse 1 down", "look 30,10", "look 20,0"), recorder.events);
++        runtime.up(1);
++        assertEquals(Arrays.asList("mouse 1 down", "look 30,10", "look 20,0",
++                "mouse 1 up"), recorder.events);
++    }
++
++    @Test
++    public void dragLookUsesGlobalLookSensitivity() {
++        // 拉枪与全屏视角共用工具栏灵敏度：100 = 2 倍位移。
++        runtime.setDragLookSensitivity(100);
++        downKey(1, KEY_MOUSE_LEFT);
++        runtime.move(1, CENTER + 15f, CENTER + 5f);
++        assertEquals(Arrays.asList("mouse 1 down", "look 30,10"), recorder.events);
++        runtime.up(1);
++        assertEquals(Arrays.asList("mouse 1 down", "look 30,10", "mouse 1 up"),
++                recorder.events);
++    }
++
++    @Test
++    public void mouseButtonWithDragLookDisabledReleasesOutsideButton() {
++        VkRuntime plain = new VkRuntime(recorder);
++        VkKey mouse = new VkKey(VkKey.TYPE_SINGLE, "MOUSE_PRIMARY", "", "", false, false,
++                50, 0, false, 50f, 50f, 18, true);
++        plain.setPlan(new VkPlan("无拉枪", Arrays.asList(mouse)));
++        recorder.clear();
++        plain.down(1, 0, CENTER, CENTER, RADIUS);
++        plain.move(1, CENTER + RADIUS * 2f, CENTER);
++        assertEquals(Arrays.asList("mouse 1 down", "mouse 1 up"), recorder.events);
++        plain.up(1);
++    }
++
++    @Test
++    public void keyboardSingleKeyDoesNotDragLookByDefault() {
++        downKey(1, KEY_W);
++        runtime.move(1, CENTER + 40f, CENTER);
++        assertEquals("普通键拖动不应发 look", 0, recorder.events.stream()
++                .filter(e -> e.startsWith("look ")).count());
++        runtime.up(1);
++    }
++
++    @Test
++    public void lookKeyStillWorksAfterMouseDragLookChange() {
++        downKey(1, KEY_LOOK);
++        runtime.move(1, CENTER + 20f, CENTER);
++        runtime.up(1);
++        assertEquals(Arrays.asList("look 20,0"), recorder.events);
++    }
+ }

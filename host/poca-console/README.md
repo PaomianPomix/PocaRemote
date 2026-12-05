@@ -31,7 +31,12 @@ host/poca-console/
 
 # 停止守护、托盘与窗口（先请求优雅退出，下线 Sunshine/账号代理）
 .\start-console.ps1 -Stop
+
+# 不请求管理员权限（默认会请求；见下方「管理员权限与受保护游戏」）
+.\start-console.ps1 -NoElevate
 ```
+
+**管理员权限与受保护游戏**：Sunshine 由本脚本拉起，`start-console.ps1` 默认请求管理员权限（UAC），让 Sunshine 以高完整性运行。原神等声明 `requireAdministrator` 的游戏运行在高完整性级别，Windows UIPI 会丢弃中完整性进程的 `SendInput`——表现为「桌面/记事本能输入，游戏内键鼠无响应」。以管理员启动控制台后即正常；不需要时可加 `-NoElevate`。开机自启使用 `-NoElevate` 保持普通权限（登录不弹 UAC，桌面远程可用；受保护游戏请手动以管理员身份运行一次控制台）。`-DryRun` 不启动真实被控端，也不请求提权。
 
 托盘图标常驻通知区：左键打开/激活主界面；右键菜单为「打开主界面 / 状态速览 / 退出程序」。关闭主界面窗口不会停止守护，托盘仍在；「退出程序」会请求守护优雅退出（下线被控端），随后关闭窗口并退出托盘。守护异常消失时，托盘会关闭窗口并自行退出，不留下点不动的图标。
 
@@ -60,7 +65,7 @@ cd web; pnpm dev
 | 虚拟屏 | 驱动 `--probe` 探测与就绪状态；显示模式（物理/虚拟/隐私）可离线预设、在线切换（重启 Sunshine，短暂断流） | 驱动 attach/detach 仍由 Sunshine 完成；控制台负责驱动的获取与启用/禁用 |
 | 日志 | 组件日志只读 tail、事件流、级别过滤 | 不写、不滚动组件日志 |
 | 服务端管理 | 侧栏「服务端 → 服务管理」：管理员登录账号服务后管理用户（建/改角色/改分组/改密码/禁用/删除）、设备（审批/撤销/删除，带待审批筛选）、分组、能力权限（按 Registry 分类的默认/允许/拒绝三态与清除覆盖）、审计（筛选/客户端分页）、活跃会话 | 只消费账号服务既有管理 API（`/api/admin/*` 由 daemon 代理）；令牌由 daemon 保管，密码不保存；「记住登录」用 DPAPI 保护后存 `%LOCALAPPDATA%\PocaRemote\Console\admin-session.json`；不承接设备创建（一次性 device_token 不落盘） |
-| 设置 | 服务端地址、设备名、端口、控制台端口、二进制目录、开机自启、虚拟屏驱动下载源（自动/直连/镜像 + 自定义前缀） | 写入 `%LOCALAPPDATA%\PocaRemote\Console\console.json` |
+| 设置 | 服务端地址、设备名、端口、控制台端口、二进制目录、开机自启、音频接管（关闭后串流保留本机扬声器，下次串流生效）、虚拟屏驱动下载源（自动/直连/镜像 + 自定义前缀） | 写入 `%LOCALAPPDATA%\PocaRemote\Console\console.json`；音频策略另写状态目录 `host-audio` 供 Sunshine 每次串流读取 |
 
 未完成（后续轮次）：真实 RTT 采样（需 agent 落日志或读服务端）、虚拟屏驱动首次安装在无驱动测试机上的真机验收（含证书未受信导入分支）、安装包与服务化常驻。托盘的高 DPI/多显示器与通知区折叠未单独验收。
 
@@ -88,6 +93,6 @@ powershell -NoProfile -STA -File .\tray.ps1 -Probe -Port 47800
 - 守护只绑定 `127.0.0.1`，动作接口校验 `Origin` / `Sec-Fetch-Site`。
 - 设备令牌经 DPAPI 解密后只存在于子进程环境变量，不出现在命令行、日志或 API 响应里。
 - 服务端管理：管理员密码只在一次登录请求里使用，不保存；服务端 Bearer 令牌只存 daemon 内存，只有「记住登录」才经当前 Windows 用户 DPAPI 保护后落盘（`Console\admin-session.json`，退出登录/失效/服务地址变更即删除）；令牌不进 SPA 响应、事件流或 `/api/state`。
-- 默认不删除、不改写被控端状态目录中的登记与票据；只有用户主动登记时写 `device.json`，自启只写自己的 `HKCU\...\Run\PocaConsole` 值。
+- 默认不删除、不改写被控端状态目录中的登记与票据；只有用户主动登记时写 `device.json`，上线时补齐 `sunshine.conf` 的 `native_pen_touch`，以及按「音频接管」设置原子写 `host-audio` 策略文件；自启只写自己的 `HKCU\...\Run\PocaConsole` 值。
 - 虚拟屏驱动管理：安装/启用/禁用要求被控端离线，一次只允许一个操作，已存在设备拒绝重复安装，检测失败拒绝改动；提权只经 UAC 弹窗（可取消）；只管理 ROOT 枚举的 MttVDD；不卸载、不重启、不改 Secure Boot / 测试签名 / GPO / 显示拓扑。
 - 详见 [API 契约 · 安全边界](../../docs/host-console-api.md#4-安全边界) 与 [驱动管理 · 安全边界](../../docs/host-console-driver.md#8-安全边界)。

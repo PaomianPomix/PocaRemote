@@ -12,7 +12,7 @@ import {
   settingsForApi,
 } from './settings.mjs';
 import { enrollDevice, readEnrollmentFile } from './account.mjs';
-import { ensureSunshineConf } from './bootstrap.mjs';
+import { ensureSunshineConf, writeAudioTakeoverPolicy } from './bootstrap.mjs';
 import { isAutoStartEnabled, setAutoStart } from './autostart.mjs';
 import { HttpError, errorText, statSafe } from './util.mjs';
 
@@ -418,7 +418,9 @@ async function handleSettingsPut(req, runtime, collector) {
   const body = await readJsonBody(req);
   const next = applySettingsPatch(runtime.settings, body);
   const autoStartChanged = body.autoStart !== undefined && Boolean(body.autoStart) !== Boolean(runtime.settings.autoStart);
-  let autoStartActive = await isAutoStartEnabled();
+  const audioTakeoverChanged =
+    Object.hasOwn(body, 'audioTakeover') && Boolean(next.audioTakeover) !== Boolean(runtime.settings.audioTakeover);
+  let autoStartActive = runtime.dryRun ? false : await isAutoStartEnabled();
   if (autoStartChanged) {
     try {
       const result = await setAutoStart(Boolean(body.autoStart), { dryRun: runtime.dryRun });
@@ -432,8 +434,23 @@ async function handleSettingsPut(req, runtime, collector) {
       throw new HttpError(500, 'autostart_failed', `开机自启设置失败：${errorText(error)}`);
     }
   }
+  if (audioTakeoverChanged) {
+    // 先落策略文件再保存设置：写不进去就整体失败，避免界面显示已关闭而串流仍接管音频。
+    try {
+      await writeAudioTakeoverPolicy(runtime.paths.audioPolicyFile, next.audioTakeover !== false);
+    } catch (error) {
+      throw new HttpError(500, 'audio_policy_failed', `音频接管设置写入失败：${errorText(error)}`);
+    }
+  }
   await saveSettings(runtime.paths, next);
   runtime.settings = next;
+  if (audioTakeoverChanged) {
+    runtime.events.add({
+      source: 'console',
+      level: 'info',
+      message: `音频接管已${next.audioTakeover === false ? '关闭（保留本机声音）' : '开启'}（下次串流生效）`,
+    });
+  }
   // 服务端地址变更后，已登录/已保存的管理员令牌不能继续发往新地址：主动失效并提示重登。
   if (runtime.admin && Object.hasOwn(body, 'serverUrl')) {
     await runtime.admin.onServerUrlChanged(next.serverUrl).catch(() => {});
@@ -908,7 +925,7 @@ export function createConsoleServer({ runtime, collector, controller }) {
         if (method === 'GET') {
           sendJson(res, 200, {
             ...settingsForApi(runtime.settings),
-            autoStartActive: await isAutoStartEnabled(),
+            autoStartActive: runtime.dryRun ? false : await isAutoStartEnabled(),
           });
           return;
         }

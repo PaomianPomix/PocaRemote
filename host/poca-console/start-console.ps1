@@ -6,6 +6,7 @@
 #   .\start-console.ps1 -NoWindow        # 只起守护与托盘，不打开窗口（托盘里可随时打开主界面）
 #   .\start-console.ps1 -NoTray          # 不启动托盘（只起守护；配合 -NoWindow 做后台服务）
 #   .\start-console.ps1 -Stop            # 优雅停止守护（含下线），并关闭托盘与窗口
+#   .\start-console.ps1 -NoElevate       # 不请求管理员权限（默认会请求：原神等 requireAdministrator 游戏需要高完整性进程注入输入）
 [CmdletBinding()]
 param(
     [int]$Port = 47800,
@@ -14,11 +15,57 @@ param(
     [switch]$NoBuild,
     [switch]$NoTray,
     [switch]$Stop,
+    [switch]$NoElevate,
     [string]$BinDir,
     [string]$NodeExe = 'node',
     [string]$DataDir
 )
 $ErrorActionPreference = 'Stop'
+
+# 原神等 requireAdministrator 游戏运行在高完整性级别；Windows UIPI 会丢弃中完整性进程的 SendInput。
+# 被控端（Sunshine）由本脚本拉起，因此在启动控制台时统一请求管理员权限，让 Sunshine 也以高完整性运行。
+# 已提权时不会再请求；-DryRun 不启动真实被控端，不需要提权。
+function Test-IsElevated {
+    try {
+        $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+        return (New-Object Security.Principal.WindowsPrincipal($identity)).IsInRole(
+            [Security.Principal.WindowsBuiltInRole]::Administrator)
+    } catch {
+        return $false
+    }
+}
+
+if (!$NoElevate -and !$DryRun -and !(Test-IsElevated)) {
+    $relaunchArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath)
+    foreach ($name in $PSBoundParameters.Keys) {
+        if ($name -eq 'NoElevate') { continue }
+        $value = $PSBoundParameters[$name]
+        if ($value -is [switch]) {
+            if ($value.IsPresent) { $relaunchArgs += @("-$name") }
+        } else {
+            $relaunchArgs += @("-$name", [string]$value)
+        }
+    }
+    $relaunchText = (($relaunchArgs | ForEach-Object {
+        if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ }
+    }) -join ' ')
+    # 不让子进程继承本机的 PS 7 模块目录（托盘脚本要用 Windows PowerShell 5.1）。
+    $savedModulePath = $env:PSModulePath
+    $savedPSHome = $env:PSHOME
+    try {
+        Remove-Item Env:\PSModulePath -ErrorAction SilentlyContinue
+        Remove-Item Env:\PSHOME -ErrorAction SilentlyContinue
+        Write-Host '正在请求管理员权限（串流原神等管理员权限游戏需要；取消则仍以普通权限启动，游戏内输入可能无效）…'
+        Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList $relaunchText | Out-Null
+        return
+    } catch {
+        Write-Warning "未获得管理员权限，继续以普通权限启动：$($_.Exception.Message)"
+    } finally {
+        if ($null -ne $savedModulePath) { $env:PSModulePath = $savedModulePath } else { Remove-Item Env:\PSModulePath -ErrorAction SilentlyContinue }
+        if ($null -ne $savedPSHome) { $env:PSHOME = $savedPSHome } else { Remove-Item Env:\PSHOME -ErrorAction SilentlyContinue }
+    }
+}
+
 $here = $PSScriptRoot
 $repo = (Resolve-Path -LiteralPath (Join-Path $here '..\..')).Path
 # 安装包把 Node 运行时放在安装根下的 runtime\ 目录；优先用它，免去用户安装 Node。

@@ -1,0 +1,1988 @@
+diff --git a/app/build.gradle b/app/build.gradle
+index 40569815fbc5d2599884d91418546abdfdfbf5ad..f2448506daf22574f7c5bd7557c66119859fa7c4 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -11,8 +11,8 @@ android {
+         minSdk 21
+         targetSdk 36
+ 
+-        versionName "12.2-poca.p2p.15"
+-        versionCode = 341
++        versionName "12.2-poca.p2p.16"
++        versionCode = 342
+ 
+         // Generate native debug symbols to allow Google Play to symbolicate our native crashes
+         ndk.debugSymbolLevel = 'FULL'
+diff --git a/app/src/main/java/com/limelight/Game.java b/app/src/main/java/com/limelight/Game.java
+index 833496980ae364465ed77c986d358cf5529c4270..21cf051a26c503cb067d3168495361ef7751b40c 100644
+--- a/app/src/main/java/com/limelight/Game.java
++++ b/app/src/main/java/com/limelight/Game.java
+@@ -2716,15 +2716,75 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+         if (virtualKeys != null) virtualKeys.setOverlayVisible(visible);
+     }
+ 
++    // ---- 视角移动（v3：全屏非虚拟按键/非工具栏区域拖动转视角，取代 v2 的独立视角盘）----
++
++    /**
++     * 「视角移动」是否开启。偏好持久化在 {@link VkPlanStore#lookMode()}（全局设置，不进方案 JSON）；
++     * 浮层尚未 attach 时安全返回默认值 {@link VkPlanStore#DEFAULT_LOOK_MODE}。
++     */
++    public final boolean viewLook() {
++        return virtualKeys != null ? virtualKeys.lookMode() : VkPlanStore.DEFAULT_LOOK_MODE;
++    }
++
++    /** 开关「视角移动」；开启时先取消远端原生触点，避免屏幕触点状态卡在 Windows 侧。 */
++    public final void toggleViewLook() {
++        if (virtualKeys == null) return;
++        boolean on = !virtualKeys.lookMode();
++        if (on) cancelNativeTouch();
++        virtualKeys.setLookMode(on);
++    }
++
++    /** 工具栏状态行文字：开启显示全屏滑动提示，关闭显示「视角移动 · 关」；未 attach 时说明不可用。 */
++    public final String viewLookStatus() {
++        return virtualKeys == null ? "视角移动不可用" : virtualKeys.lookStatus();
++    }
++
++    /** 视角灵敏度 1–100（默认 50）；未 attach 时返回默认值。 */
++    public final int viewLookSensitivity() {
++        return virtualKeys != null ? virtualKeys.lookSensitivity()
++                : VkPlanStore.DEFAULT_LOOK_SENSITIVITY;
++    }
++
++    /** 设置视角灵敏度；越界值由 store 钳制到 1..100。 */
++    public final void setViewLookSensitivity(int sensitivity) {
++        if (virtualKeys != null) virtualKeys.setLookSensitivity(sensitivity);
++    }
++
++    /** 按住鼠标键 0–3（0 无、1 左、2 右、3 中，默认 0）；未 attach 时返回默认值。 */
++    public final int viewLookButton() {
++        return virtualKeys != null ? virtualKeys.lookButton() : VkPlanStore.DEFAULT_LOOK_BUTTON;
++    }
++
++    /** 设置视角拖动时按住的鼠标键；越界值由 store 钳制到 0..3。 */
++    public final void setViewLookButton(int button) {
++        if (virtualKeys != null) virtualKeys.setLookButton(button);
++    }
++
++    /** 视角层轻点是否发左键单击（默认开）；未 attach 时返回默认值。 */
++    public final boolean viewLookTapClick() {
++        return virtualKeys != null ? virtualKeys.lookTapClick()
++                : VkPlanStore.DEFAULT_LOOK_TAP_CLICK;
++    }
++
++    /** 切换「轻点当左键单击」。 */
++    public final void toggleViewLookTapClick() {
++        if (virtualKeys != null) virtualKeys.setLookTapClick(!virtualKeys.lookTapClick());
++    }
++
+     /** 暂停/切后台：松开按住的键，保留开关与方案。 */
+     protected final void pauseVirtualKeys() {
+-        if (virtualKeys != null) virtualKeys.releaseAll();
++        if (virtualKeys != null) {
++            // 视角层可能按住了鼠标键（视角移动 · 按住鼠标键），先单独释放再释放按键。
++            virtualKeys.releaseLook();
++            virtualKeys.releaseAll();
++        }
+         virtualModifierFlags = 0;
+     }
+ 
+     /** 会话断开/销毁：释放按键并退出编辑（未保存的编辑还原）。 */
+     protected final void endVirtualKeys() {
+         if (virtualKeys == null) return;
++        virtualKeys.releaseLook();
+         virtualKeys.releaseAll();
+         virtualKeys.setEditMode(false);
+         virtualKeys.setOverlayVisible(false);
+diff --git a/app/src/main/java/com/limelight/poca/SessionToolbar.java b/app/src/main/java/com/limelight/poca/SessionToolbar.java
+index f38b6d9b303ddbeebd4b502c43f03df3d5a12e36..321c039f78c6d891e7e3d3921690951529756e48 100644
+--- a/app/src/main/java/com/limelight/poca/SessionToolbar.java
++++ b/app/src/main/java/com/limelight/poca/SessionToolbar.java
+@@ -77,6 +77,16 @@ final class SessionToolbar {
+         default String virtualKeysStatus() { return "虚拟键位不可用"; }
+         default VkPlanStore virtualKeyPlans() { return null; }
+         default void reloadVirtualKeys() {}
++        // 视角移动（v3 全屏空区转视角）：非账号旧入口没有浮层，默认按“不可用”处理。
++        default boolean viewLook() { return false; }
++        default void toggleViewLook() {}
++        default String viewLookStatus() { return "视角移动 · 关"; }
++        default int viewLookSensitivity() { return 50; }
++        default void setViewLookSensitivity(int sensitivity) {}
++        default int viewLookButton() { return 0; }
++        default void setViewLookButton(int button) {}
++        default boolean viewLookTapClick() { return true; }
++        default void toggleViewLookTapClick() {}
+         // 会话内热切画质（码率/帧率，不重连）：旧入口没有这套能力，默认按“不支持”处理。
+         default boolean liveQualitySupported() { return false; }
+         default boolean applyLiveQuality(StreamProfile profile) { return false; }
+@@ -101,6 +111,16 @@ final class SessionToolbar {
+     private TextView virtualKeysState;
+     private Button virtualKeysToggle;
+     private Button virtualKeysEdit;
++    private TextView viewLookState;
++    private Button viewLookToggle;
++    private Button viewLookTapClickToggle;
++    private final List<Button> viewLookSensitivityChips = new ArrayList<>();
++    private final List<Button> viewLookButtonChips = new ArrayList<>();
++    /** 视角灵敏度三档（chip 文案 慢/标准/快）与按住鼠标键四档（无/左/右/中）。 */
++    private static final int[] LOOK_SENSITIVITIES = {25, 50, 100};
++    private static final String[] LOOK_SENSITIVITY_LABELS = {"慢", "标准", "快"};
++    private static final int[] LOOK_BUTTONS = {0, 1, 2, 3};
++    private static final String[] LOOK_BUTTON_LABELS = {"无", "左", "右", "中"};
+     private VkPlanDialog planDialog;
+     private float xFraction = 1f, yFraction = 0.35f;
+     private final View.OnLayoutChangeListener relayout = (v,l,t,r,b,ol,ot,or,ob) -> {
+@@ -115,6 +135,7 @@ final class SessionToolbar {
+             refreshTrackpad();
+             refreshNativeTouch();
+             refreshVirtualKeys();
++            refreshLook();
+             refreshLiveQuality();
+             stats.postDelayed(this, 1000);
+         }
+@@ -300,6 +321,66 @@ final class SessionToolbar {
+         if (text == null) text = "";
+         if (!text.contentEquals(virtualKeysState.getText())) virtualKeysState.setText(text);
+     }
++
++    /** 视角移动分节：两个开关文案、灵敏度/按住键 chip 选中态与状态行；面板关闭后不再写视图。 */
++    private void refreshLook() {
++        if (viewLookToggle != null) {
++            boolean on = actions.viewLook();
++            String label = "视角移动" + (on ? " · 开" : " · 关");
++            if (!label.contentEquals(viewLookToggle.getText())) {
++                viewLookToggle.setText(label);
++                PocaTokens.button(viewLookToggle, on ? PocaTokens.CHIP_ON : PocaTokens.CHIP_OFF);
++                viewLookToggle.setMinWidth(0); viewLookToggle.setMinimumWidth(0);
++                viewLookToggle.setPadding(dp(6), 0, dp(6), 0);
++            }
++        }
++        if (viewLookTapClickToggle != null) {
++            boolean on = actions.viewLookTapClick();
++            String label = "点按左键" + (on ? " · 开" : " · 关");
++            if (!label.contentEquals(viewLookTapClickToggle.getText())) {
++                viewLookTapClickToggle.setText(label);
++                PocaTokens.button(viewLookTapClickToggle,
++                        on ? PocaTokens.CHIP_ON : PocaTokens.CHIP_OFF);
++                viewLookTapClickToggle.setMinWidth(0); viewLookTapClickToggle.setMinimumWidth(0);
++                viewLookTapClickToggle.setPadding(dp(6), 0, dp(6), 0);
++            }
++        }
++        int sensitivity = actions.viewLookSensitivity();
++        for (int i = 0; i < viewLookSensitivityChips.size() && i < LOOK_SENSITIVITIES.length; i++) {
++            refreshChip(viewLookSensitivityChips.get(i), LOOK_SENSITIVITIES[i] == sensitivity);
++        }
++        int button = actions.viewLookButton();
++        for (int i = 0; i < viewLookButtonChips.size() && i < LOOK_BUTTONS.length; i++) {
++            refreshChip(viewLookButtonChips.get(i), LOOK_BUTTONS[i] == button);
++        }
++        if (viewLookState == null) return;
++        String status = actions.viewLookStatus();
++        if (status == null) status = "";
++        if (!status.contentEquals(viewLookState.getText())) viewLookState.setText(status);
++    }
++
++    /** chip 选中态的统一样式（小号、40dp 高）；已缓存的状态不重复改背景。 */
++    private void refreshChip(Button button, boolean selected) {
++        if ((button.getTag() instanceof Boolean) && ((Boolean) button.getTag()) == selected) return;
++        button.setTag(selected);
++        PocaTokens.button(button, selected ? PocaTokens.CHIP_ON : PocaTokens.CHIP_OFF);
++        button.setTextSize(PocaTokens.TYPE_SMALL);
++        button.setMinHeight(0); button.setMinimumHeight(0);
++        button.setPadding(dp(6), 0, dp(6), 0);
++    }
++
++    /** 视角分节里的一档 chip（灵敏度或按住鼠标键）：点击写回后立刻刷新选中态。 */
++    private Button lookChip(LinearLayout row, String label, String description, Runnable action) {
++        Button button = new Button(row.getContext());
++        button.setText(label);
++        button.setContentDescription(description);
++        button.setTag(null);
++        button.setOnClickListener(v -> { action.run(); refreshLook(); });
++        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(40), 1);
++        if (row.getChildCount() > 0) lp.setMargins(dp(PocaTokens.SPACE_1), 0, 0, 0);
++        row.addView(button, lp);
++        return button;
++    }
+     /** 方案管理是独立对话框：只依赖 VkPlanStore，改动后让浮层重载并刷新分节。 */
+     private void openVirtualPlans() {
+         VkPlanStore store = actions.virtualKeyPlans();
+@@ -461,8 +542,30 @@ final class SessionToolbar {
+         virtualKeysToggle = toggle(virtualKeysRow,"虚拟键位",actions::virtualKeys,() -> { actions.toggleVirtualKeys(); refreshVirtualKeys(); });
+         virtualKeysEdit = button(virtualKeysRow,"编辑键位",() -> { close(); actions.editVirtualKeys(); });
+         button(virtualKeysRow,"方案",this::openVirtualPlans);
++        // 视角移动（v3）：全屏空区按下/拖动即转视角，不再是独立小视角盘。
++        LinearLayout viewLookRow = new LinearLayout(themed); viewLookRow.setGravity(Gravity.CENTER_VERTICAL); box.addView(viewLookRow);
++        viewLookToggle = toggle(viewLookRow,"视角移动",actions::viewLook,() -> { actions.toggleViewLook(); refreshLook(); });
++        viewLookTapClickToggle = toggle(viewLookRow,"点按左键",actions::viewLookTapClick,() -> { actions.toggleViewLookTapClick(); refreshLook(); });
++        LinearLayout viewLookSensitivityRow = new LinearLayout(themed); box.addView(viewLookSensitivityRow);
++        viewLookSensitivityChips.clear();
++        for (int i = 0; i < LOOK_SENSITIVITIES.length; i++) {
++            final int value = LOOK_SENSITIVITIES[i];
++            viewLookSensitivityChips.add(lookChip(viewLookSensitivityRow, LOOK_SENSITIVITY_LABELS[i],
++                    "视角灵敏度 · " + LOOK_SENSITIVITY_LABELS[i],
++                    () -> actions.setViewLookSensitivity(value)));
++        }
++        LinearLayout viewLookButtonRow = new LinearLayout(themed); box.addView(viewLookButtonRow);
++        viewLookButtonChips.clear();
++        for (int i = 0; i < LOOK_BUTTONS.length; i++) {
++            final int value = LOOK_BUTTONS[i];
++            viewLookButtonChips.add(lookChip(viewLookButtonRow, LOOK_BUTTON_LABELS[i],
++                    "按住鼠标键 · " + LOOK_BUTTON_LABELS[i],
++                    () -> actions.setViewLookButton(value)));
++        }
++        viewLookState = statusRow(box,actions.viewLookStatus(),PocaTokens.TONE_INFO);
+         virtualKeysState = statusRow(box,actions.virtualKeysStatus(),PocaTokens.TONE_INFO);
+         refreshVirtualKeys();
++        refreshLook();
+ 
+         section(box,"屏幕");
+         LinearLayout screens=new LinearLayout(themed); screens.setOrientation(LinearLayout.VERTICAL);
+@@ -497,7 +600,7 @@ final class SessionToolbar {
+         button(box,"收起工具栏",this::close);
+         dialog.setContentView(scroll); dialog.setCanceledOnTouchOutside(true);
+         Window w=dialog.getWindow(); w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT)); w.setDimAmount(.20f);
+-        dialog.setOnDismissListener(d -> { if (panel == dialog) { cancelDisplays(); if (stats!=null) stats.removeCallbacks(refresh); stats=null; inputState=null; trackpadState=null; nativeTouchState=null; liveQualityState=null; virtualKeysState=null; virtualKeysToggle=null; virtualKeysEdit=null; trackpadSensitivityChips.clear(); panel=null; } });
++        dialog.setOnDismissListener(d -> { if (panel == dialog) { cancelDisplays(); if (stats!=null) stats.removeCallbacks(refresh); stats=null; inputState=null; trackpadState=null; nativeTouchState=null; liveQualityState=null; virtualKeysState=null; virtualKeysToggle=null; virtualKeysEdit=null; viewLookState=null; viewLookToggle=null; viewLookTapClickToggle=null; trackpadSensitivityChips.clear(); viewLookSensitivityChips.clear(); viewLookButtonChips.clear(); panel=null; } });
+         dialog.show(); resizePanel(); refresh.run();
+     }
+ }
+diff --git a/app/src/main/java/com/limelight/poca/vk/VirtualKeysLayer.java b/app/src/main/java/com/limelight/poca/vk/VirtualKeysLayer.java
+index 393063403b7c5dd875d13a2f163fab6c945a7f51..c779f4387c8b692fc20c9cb939b24526cd8fc11c 100644
+--- a/app/src/main/java/com/limelight/poca/vk/VirtualKeysLayer.java
++++ b/app/src/main/java/com/limelight/poca/vk/VirtualKeysLayer.java
+@@ -24,8 +24,13 @@ import java.util.List;
+  * 编辑结果先放在内存里的工作方案，{@link #saveEdits()} 才写回 {@link VkPlanStore}，
+  * {@link #cancelEdits()} 还原进入编辑时的快照。
+  *
++ * <p>v3 视角移动：attach 时额外挂一个全屏透明的 {@link VkLookLayer}（在触控板浮层之上、
++ * 虚拟按键与编辑条之下）；「视角移动」开启时它接管全屏空区的触摸转视角。开关/灵敏度/
++ * 按住鼠标键/轻点左键存 {@link VkPlanStore}（不进方案 JSON），由工具栏分节读写。
++ *
+  * <p>生命周期：{@link #releaseAll()} 释放所有按下的键（断线/暂停/PiP/隐藏时调用）；
+- * {@link #setOverlayVisible(boolean)} 只隐藏浮层，不改变开关状态。
++ * {@link #setOverlayVisible(boolean)} 只隐藏浮层，不改变开关状态；这两条路径都会
++ * {@link #releaseLook()} 释放视角层按住的鼠标键。
+  */
+ public final class VirtualKeysLayer {
+ 
+@@ -50,6 +55,12 @@ public final class VirtualKeysLayer {
+ 
+     private static final int EDITOR_HEIGHT_DP = 48;
+     private static final int EDITOR_TOP_MARGIN_DP = 8;
++    /** 视角移动偏好缺省值（store 为空时的兜底，与 {@link VkPlanStore} 默认一致）。 */
++    private static final int DEFAULT_LOOK_SENSITIVITY = 50;
++    private static final int MIN_LOOK_SENSITIVITY = 1;
++    private static final int MAX_LOOK_SENSITIVITY = 100;
++    private static final int MIN_LOOK_BUTTON = 0;
++    private static final int MAX_LOOK_BUTTON = 3;
+ 
+     private final Activity activity;
+     private final FrameLayout parent;
+@@ -63,6 +74,7 @@ public final class VirtualKeysLayer {
+ 
+     private VkEditorBar editor;
+     private EditListener editListener;
++    private VkLookLayer lookLayer;
+     private VkPlan plan;
+     private VkPlan snapshot;
+     private int selected = -1;
+@@ -72,6 +84,10 @@ public final class VirtualKeysLayer {
+     private boolean overlayVisible = true;
+     private float opacity;
+     private float scale;
++    private boolean lookMode;
++    private int lookSensitivity;
++    private int lookButton;
++    private boolean lookTapClick;
+     private int dragIndex = -1;
+     private float dragStartRelX;
+     private float dragStartRelY;
+@@ -105,6 +121,10 @@ public final class VirtualKeysLayer {
+         enabled = store != null && store.enabled();
+         opacity = store != null ? store.opacity() : VkPlanStore.DEFAULT_OPACITY;
+         scale = store != null ? store.scale() : VkPlanStore.DEFAULT_SCALE;
++        lookMode = store != null && store.lookMode();
++        lookSensitivity = store != null ? store.lookSensitivity() : DEFAULT_LOOK_SENSITIVITY;
++        lookButton = store != null ? store.lookButton() : MIN_LOOK_BUTTON;
++        lookTapClick = store == null || store.lookTapClick();
+         runtime.setPlan(plan);
+     }
+ 
+@@ -118,6 +138,22 @@ public final class VirtualKeysLayer {
+     public void attach() {
+         if (attached) return;
+         attached = true;
++        // 视角层先加：父容器里后加的在上面，这样虚拟按键与编辑条都在视角层之上。
++        lookLayer = new VkLookLayer(activity, new VkLookLayer.Listener() {
++            @Override public void look(int dx, int dy) {
++                if (sink != null) sink.look(dx, dy);
++            }
++
++            @Override public void mouse(int button, boolean down) {
++                if (sink != null) sink.mouse(button, down);
++            }
++        });
++        lookLayer.setSensitivity(lookSensitivity);
++        lookLayer.setLookButton(lookButton);
++        lookLayer.setTapClick(lookTapClick);
++        lookLayer.setActive(attached && overlayVisible && lookMode);
++        parent.addView(lookLayer, new FrameLayout.LayoutParams(
++                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+         editor = new VkEditorBar(activity, this, this::finishEditing);
+         // 编辑条按钮放进 HorizontalScrollView，窄屏可横向滚动不挤爆；因此外层给满宽。
+         FrameLayout.LayoutParams barParams = new FrameLayout.LayoutParams(
+@@ -137,6 +173,7 @@ public final class VirtualKeysLayer {
+     public void detach() {
+         if (!attached) return;
+         attached = false;
++        releaseLook();
+         runtime.cancelAll();
+         videoAnchor.removeOnLayoutChangeListener(layoutListener);
+         for (VkButtonView view : buttons) {
+@@ -147,6 +184,11 @@ public final class VirtualKeysLayer {
+             parent.removeView(editor.root());
+             editor = null;
+         }
++        if (lookLayer != null) {
++            lookLayer.setActive(false);
++            parent.removeView(lookLayer);
++            lookLayer = null;
++        }
+         editing = false;
+         selected = -1;
+         snapshot = null;
+@@ -208,6 +250,11 @@ public final class VirtualKeysLayer {
+                 editor.hide();
+             }
+         }
++        // 视角层只受「已挂载 + 浮层可见 + 视角移动开关」控制；关掉时 setActive(false) 会
++        // 释放按住的鼠标键并清手势，重复调用幂等。
++        if (lookLayer != null) {
++            lookLayer.setActive(attached && overlayVisible && lookMode);
++        }
+     }
+ 
+     // ---- 开关与浮层可见性 ----
+@@ -265,6 +312,88 @@ public final class VirtualKeysLayer {
+         updateVisibility();
+     }
+ 
++    // ---- 视角移动（全屏空区转视角，v3） ----
++
++    /** 视角移动开关（持久化，默认关）；关掉时立即释放按住的鼠标键并隐藏视角层。 */
++    public boolean lookMode() {
++        return lookMode;
++    }
++
++    public void setLookMode(boolean on) {
++        if (lookMode == on) return;
++        lookMode = on;
++        if (store != null) store.setLookMode(on);
++        if (!on) releaseLook();
++        updateVisibility();
++        refreshLookConfig();
++    }
++
++    /** 灵敏度 1..100（默认 50，越大转得越快）。 */
++    public int lookSensitivity() {
++        return lookSensitivity;
++    }
++
++    public void setLookSensitivity(int sensitivity) {
++        int value = Math.max(MIN_LOOK_SENSITIVITY,
++                Math.min(MAX_LOOK_SENSITIVITY, sensitivity));
++        lookSensitivity = value;
++        if (store != null) {
++            store.setLookSensitivity(value);
++            lookSensitivity = store.lookSensitivity();
++        }
++        refreshLookConfig();
++    }
++
++    /** 拖动时按住的鼠标键：0 无、1 左、2 右、3 中（默认无）。 */
++    public int lookButton() {
++        return lookButton;
++    }
++
++    public void setLookButton(int button) {
++        int value = Math.max(MIN_LOOK_BUTTON, Math.min(MAX_LOOK_BUTTON, button));
++        lookButton = value;
++        if (store != null) {
++            store.setLookButton(value);
++            lookButton = store.lookButton();
++        }
++        refreshLookConfig();
++    }
++
++    /** 轻点是否发左键单击（默认开）。 */
++    public boolean lookTapClick() {
++        return lookTapClick;
++    }
++
++    public void setLookTapClick(boolean enabled) {
++        if (lookTapClick == enabled) return;
++        lookTapClick = enabled;
++        if (store != null) store.setLookTapClick(enabled);
++        refreshLookConfig();
++    }
++
++    /** 视角移动状态行：开启 `全屏滑动转视角`，关闭 `视角移动 · 关`（短词，无解释句）。 */
++    public String lookStatus() {
++        return lookMode ? "全屏滑动转视角" : "视角移动 · 关";
++    }
++
++    /** 释放视角层按住的鼠标键并清手势；幂等，可在断线/暂停/PiP/隐藏时重复调用。 */
++    public void releaseLook() {
++        if (lookLayer != null) lookLayer.release();
++    }
++
++    private void applyLookConfig() {
++        if (lookLayer == null) return;
++        lookLayer.setSensitivity(lookSensitivity);
++        lookLayer.setLookButton(lookButton);
++        lookLayer.setTapClick(lookTapClick);
++    }
++
++    /** 视角配置变化后刷新编辑条（编辑条没有视角控件，但选中态/状态文案可能需要重画）。 */
++    private void refreshLookConfig() {
++        applyLookConfig();
++        if (editor != null) editor.refresh();
++    }
++
+     // ---- 编辑操作 ----
+ 
+     public void select(int index) {
+@@ -408,6 +537,11 @@ public final class VirtualKeysLayer {
+         enabled = store != null && store.enabled();
+         opacity = store != null ? store.opacity() : VkPlanStore.DEFAULT_OPACITY;
+         scale = store != null ? store.scale() : VkPlanStore.DEFAULT_SCALE;
++        lookMode = store != null && store.lookMode();
++        lookSensitivity = store != null ? store.lookSensitivity() : DEFAULT_LOOK_SENSITIVITY;
++        lookButton = store != null ? store.lookButton() : MIN_LOOK_BUTTON;
++        lookTapClick = store == null || store.lookTapClick();
++        applyLookConfig();
+         editing = false;
+         snapshot = null;
+         selected = -1;
+@@ -428,6 +562,7 @@ public final class VirtualKeysLayer {
+     public void releaseAll() {
+         runtime.cancelAll();
+         refreshButtonStates();
++        releaseLook();
+     }
+ 
+     // ---- 查询 ----
+@@ -449,7 +584,7 @@ public final class VirtualKeysLayer {
+         return selected;
+     }
+ 
+-    /** 状态行：`默认方案 · 16 键` / `编辑中 · 已选 W` / `编辑中 · 未选中`（键数动态取 {@code keys.size()}）。 */
++    /** 状态行：`默认方案 · 15 键` / `编辑中 · 已选 W` / `编辑中 · 未选中`（键数动态取 {@code keys.size()}）。 */
+     public String status() {
+         if (editing) {
+             if (selected >= 0 && selected < plan.keys.size()) {
+@@ -572,6 +707,10 @@ public final class VirtualKeysLayer {
+         return editor;
+     }
+ 
++    VkLookLayer lookLayerForTest() {
++        return lookLayer;
++    }
++
+     boolean attachedForTest() {
+         return attached;
+     }
+diff --git a/app/src/main/java/com/limelight/poca/vk/VkDefaults.java b/app/src/main/java/com/limelight/poca/vk/VkDefaults.java
+index 9b42e377269b22e1ad6e44156deb2b74226c346d..79cb8b38a351d93b80f00998f45a6a7aac24e770 100644
+--- a/app/src/main/java/com/limelight/poca/vk/VkDefaults.java
++++ b/app/src/main/java/com/limelight/poca/vk/VkDefaults.java
+@@ -8,10 +8,12 @@ import java.util.List;
+  *
+  * <p>布局按 16:9 手机横屏画面设计（坐标为画面百分比），从左到右：
+  * 左侧行走方向盘 + 滚轮，中间底部 Space/Enter，下方 Shift/Ctrl/Alt，右上数字 1–4，
+- * 右下鼠标左/右/中键，左上 Esc，右上偏中「视角」拖动键。所有按钮互不重叠（按 800×360dp
++ * 右下鼠标左/右/中键，左上 Esc。所有按钮互不重叠（按 800×360dp
+  * 的典型横屏画面校验，相邻圆心距大于两半径之和）。
+  *
+- * <p>共 16 个键（v2 增加视角键；状态行应动态取 {@code keys.size()}）。
++ * <p>共 15 个键。v2 曾在右上偏中放一个「视角」拖动盘；v3 起视角移动改为 VK 分节里的
++ * 「视角移动」全屏开关（全屏空区拖动即转视角），默认方案不再含 {@link VkKey#TYPE_LOOK} 键，
++ * 但旧方案里的 {@code mouse_look} 仍可解析/渲染。状态行应动态取 {@code keys.size()}。
+  */
+ public final class VkDefaults {
+ 
+@@ -51,9 +53,8 @@ public final class VkDefaults {
+         // 底部 Space / Enter。
+         keys.add(key(VkKey.TYPE_SINGLE, "SPACE", "", false, false, 50, 74f, 90f, 20));
+         keys.add(key(VkKey.TYPE_SINGLE, "ENTER", "", false, false, 50, 82f, 90f, 18));
+-        // v2 新增视角键：右上偏中，拖动转视角；默认不按鼠标键，灵敏度 50。
+-        keys.add(new VkKey(VkKey.TYPE_LOOK, "", "", "", false, false, 50,
+-                VkKey.LOOK_BUTTON_NONE, 72f, 40f, 34, true));
++        // v3：去掉 v2 的视角盘（TYPE_LOOK）。视角移动改为「视角移动」全屏开关，空区拖动即转视角；
++        // 旧方案里的 mouse_look 键仍能解析/渲染，只是不再进默认方案。
+ 
+         return new VkPlan(DEFAULT_PLAN_NAME, keys);
+     }
+diff --git a/app/src/main/java/com/limelight/poca/vk/VkKeyCatalog.java b/app/src/main/java/com/limelight/poca/vk/VkKeyCatalog.java
+index 00e978ddfabeddfddcaeb919560030b0b0776762..8bff7fa3f59ff51e375147d07b91f85620882ecc 100644
+--- a/app/src/main/java/com/limelight/poca/vk/VkKeyCatalog.java
++++ b/app/src/main/java/com/limelight/poca/vk/VkKeyCatalog.java
+@@ -369,7 +369,13 @@ public final class VkKeyCatalog {
+         return named != null ? named : t;
+     }
+ 
+-    /** 编辑面板分组（移动/常用键/字母/数字/功能键/方向键/鼠标/滚轮/视角/组合键）。 */
++    /**
++     * 编辑面板分组（移动/常用键/字母/数字/功能键/方向键/鼠标/滚轮/组合键）。
++     *
++     * <p>v3 起不再提供「视角」分组：视角移动改为 VK 分节里的「视角移动」全屏开关（空区拖动
++     * 即转视角），不引导用户再拖小视角盘。{@link VkKey#TYPE_LOOK} 的 JSON 解析、渲染与
++     * {@link #displayName(String)}（仍返回「视角」）保留，旧方案/导入方案可继续用。
++     */
+     public static List<PaletteGroup> palette() {
+         return PALETTE;
+     }
+@@ -403,7 +409,7 @@ public final class VkKeyCatalog {
+                 entry("MOUSE_PRIMARY"), entry("MOUSE_SECONDARY"), entry("MOUSE_MIDDLE"),
+                 entry("MOUSE_X1"), entry("MOUSE_X2")));
+         groups.add(group("滚轮", special(VkKey.TYPE_SCROLL, "滚轮")));
+-        groups.add(group("视角", special(VkKey.TYPE_LOOK, "视角")));
++        // v3：去掉「视角」分组（TYPE_LOOK 仅兼容保留，见 palette() 注释）。
+         groups.add(group("组合键",
+                 entry("CTRL+S"), entry("CTRL+C"), entry("CTRL+V"), entry("CTRL+Z"),
+                 entry("CTRL+A"), entry("CTRL+ESCAPE"), entry("ALT+TAB"), entry("SHIFT+TAB")));
+diff --git a/app/src/main/java/com/limelight/poca/vk/VkLookLayer.java b/app/src/main/java/com/limelight/poca/vk/VkLookLayer.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..27184a65468361d1305c8096764f9bb3c62ff9d0
+--- /dev/null
++++ b/app/src/main/java/com/limelight/poca/vk/VkLookLayer.java
+@@ -0,0 +1,255 @@
++package com.limelight.poca.vk;
++
++import android.content.Context;
++import android.view.MotionEvent;
++import android.view.View;
++import android.view.ViewConfiguration;
++
++/**
++ * 全屏视角移动层：铺在会话画面上、虚拟按键/编辑条/工具栏手柄之下的透明 View。
++ *
++ * <p>v3 起「视角移动」不再是独立小视角盘：开启后这一层接管全屏空区的触摸，
++ * 第一根手指按下/滑动即转视角（相对鼠标），轻点可当左键单击。虚拟按键、编辑条与
++ * 工具栏手柄都是它上面的子 View，落点先分给它们，因此不会被这一层抢走。
++ *
++ * <p>语义（与 v2 视角盘一致）：
++ * <ul>
++ *   <li>只跟踪第一根手指；第二根手指落在这一层上忽略（虚拟按键上的第二根手指仍由
++ *       各自按钮 View 处理，触摸分裂不受影响）；</li>
++ *   <li>{@code ACTION_DOWN} 记起点/时间/上次坐标；{@code lookButton} 非 0 时先按住对应
++ *       鼠标键（1 左、2 右、3 中）；</li>
++ *   <li>{@code ACTION_MOVE} 取相对上次的位移，按 {@code sensitivity/50} 缩放并累加未发出
++ *       的小数余量，够 1px 才回调 {@link Listener#look}；</li>
++ *   <li>{@code ACTION_UP} 若全程位移未超过 touchSlop 且时长 ≤ {@link #TAP_TIMEOUT_MS}、且开了 {@code tapClick}，
++ *       在未按任何鼠标键时补一次左键 down+up；若 {@code lookButton} 已按住左/右/中键，这次 down-up 本身就是
++ *       该键的单击，不再补左键（避免左键按住模式下轻点变双击）；</li>
++ *   <li>{@code ACTION_CANCEL} 只释放，不点击；{@link #setActive(false)}/{@link #release()}
++ *       复位内部状态，之后不再发事件。</li>
++ * </ul>
++ *
++ * <p>本类不碰网络/协议：所有输出都走 {@link Listener}，由 {@link VirtualKeysLayer}
++ * 接到 Game 的 Sink（{@code sendMouseMove}/{@code sendMouseButton}）。
++ */
++final class VkLookLayer extends View {
++
++    /** 视角层出口：相对鼠标位移与按住/释放的鼠标键。 */
++    interface Listener {
++        /** 相对鼠标位移（像素，右/下为正）；调用方保证不同时为 0。 */
++        void look(int dx, int dy);
++
++        /** 鼠标键 down/up，button 为 {@link VkKeyCatalog#MOUSE_PRIMARY} 等常量。 */
++        void mouse(int button, boolean down);
++    }
++
++    /** 轻点判定时长：超过这个时长即使没位移也只算视角拖动，不点击。 */
++    static final long TAP_TIMEOUT_MS = 300;
++    /** 灵敏度基准：50 = 手指位移原样送出。 */
++    static final int DEFAULT_SENSITIVITY = 50;
++    private static final int MIN_SENSITIVITY = 1;
++    private static final int MAX_SENSITIVITY = 100;
++    private static final int LOOK_BUTTON_NONE = 0;
++    private static final int LOOK_BUTTON_MAX = 3;
++
++    private final Listener listener;
++    private final int touchSlop;
++
++    private int sensitivity = DEFAULT_SENSITIVITY;
++    private int lookButton = LOOK_BUTTON_NONE;
++    private boolean tapClick = true;
++    private boolean active;
++
++    /** 当前跟踪的手指 pointer id；-1 表示没有手势。 */
++    private int pointerId = -1;
++    private float downX;
++    private float downY;
++    private float lastX;
++    private float lastY;
++    private long downTime;
++    private boolean moved;
++    /** 视角位移未发出的小数余量（灵敏度缩放后不足 1px 的部分）。 */
++    private float lookAccX;
++    private float lookAccY;
++    /** 按下时按住、抬手要释放的鼠标键；0 表示没有。 */
++    private int heldButton;
++
++    VkLookLayer(Context context, Listener listener) {
++        super(context);
++        this.listener = listener;
++        this.touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
++        // 全屏透明：不画背景、不参与焦点/无障碍，只消费触摸。
++        setBackground(null);
++        setFocusable(false);
++        setClickable(false);
++        setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
++        setVisibility(GONE);
++    }
++
++    /** 灵敏度 1..100，50 = 手指位移原样送出；越界按边界钳制。 */
++    void setSensitivity(int sensitivity) {
++        this.sensitivity = Math.max(MIN_SENSITIVITY, Math.min(MAX_SENSITIVITY, sensitivity));
++    }
++
++    /** 拖动时按住的鼠标键：0 无、1 左、2 右、3 中；越界按边界钳制。 */
++    void setLookButton(int button) {
++        this.lookButton = Math.max(LOOK_BUTTON_NONE, Math.min(LOOK_BUTTON_MAX, button));
++    }
++
++    /** 轻点是否发左键单击（默认开）。 */
++    void setTapClick(boolean enabled) {
++        this.tapClick = enabled;
++    }
++
++    /**
++     * 显隐 + 内部状态复位：{@code true} 显示并开始接管空区触摸；{@code false} 隐藏并
++     * 释放按住的鼠标键、清掉手势。重复调用幂等。
++     */
++    void setActive(boolean active) {
++        if (this.active != active) {
++            this.active = active;
++            setVisibility(active ? VISIBLE : GONE);
++        }
++        if (!active) {
++            release();
++        }
++    }
++
++    boolean active() {
++        return active;
++    }
++
++    /** 释放按住的鼠标键并清掉手势状态；可重复调用，不重复发 up。 */
++    void release() {
++        pointerId = -1;
++        moved = false;
++        lookAccX = 0f;
++        lookAccY = 0f;
++        int button = heldButton;
++        heldButton = 0;
++        if (button != 0 && listener != null) {
++            listener.mouse(button, false);
++        }
++    }
++
++    // ---- 触摸 ----
++
++    @Override
++    public boolean onTouchEvent(MotionEvent event) {
++        if (!active) {
++            return false;
++        }
++        switch (event.getActionMasked()) {
++            case MotionEvent.ACTION_DOWN:
++                startGesture(event);
++                return true;
++            case MotionEvent.ACTION_POINTER_DOWN:
++                // 第二根手指忽略：仍跟随第一根，不用它算位移也不释放按住键。
++                return true;
++            case MotionEvent.ACTION_MOVE:
++                trackMove(event);
++                return true;
++            case MotionEvent.ACTION_POINTER_UP:
++                // 跟踪中的手指先抬起（还有别的手指按着）：只释放，不当轻点。
++                if (event.getPointerId(event.getActionIndex()) == pointerId) {
++                    release();
++                }
++                return true;
++            case MotionEvent.ACTION_UP:
++                finishGesture(event, true);
++                return true;
++            case MotionEvent.ACTION_CANCEL:
++                finishGesture(event, false);
++                return true;
++            default:
++                return true;
++        }
++    }
++
++    private void startGesture(MotionEvent event) {
++        if (pointerId != -1) {
++            return;
++        }
++        pointerId = event.getPointerId(0);
++        downX = event.getX(0);
++        downY = event.getY(0);
++        lastX = downX;
++        lastY = downY;
++        downTime = event.getEventTime();
++        moved = false;
++        lookAccX = 0f;
++        lookAccY = 0f;
++        int button = mouseButton(lookButton);
++        if (button != 0) {
++            heldButton = button;
++            if (listener != null) {
++                listener.mouse(button, true);
++            }
++        }
++    }
++
++    private void trackMove(MotionEvent event) {
++        if (pointerId < 0) {
++            return;
++        }
++        int index = event.findPointerIndex(pointerId);
++        if (index < 0) {
++            return;
++        }
++        float x = event.getX(index);
++        float y = event.getY(index);
++        float dx = x - lastX;
++        float dy = y - lastY;
++        lastX = x;
++        lastY = y;
++        if (!moved) {
++            float totalX = x - downX;
++            float totalY = y - downY;
++            if (totalX * totalX + totalY * totalY > (float) touchSlop * touchSlop) {
++                moved = true;
++            }
++        }
++        if (dx == 0f && dy == 0f) {
++            return;
++        }
++        float[] scaled = VkGeometry.lookDelta(dx, dy, sensitivity);
++        lookAccX += scaled[0];
++        lookAccY += scaled[1];
++        int outX = (int) lookAccX;
++        int outY = (int) lookAccY;
++        lookAccX -= outX;
++        lookAccY -= outY;
++        if ((outX != 0 || outY != 0) && listener != null) {
++            listener.look(outX, outY);
++        }
++    }
++
++    private void finishGesture(MotionEvent event, boolean allowTap) {
++        if (pointerId < 0) {
++            return;
++        }
++        // 先算轻点判定，再释放按住键并清状态（release 会把 pointerId 清掉）。
++        boolean tap = allowTap && tapClick && !moved
++                && event.getEventTime() - downTime <= TAP_TIMEOUT_MS;
++        int held = heldButton;
++        release();
++        // 轻点行为：按住键=无时补一次左键单击；若本来就按着某个鼠标键（左/右/中），
++        // 这次 down-up 本身就是该键的单击，不再补左键，避免 左键按住模式下出现双击。
++        if (tap && held == 0 && listener != null) {
++            listener.mouse(VkKeyCatalog.MOUSE_PRIMARY, true);
++            listener.mouse(VkKeyCatalog.MOUSE_PRIMARY, false);
++        }
++    }
++
++    /** 按住键编号 → 鼠标键常量：0 无、1 左、2 右、3 中。 */
++    private static int mouseButton(int lookButton) {
++        switch (lookButton) {
++            case 1:
++                return VkKeyCatalog.MOUSE_PRIMARY;
++            case 2:
++                return VkKeyCatalog.MOUSE_SECONDARY;
++            case 3:
++                return VkKeyCatalog.MOUSE_MIDDLE;
++            default:
++                return 0;
++        }
++    }
++}
+diff --git a/app/src/main/java/com/limelight/poca/vk/VkPlanStore.java b/app/src/main/java/com/limelight/poca/vk/VkPlanStore.java
+index 4dcc21a558c29df6e57d0a9163a2814cad862f6c..3a22aef066037204dad9f73056ef423a0b578f83 100644
+--- a/app/src/main/java/com/limelight/poca/vk/VkPlanStore.java
++++ b/app/src/main/java/com/limelight/poca/vk/VkPlanStore.java
+@@ -14,9 +14,16 @@ import java.util.List;
+  *   <li>{@value #KEY_ACTIVE}：当前方案名，</li>
+  *   <li>{@value #KEY_ENABLED}：虚拟键位开关（默认关），</li>
+  *   <li>{@value #KEY_OPACITY}：整体透明度 0.2–1.0（默认 0.6），</li>
+- *   <li>{@value #KEY_SCALE}：整体缩放 0.6–1.6（默认 1.0）。</li>
++ *   <li>{@value #KEY_SCALE}：整体缩放 0.6–1.6（默认 1.0），</li>
++ *   <li>{@value #KEY_LOOK_MODE}：「视角移动」全屏模式开关（默认关），</li>
++ *   <li>{@value #KEY_LOOK_SENSITIVITY}：视角灵敏度 1–100（默认 50，内部按 /50 缩放），</li>
++ *   <li>{@value #KEY_LOOK_BUTTON}：视角拖动时按住的鼠标键 0–3（0 无、1 左、2 右、3 中，默认 0），</li>
++ *   <li>{@value #KEY_LOOK_TAP_CLICK}：视角层轻点是否发左键单击（默认开）。</li>
+  * </ul>
+  *
++ * <p>视角移动的 4 个偏好是<b>全局设置</b>，不进方案 JSON（v3 起视角盘降级为兼容类型，
++ * 首选全屏「视角移动」）。{@link #resetDefaults()} 不清这些偏好。
++ *
+  * <p>容错：坏 JSON / 空数据 / 方案名不存在时一律回退内置默认方案，并把默认方案写回，
+  * 保证 {@link #plans()} 永远至少返回 1 个方案（调用方不必判空）。方案数上限
+  * {@link VkPlan#MAX_PLANS}，满了以后 {@link #save(VkPlan)} 不再新增（覆盖已有名不受限）。
+@@ -30,6 +37,10 @@ public final class VkPlanStore {
+     public static final String KEY_ENABLED = "enabled";
+     public static final String KEY_OPACITY = "opacity";
+     public static final String KEY_SCALE = "scale";
++    public static final String KEY_LOOK_MODE = "look_mode";
++    public static final String KEY_LOOK_SENSITIVITY = "look_sensitivity";
++    public static final String KEY_LOOK_BUTTON = "look_button";
++    public static final String KEY_LOOK_TAP_CLICK = "look_tap_click";
+ 
+     public static final float DEFAULT_OPACITY = 0.6f;
+     public static final float MIN_OPACITY = 0.2f;
+@@ -38,6 +49,19 @@ public final class VkPlanStore {
+     public static final float MIN_SCALE = 0.6f;
+     public static final float MAX_SCALE = 1.6f;
+ 
++    /** 「视角移动」默认关（功能 opt-in，与虚拟键位开关一致）。 */
++    public static final boolean DEFAULT_LOOK_MODE = false;
++    /** 视角灵敏度：默认标准 50，慢/快档位对应 25/100。 */
++    public static final int DEFAULT_LOOK_SENSITIVITY = 50;
++    public static final int MIN_LOOK_SENSITIVITY = 1;
++    public static final int MAX_LOOK_SENSITIVITY = 100;
++    /** 视角拖动时按住的鼠标键：0 无、1 左、2 右、3 中（默认不按键）。 */
++    public static final int DEFAULT_LOOK_BUTTON = 0;
++    public static final int MIN_LOOK_BUTTON = 0;
++    public static final int MAX_LOOK_BUTTON = 3;
++    /** 视角层轻点默认当左键单击。 */
++    public static final boolean DEFAULT_LOOK_TAP_CLICK = true;
++
+     private final SharedPreferences prefs;
+ 
+     public VkPlanStore(SharedPreferences prefs) {
+@@ -190,6 +214,49 @@ public final class VkPlanStore {
+         prefs.edit().putFloat(KEY_SCALE, clamp(value, MIN_SCALE, MAX_SCALE, DEFAULT_SCALE)).commit();
+     }
+ 
++    /**
++     * 「视角移动」全屏模式开关，默认关（v3 起取代视角盘：开启后全屏空区拖动即转视角）。
++     * 全局偏好，不进方案 JSON。
++     */
++    public boolean lookMode() {
++        return prefs.getBoolean(KEY_LOOK_MODE, DEFAULT_LOOK_MODE);
++    }
++
++    public void setLookMode(boolean on) {
++        prefs.edit().putBoolean(KEY_LOOK_MODE, on).commit();
++    }
++
++    /** 视角灵敏度 1–100（默认 50）；存量越界值读取时钳制。 */
++    public int lookSensitivity() {
++        return clampInt(prefs.getInt(KEY_LOOK_SENSITIVITY, DEFAULT_LOOK_SENSITIVITY),
++                MIN_LOOK_SENSITIVITY, MAX_LOOK_SENSITIVITY);
++    }
++
++    public void setLookSensitivity(int value) {
++        prefs.edit().putInt(KEY_LOOK_SENSITIVITY,
++                clampInt(value, MIN_LOOK_SENSITIVITY, MAX_LOOK_SENSITIVITY)).commit();
++    }
++
++    /** 视角拖动时按住的鼠标键 0–3（0 无、1 左、2 右、3 中，默认 0）；越界钳制。 */
++    public int lookButton() {
++        return clampInt(prefs.getInt(KEY_LOOK_BUTTON, DEFAULT_LOOK_BUTTON),
++                MIN_LOOK_BUTTON, MAX_LOOK_BUTTON);
++    }
++
++    public void setLookButton(int value) {
++        prefs.edit().putInt(KEY_LOOK_BUTTON,
++                clampInt(value, MIN_LOOK_BUTTON, MAX_LOOK_BUTTON)).commit();
++    }
++
++    /** 视角层轻点是否发左键单击，默认开。 */
++    public boolean lookTapClick() {
++        return prefs.getBoolean(KEY_LOOK_TAP_CLICK, DEFAULT_LOOK_TAP_CLICK);
++    }
++
++    public void setLookTapClick(boolean on) {
++        prefs.edit().putBoolean(KEY_LOOK_TAP_CLICK, on).commit();
++    }
++
+     private List<VkPlan> readPlans() {
+         return VkPlan.parsePlans(prefs.getString(KEY_PLANS, ""));
+     }
+@@ -220,4 +287,8 @@ public final class VkPlanStore {
+         }
+         return Math.max(min, Math.min(max, value));
+     }
++
++    private static int clampInt(int value, int min, int max) {
++        return Math.max(min, Math.min(max, value));
++    }
+ }
+diff --git a/app/src/test/java/com/limelight/poca/SessionToolbarTest.java b/app/src/test/java/com/limelight/poca/SessionToolbarTest.java
+index d6816275178b86465abd2a4ca37e2a7ac852c726..48041cc3f760f2e562ca7b7d4c2a5de9f572c799 100644
+--- a/app/src/test/java/com/limelight/poca/SessionToolbarTest.java
++++ b/app/src/test/java/com/limelight/poca/SessionToolbarTest.java
+@@ -57,6 +57,9 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+     private int virtualKeyEditCalls, virtualKeyReloads;
+     private String virtualKeysStatus = "默认方案 · 15 键 · 关";
+     private VkPlanStore virtualKeyStore;
++    private boolean viewLookOn, viewLookTapClick = true;
++    private int viewLookSensitivity = 50, viewLookButton;
++    private String viewLookStatus = "视角移动 · 关";
+     @Override public boolean virtualKeys() { return virtualKeysOn; }
+     @Override public void toggleVirtualKeys() {
+         virtualKeysOn = !virtualKeysOn;
+@@ -67,6 +70,18 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+     @Override public String virtualKeysStatus() { return virtualKeysStatus; }
+     @Override public VkPlanStore virtualKeyPlans() { return virtualKeyStore; }
+     @Override public void reloadVirtualKeys() { virtualKeyReloads++; }
++    @Override public boolean viewLook() { return viewLookOn; }
++    @Override public void toggleViewLook() {
++        viewLookOn = !viewLookOn;
++        viewLookStatus = viewLookOn ? "全屏滑动转视角" : "视角移动 · 关";
++    }
++    @Override public String viewLookStatus() { return viewLookStatus; }
++    @Override public int viewLookSensitivity() { return viewLookSensitivity; }
++    @Override public void setViewLookSensitivity(int sensitivity) { viewLookSensitivity = sensitivity; }
++    @Override public int viewLookButton() { return viewLookButton; }
++    @Override public void setViewLookButton(int button) { viewLookButton = button; }
++    @Override public boolean viewLookTapClick() { return viewLookTapClick; }
++    @Override public void toggleViewLookTapClick() { viewLookTapClick = !viewLookTapClick; }
+     @Override public boolean trackpad() { return trackpad; }
+     @Override public void toggleTrackpad() { trackpad = !trackpad; }
+     @Override public int trackpadSensitivity() { return virtualSensitivity; }
+@@ -387,5 +402,99 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+         motion(handle,MotionEvent.ACTION_DOWN,20,25); motion(handle,MotionEvent.ACTION_CANCEL,20,25); assertNull(ShadowDialog.getLatestDialog());
+         motion(handle,MotionEvent.ACTION_DOWN,20,25); motion(handle,MotionEvent.ACTION_UP,20,25); assertTrue(ShadowDialog.getLatestDialog().isShowing());
+     }
++
++    // ---- v3 视角移动分节 ----
++
++    @Test public void viewLookSectionShowsTogglesChipsAndStatus() {
++        View card = open();
++        assertNotNull(find(card, "视角移动 · 关"));
++        assertNotNull(find(card, "点按左键 · 开"));
++        assertNotNull(find(card, "视角灵敏度 · 慢"));
++        assertNotNull(find(card, "视角灵敏度 · 标准"));
++        assertNotNull(find(card, "视角灵敏度 · 快"));
++        assertNotNull(find(card, "按住鼠标键 · 无"));
++        assertNotNull(find(card, "按住鼠标键 · 左"));
++        assertNotNull(find(card, "按住鼠标键 · 右"));
++        assertNotNull(find(card, "按住鼠标键 · 中"));
++    }
++
++    @Test public void viewLookToggleUpdatesChipAndStatusRow() {
++        View card = open();
++        find(card, "视角移动 · 关").performClick();
++        assertTrue(viewLookOn);
++        assertNotNull("开关文案切到开", find(card, "视角移动 · 开"));
++        assertNotNull("状态行显示全屏滑动转视角", find(card, "全屏滑动转视角"));
++        find(card, "视角移动 · 开").performClick();
++        assertFalse(viewLookOn);
++        assertNotNull(find(card, "视角移动 · 关"));
++        assertNull(find(card, "全屏滑动转视角"));
++    }
++
++    @Test public void tapClickToggleFlipsLabel() {
++        View card = open();
++        find(card, "点按左键 · 开").performClick();
++        assertFalse(viewLookTapClick);
++        assertNotNull(find(card, "点按左键 · 关"));
++        find(card, "点按左键 · 关").performClick();
++        assertTrue(viewLookTapClick);
++        assertNotNull(find(card, "点按左键 · 开"));
++    }
++
++    @Test public void sensitivityChipsWriteThroughAndMarkSelection() {
++        View card = open();
++        Button standard = (Button) find(card, "视角灵敏度 · 标准");
++        assertNotNull(standard);
++        assertEquals("默认标准档选中", Boolean.TRUE, standard.getTag());
++        Button fast = (Button) find(card, "视角灵敏度 · 快");
++        fast.performClick();
++        assertEquals(100, viewLookSensitivity);
++        assertEquals(Boolean.TRUE, fast.getTag());
++        assertEquals(Boolean.FALSE, standard.getTag());
++        find(card, "视角灵敏度 · 慢").performClick();
++        assertEquals(25, viewLookSensitivity);
++        find(card, "视角灵敏度 · 标准").performClick();
++        assertEquals(50, viewLookSensitivity);
++    }
++
++    @Test public void buttonChipsWriteThrough() {
++        View card = open();
++        find(card, "按住鼠标键 · 左").performClick();
++        assertEquals(1, viewLookButton);
++        find(card, "按住鼠标键 · 右").performClick();
++        assertEquals(2, viewLookButton);
++        find(card, "按住鼠标键 · 中").performClick();
++        assertEquals(3, viewLookButton);
++        find(card, "按住鼠标键 · 无").performClick();
++        assertEquals(0, viewLookButton);
++    }
++
++    /** 每秒刷新：外部（Game）状态变化后分节文案也能跟上。 */
++    @Test public void viewLookStateRefreshesEverySecond() {
++        View card = open();
++        assertNotNull(find(card, "视角移动 · 关"));
++        viewLookOn = true;
++        viewLookStatus = "全屏滑动转视角";
++        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(1));
++        assertNotNull("刷新开关文案", find(card, "视角移动 · 开"));
++        assertNotNull("刷新状态行", find(card, "全屏滑动转视角"));
++    }
++
++    /** 面板关闭后不能继续持有旧 Dialog 里的视角移动视图。 */
++    @Test public void closingPanelDropsViewLookViews() throws Exception {
++        View card = open();
++        assertNotNull(find(card, "视角移动 · 关"));
++        find(card, "收起工具栏").performClick();
++        shadowOf(Looper.getMainLooper()).idle();
++
++        java.lang.reflect.Field state = SessionToolbar.class.getDeclaredField("viewLookState");
++        state.setAccessible(true);
++        assertNull("面板关闭后 viewLookState 应置 null", state.get(toolbar));
++        java.lang.reflect.Field toggle = SessionToolbar.class.getDeclaredField("viewLookToggle");
++        toggle.setAccessible(true);
++        assertNull("面板关闭后 viewLookToggle 应置 null", toggle.get(toolbar));
++
++        View reopened = open();
++        assertNotNull(find(reopened, "视角移动 · 关"));
++    }
+ }
+ 
+diff --git a/app/src/test/java/com/limelight/poca/vk/VkKeyCatalogTest.java b/app/src/test/java/com/limelight/poca/vk/VkKeyCatalogTest.java
+index aae04c289dd2a968a66c9dfab7d6907fd0eeaa9e..50cf05dc65a12150d55658d8f64e7680f7d9a46e 100644
+--- a/app/src/test/java/com/limelight/poca/vk/VkKeyCatalogTest.java
++++ b/app/src/test/java/com/limelight/poca/vk/VkKeyCatalogTest.java
+@@ -9,6 +9,7 @@ import java.util.List;
+ import static org.junit.Assert.assertEquals;
+ import static org.junit.Assert.assertFalse;
+ import static org.junit.Assert.assertNotNull;
++import static org.junit.Assert.assertNull;
+ import static org.junit.Assert.assertTrue;
+ 
+ /**
+@@ -226,30 +227,42 @@ public class VkKeyCatalogTest {
+     }
+ 
+     @Test
+-    public void paletteHasTheTenPromisedGroups() {
++    public void paletteHasTheNinePromisedGroups() {
+         List<String> titles = new ArrayList<>();
+         for (VkKeyCatalog.PaletteGroup group : VkKeyCatalog.palette()) {
+             titles.add(group.title);
+             assertFalse(group.entries.isEmpty());
+         }
++        // v3：去掉「视角」分组（视角移动改为全屏开关），10 组 → 9 组。
+         assertEquals(Arrays.asList("移动", "常用键", "字母", "数字", "功能键",
+-                "方向键", "鼠标", "滚轮", "视角", "组合键"), titles);
++                "方向键", "鼠标", "滚轮", "组合键"), titles);
+     }
+ 
+     @Test
+-    public void paletteMarksDirectionScrollAndLookSpecialEntries() {
++    public void paletteNoLongerOffersLookEntryOrGroup() {
++        // v3 起不再引导用户拖小视角盘；TYPE_LOOK 仅保留为兼容类型。
++        for (VkKeyCatalog.PaletteGroup group : VkKeyCatalog.palette()) {
++            assertFalse("不应再有视角分组", "视角".equals(group.title));
++            for (VkKeyCatalog.PaletteEntry entry : group.entries) {
++                assertFalse("调色板不应再含视角入口", VkKey.TYPE_LOOK.equals(entry.token));
++            }
++        }
++        assertNull("调色板不应再含视角入口", findEntry(VkKey.TYPE_LOOK));
++        // 解析/渲染/绑定仍支持旧方案的 mouse_look 键（displayName 固定「视角」）。
++        assertTrue(VkKey.isKnownType(VkKey.TYPE_LOOK));
++        assertEquals("视角", VkKeyCatalog.displayName(VkKey.TYPE_LOOK));
++    }
++
++    @Test
++    public void paletteMarksDirectionAndScrollSpecialEntries() {
+         VkKeyCatalog.PaletteEntry direction = findEntry(VkKey.TYPE_DIRECTION);
+         assertNotNull(direction);
+         assertEquals("方向盘", direction.label);
+         VkKeyCatalog.PaletteEntry scroll = findEntry(VkKey.TYPE_SCROLL);
+         assertNotNull(scroll);
+         assertEquals("滚轮", scroll.label);
+-        VkKeyCatalog.PaletteEntry look = findEntry(VkKey.TYPE_LOOK);
+-        assertNotNull("调色板应有视角入口", look);
+-        assertEquals("视角", look.label);
+         assertTrue(VkKey.isKnownType(direction.token));
+         assertTrue(VkKey.isKnownType(scroll.token));
+-        assertTrue(VkKey.isKnownType(look.token));
+     }
+ 
+     @Test
+diff --git a/app/src/test/java/com/limelight/poca/vk/VkLayerTest.java b/app/src/test/java/com/limelight/poca/vk/VkLayerTest.java
+index 167e27a37edd56b05aec601b1419609482d90aa4..f41b31c9e364e790864ab2832b73ad36d91d872c 100644
+--- a/app/src/test/java/com/limelight/poca/vk/VkLayerTest.java
++++ b/app/src/test/java/com/limelight/poca/vk/VkLayerTest.java
+@@ -32,7 +32,8 @@ import static org.junit.Assert.assertTrue;
+ /**
+  * 浮层管理回归：真实 FrameLayout 里按画面（letterbox）矩形布局、每键一个子 View、
+  * 多指触摸分裂、编辑拖动/添加/删除/缩放、透明度与生命周期释放。
+- * v2 起还覆盖「绑定」对话框入口、replaceSelected、编辑条 4dp 步进与横向滚动按钮行。
++ * v2 起还覆盖「绑定」对话框入口、replaceSelected、编辑条 4dp 步进与横向滚动按钮行；
++ * v3 起覆盖全屏视角移动层（挂在触控板之上、虚拟按键之下，空区拖动转视角）。
+  */
+ @RunWith(RobolectricTestRunner.class)
+ @Config(sdk = 28, application = Application.class)
+@@ -472,30 +473,29 @@ public class VkLayerTest {
+     }
+ 
+     @Test
+-    public void paletteShowsLookEntryAndCustomComboBuilderButton() {
++    public void paletteNoLongerViewLookEntryButKeepsComboBuilder() {
+         layer.setEditMode(true);
+         VkEditorBar editor = layer.editorForTest();
+         editor.buttonForTest("添加").performClick();
+         assertTrue(editor.paletteShowing());
+-        assertNotNull("WS-A 新增的「视角」palette 条目应可见",
+-                editor.paletteButtonForTest("视角"));
+-        assertNotNull("添加面板末尾应有「自定义组合键…」",
++        assertNull("v3 起调色板不再引导添加独立视角盘", editor.paletteButtonForTest("视角"));
++        assertNotNull("添加面板末尾仍应有「自定义组合键…」",
+                 editor.paletteButtonForTest("自定义组合键…"));
+         editor.paletteDialog().dismiss();
+     }
+ 
+     @Test
+-    public void paletteLookEntryAddsALookKeyDirectly() {
++    public void paletteSingleKeyStillAddsAKeyDirectly() {
+         layer.setEditMode(true);
+         VkEditorBar editor = layer.editorForTest();
+         int before = layer.buttonCountForTest();
+         editor.buttonForTest("添加").performClick();
+-        editor.paletteButtonForTest("视角").performClick();
++        editor.paletteButtonForTest("A").performClick();
+         assertEquals(before + 1, layer.buttonCountForTest());
+         VkKey added = layer.currentPlan().keys.get(before);
+-        assertEquals(VkKey.TYPE_LOOK, added.type);
+-        assertEquals(34, added.radiusDp);
+-        assertEquals("视角", added.effectiveDisplayName());
++        assertEquals(VkKey.TYPE_SINGLE, added.type);
++        assertEquals("A", added.label);
++        assertEquals(20, added.radiusDp);
+         assertFalse(editor.paletteShowing());
+     }
+ 
+@@ -663,4 +663,185 @@ public class VkLayerTest {
+         layer.select(-1);
+         assertEquals("编辑中 · 未选中", layer.status());
+     }
++
++    // ---- v3 全屏视角移动层 ----
++
++    /** 往根容器派发触摸（root 本地坐标），走真实 ViewGroup 命中分派。 */
++    private boolean dispatchAt(float x, float y, int action, long eventTime) {
++        MotionEvent event = MotionEvent.obtain(1000L, eventTime, action, x, y, 0);
++        try {
++            return root.dispatchTouchEvent(event);
++        } finally {
++            event.recycle();
++        }
++    }
++
++    private void dragOutsideVideo(float fromX, float toX) {
++        // 视角层在 attach 时是 GONE，切到 VISIBLE 后要再走一遍布局才有可命中的边界。
++        layout();
++        assertTrue(dispatchAt(fromX, 380f, MotionEvent.ACTION_DOWN, 1000L));
++        dispatchAt(toX, 380f, MotionEvent.ACTION_MOVE, 1010L);
++        dispatchAt(toX, 380f, MotionEvent.ACTION_UP, 1020L);
++    }
++
++    @Test
++    public void attachCreatesFullScreenLookLayerBelowVirtualKeys() {
++        VkLookLayer look = layer.lookLayerForTest();
++        assertNotNull("attach 应创建全屏视角层", look);
++        FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) look.getLayoutParams();
++        assertEquals(FrameLayout.LayoutParams.MATCH_PARENT, params.width);
++        assertEquals(FrameLayout.LayoutParams.MATCH_PARENT, params.height);
++        assertEquals("默认关：视角层不可见", View.GONE, look.getVisibility());
++        int lookIndex = root.indexOfChild(look);
++        assertTrue("视角层在编辑条之下",
++                lookIndex < root.indexOfChild(layer.editorForTest().root()));
++        assertTrue("视角层在虚拟按键之下", lookIndex < root.indexOfChild(button(0)));
++    }
++
++    @Test
++    public void lookModeTogglesLayerVisibilityAndPersists() {
++        layer.setLookMode(true);
++        assertTrue(layer.lookMode());
++        assertTrue("开关写回 store", store.lookMode());
++        assertEquals(View.VISIBLE, layer.lookLayerForTest().getVisibility());
++
++        layer.setLookMode(false);
++        assertFalse(layer.lookMode());
++        assertFalse(store.lookMode());
++        assertEquals(View.GONE, layer.lookLayerForTest().getVisibility());
++    }
++
++    @Test
++    public void emptyAreaDragSendsLookWhenLookModeOn() {
++        layer.setLookMode(true);
++        sink.events.clear();
++        // (10,380) 在 letterbox 画面外，不会被任何虚拟按键覆盖。
++        dragOutsideVideo(10f, 50f);
++        assertEquals("空区拖动转视角（灵敏度 50 = 原样位移）",
++                java.util.Collections.singletonList("look 40,0"), sink.of("look "));
++    }
++
++    @Test
++    public void buttonAreaTouchIsNotRobbedByLookLayer() {
++        layer.setLookMode(true);
++        sink.events.clear();
++        float[] center = button(0).centerForTest();
++        assertTrue(dispatchAt(center[0], center[1], MotionEvent.ACTION_DOWN, 1000L));
++        dispatchAt(center[0] + 10f, center[1], MotionEvent.ACTION_MOVE, 1010L);
++        dispatchAt(center[0] + 10f, center[1], MotionEvent.ACTION_UP, 1020L);
++        assertTrue("按键区域不触发视角", sink.of("look ").isEmpty());
++        assertEquals("按键仍照常发键", 1, sink.count("key W down"));
++        assertEquals(1, sink.count("key W up"));
++    }
++
++    @Test
++    public void editorAndToolbarHandleStayAboveLookLayer() {
++        layer.setLookMode(true);
++        layer.setEditMode(true);
++        VkLookLayer look = layer.lookLayerForTest();
++        assertTrue(layer.editorForTest().showing());
++        assertTrue("编辑条在视角层之上",
++                root.indexOfChild(look) < root.indexOfChild(layer.editorForTest().root()));
++
++        // 模拟工具栏手柄：后加并 bringToFront，落点应由它消费而不是视角层。
++        Button handle = new Button(context);
++        handle.setText("工具");
++        handle.setClickable(true);
++        root.addView(handle, new FrameLayout.LayoutParams(80, 60));
++        layout();
++        handle.bringToFront();
++        assertTrue(root.indexOfChild(handle) > root.indexOfChild(look));
++        sink.events.clear();
++        assertTrue(dispatchAt(20f, 20f, MotionEvent.ACTION_DOWN, 1000L));
++        dispatchAt(60f, 20f, MotionEvent.ACTION_MOVE, 1010L);
++        dispatchAt(60f, 20f, MotionEvent.ACTION_UP, 1020L);
++        assertTrue("工具栏手柄不触发视角", sink.of("look ").isEmpty());
++    }
++
++    @Test
++    public void lookLayerIgnoresVirtualKeysToggleButNotOverlayVisibility() {
++        layer.setEnabled(false);
++        layer.setLookMode(true);
++        assertEquals("视角移动是独立开关，不受虚拟键位总开关影响",
++                View.VISIBLE, layer.lookLayerForTest().getVisibility());
++        layer.setOverlayVisible(false);
++        assertEquals(View.GONE, layer.lookLayerForTest().getVisibility());
++        layer.setOverlayVisible(true);
++        assertEquals(View.VISIBLE, layer.lookLayerForTest().getVisibility());
++    }
++
++    @Test
++    public void hidingOverlayReleasesHeldLookButton() {
++        layer.setLookButton(1);
++        layer.setLookMode(true);
++        layout();
++        sink.events.clear();
++        assertTrue(dispatchAt(10f, 380f, MotionEvent.ACTION_DOWN, 1000L));
++        assertEquals("mouse 1 down", sink.events.get(0));
++        layer.setOverlayVisible(false);
++        assertEquals("PiP/隐藏时释放视角层按住的鼠标键", 1, sink.count("mouse 1 up"));
++        assertEquals(View.GONE, layer.lookLayerForTest().getVisibility());
++    }
++
++    @Test
++    public void releaseAllAndReleaseLookBothReleaseHeldLookButton() {
++        layer.setLookButton(2);
++        layer.setLookMode(true);
++        layout();
++        sink.events.clear();
++        assertTrue(dispatchAt(10f, 380f, MotionEvent.ACTION_DOWN, 1000L));
++        assertEquals("mouse 2 down", sink.events.get(0));
++        layer.releaseAll();
++        assertEquals(1, sink.count("mouse 2 up"));
++        assertEquals("重复释放幂等", 1, sink.count("mouse 2 up"));
++
++        assertTrue(dispatchAt(10f, 380f, MotionEvent.ACTION_DOWN, 2000L));
++        layer.releaseLook();
++        assertEquals(2, sink.count("mouse 2 down"));
++        assertEquals(2, sink.count("mouse 2 up"));
++    }
++
++    @Test
++    public void lookConfigIsClampedAndStored() {
++        layer.setLookSensitivity(80);
++        layer.setLookButton(2);
++        layer.setLookTapClick(false);
++        assertEquals(80, layer.lookSensitivity());
++        assertEquals(2, layer.lookButton());
++        assertFalse(layer.lookTapClick());
++        VkPlanStore reopened = new VkPlanStore(prefs);
++        assertEquals("灵敏度持久化", 80, reopened.lookSensitivity());
++        assertEquals("按住键持久化", 2, reopened.lookButton());
++        assertFalse("点按左键持久化", reopened.lookTapClick());
++
++        layer.setLookSensitivity(0);
++        assertEquals(1, layer.lookSensitivity());
++        layer.setLookSensitivity(500);
++        assertEquals(100, layer.lookSensitivity());
++        layer.setLookButton(-3);
++        assertEquals(0, layer.lookButton());
++        layer.setLookButton(99);
++        assertEquals(3, layer.lookButton());
++    }
++
++    @Test
++    public void lookStatusUsesShortTexts() {
++        assertEquals("视角移动 · 关", layer.lookStatus());
++        layer.setLookMode(true);
++        assertEquals("全屏滑动转视角", layer.lookStatus());
++    }
++
++    @Test
++    public void detachRemovesLookLayer() {
++        VkLookLayer look = layer.lookLayerForTest();
++        assertNotNull(look);
++        layer.detach();
++        assertNull("detach 后不再持有视角层", layer.lookLayerForTest());
++        assertNull("视角层已从父容器移除", look.getParent());
++        assertFalse(layer.attachedForTest());
++
++        layer.attach();
++        layout();
++        assertNotNull("重新 attach 仍会创建视角层", layer.lookLayerForTest());
++    }
+ }
+diff --git a/app/src/test/java/com/limelight/poca/vk/VkLookLayerTest.java b/app/src/test/java/com/limelight/poca/vk/VkLookLayerTest.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..6df77526032566cc5a427a09edb2f5dffabba8e2
+--- /dev/null
++++ b/app/src/test/java/com/limelight/poca/vk/VkLookLayerTest.java
+@@ -0,0 +1,409 @@
++package com.limelight.poca.vk;
++
++import android.app.Activity;
++import android.app.Application;
++import android.content.Context;
++import android.view.MotionEvent;
++import android.view.View;
++import android.view.ViewConfiguration;
++
++import org.junit.After;
++import org.junit.Before;
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.Robolectric;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.android.controller.ActivityController;
++import org.robolectric.annotation.Config;
++
++import java.util.ArrayList;
++import java.util.List;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertTrue;
++
++/**
++ * 全屏视角移动层（v3）回归：轻点=左键单击、拖动=灵敏度缩放后的相对鼠标（带小数余量）、
++ * 按住鼠标键 down/up、超过 touchSlop 或超时不点击、CANCEL 只释放、第二指忽略、
++ * setActive(false)/release() 后不再发事件。
++ */
++@RunWith(RobolectricTestRunner.class)
++@Config(sdk = 28, application = Application.class)
++public class VkLookLayerTest {
++
++    /** 记录视角层的 look/mouse 回调。 */
++    static final class Recorder implements VkLookLayer.Listener {
++        final List<String> events = new ArrayList<>();
++
++        @Override public void look(int dx, int dy) {
++            events.add("look " + dx + "," + dy);
++        }
++
++        @Override public void mouse(int button, boolean down) {
++            events.add("mouse " + button + (down ? " down" : " up"));
++        }
++
++        List<String> of(String prefix) {
++            List<String> out = new ArrayList<>();
++            for (String event : events) if (event.startsWith(prefix)) out.add(event);
++            return out;
++        }
++
++        int count(String exact) {
++            int n = 0;
++            for (String event : events) if (event.equals(exact)) n++;
++            return n;
++        }
++    }
++
++    private ActivityController<Activity> owner;
++    private Context context;
++    private Recorder recorder;
++    private VkLookLayer layer;
++    private int slop;
++
++    @Before
++    public void setUp() {
++        owner = Robolectric.buildActivity(Activity.class).setup();
++        context = owner.get();
++        slop = ViewConfiguration.get(context).getScaledTouchSlop();
++        recorder = new Recorder();
++        layer = new VkLookLayer(context, recorder);
++    }
++
++    @After
++    public void tearDown() {
++        layer.setActive(false);
++        owner.pause().stop().destroy();
++    }
++
++    // ---- 触摸注入（直接派给视角层；坐标是层内坐标） ----
++
++    private boolean dispatch(int action, float x, float y, long eventTime) {
++        MotionEvent event = MotionEvent.obtain(1000L, eventTime, action, x, y, 0);
++        try {
++            return layer.dispatchTouchEvent(event);
++        } finally {
++            event.recycle();
++        }
++    }
++
++    private void down(float x, float y) {
++        assertTrue(dispatch(MotionEvent.ACTION_DOWN, x, y, 1000L));
++    }
++
++    private void move(float x, float y, long eventTime) {
++        assertTrue(dispatch(MotionEvent.ACTION_MOVE, x, y, eventTime));
++    }
++
++    private void up(float x, float y, long eventTime) {
++        assertTrue(dispatch(MotionEvent.ACTION_UP, x, y, eventTime));
++    }
++
++    private void cancel(float x, float y, long eventTime) {
++        assertTrue(dispatch(MotionEvent.ACTION_CANCEL, x, y, eventTime));
++    }
++
++    /** 两指事件：第一指 id=0，第二指 id=1。 */
++    private static MotionEvent twoPointers(long downTime, long eventTime, int action,
++                                           float x0, float y0, float x1, float y1) {
++        MotionEvent.PointerProperties[] properties = new MotionEvent.PointerProperties[2];
++        MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[2];
++        for (int i = 0; i < 2; i++) {
++            properties[i] = new MotionEvent.PointerProperties();
++            properties[i].id = i;
++            properties[i].toolType = MotionEvent.TOOL_TYPE_FINGER;
++            coords[i] = new MotionEvent.PointerCoords();
++            coords[i].pressure = 1f;
++            coords[i].size = 1f;
++        }
++        coords[0].x = x0;
++        coords[0].y = y0;
++        coords[1].x = x1;
++        coords[1].y = y1;
++        return MotionEvent.obtain(downTime, eventTime, action, 2, properties, coords,
++                0, 0, 1f, 1f, 0, 0, 0, 0);
++    }
++
++    private boolean dispatchTwo(int action, float x0, float y0, float x1, float y1,
++                                long eventTime) {
++        MotionEvent event = twoPointers(1000L, eventTime, action, x0, y0, x1, y1);
++        try {
++            return layer.dispatchTouchEvent(event);
++        } finally {
++            event.recycle();
++        }
++    }
++
++    // ---- 激活与生命周期 ----
++
++    @Test
++    public void inactiveLayerIgnoresTouches() {
++        assertEquals(View.GONE, layer.getVisibility());
++        assertFalse(layer.active());
++        assertFalse("未激活时不消费触摸", dispatch(MotionEvent.ACTION_DOWN, 100, 100, 1000L));
++        assertTrue(recorder.events.isEmpty());
++    }
++
++    @Test
++    public void setActiveControlsVisibilityAndIsIdempotent() {
++        layer.setActive(true);
++        assertTrue(layer.active());
++        assertEquals(View.VISIBLE, layer.getVisibility());
++        layer.setActive(true);
++        assertEquals(View.VISIBLE, layer.getVisibility());
++        layer.setActive(false);
++        assertFalse(layer.active());
++        assertEquals(View.GONE, layer.getVisibility());
++    }
++
++    @Test
++    public void setActiveFalseMidGestureReleasesWithoutFurtherEvents() {
++        layer.setLookButton(1);
++        layer.setActive(true);
++        down(100, 100);
++        move(140, 100, 1010L);
++        assertEquals("mouse 1 down", recorder.events.get(0));
++        assertEquals("look 40,0", recorder.events.get(1));
++
++        layer.setActive(false);
++        assertEquals(1, recorder.count("mouse 1 up"));
++        int before = recorder.events.size();
++        // 层已 GONE：后续 move/up 不再产生事件。
++        dispatch(MotionEvent.ACTION_MOVE, 200, 100, 1020L);
++        dispatch(MotionEvent.ACTION_UP, 200, 100, 1030L);
++        assertEquals(before, recorder.events.size());
++    }
++
++    @Test
++    public void releaseIsIdempotentAndStopsEvents() {
++        layer.setLookButton(3);
++        layer.setActive(true);
++        down(100, 100);
++        assertEquals(1, recorder.count("mouse 3 down"));
++        layer.release();
++        layer.release();
++        assertEquals("重复 release 只发一次 up", 1, recorder.count("mouse 3 up"));
++        int before = recorder.events.size();
++        move(160, 100, 1010L);
++        up(160, 100, 1020L);
++        assertEquals(before, recorder.events.size());
++    }
++
++    // ---- 轻点 ----
++
++    @Test
++    public void lightTapSendsLeftClick() {
++        layer.setActive(true);
++        down(100, 100);
++        up(100, 100, 1050L);
++        assertEquals(2, recorder.events.size());
++        assertEquals("mouse 1 down", recorder.events.get(0));
++        assertEquals("mouse 1 up", recorder.events.get(1));
++    }
++
++    @Test
++    public void slowTapDoesNotClick() {
++        layer.setActive(true);
++        down(100, 100);
++        up(100, 100, 1000L + VkLookLayer.TAP_TIMEOUT_MS + 100L);
++        assertTrue("超时不算轻点", recorder.of("mouse ").isEmpty());
++    }
++
++    @Test
++    public void movingBeyondTouchSlopDoesNotClick() {
++        layer.setActive(true);
++        down(100, 100);
++        move(100 + slop + 5f, 100, 1010L);
++        up(100 + slop + 5f, 100, 1020L);
++        assertTrue("超过 touchSlop 视为视角拖动，不点击", recorder.of("mouse ").isEmpty());
++        assertEquals(1, recorder.of("look ").size());
++    }
++
++    @Test
++    public void tapClickCanBeDisabled() {
++        layer.setTapClick(false);
++        layer.setActive(true);
++        down(100, 100);
++        up(100, 100, 1050L);
++        assertTrue(recorder.events.isEmpty());
++    }
++
++    @Test
++    public void tapWithLeftLookButtonIsSingleLeftClick() {
++        layer.setLookButton(1);
++        layer.setActive(true);
++        down(100, 100);
++        up(100, 100, 1050L);
++        // 左键按住模式下轻点就是一次左键单击，不应再补一次左键（否则变双击）。
++        assertEquals(2, recorder.events.size());
++        assertEquals("mouse 1 down", recorder.events.get(0));
++        assertEquals("mouse 1 up", recorder.events.get(1));
++    }
++
++    @Test
++    public void tapWithRightLookButtonClicksThatButtonOnly() {
++        layer.setLookButton(2);
++        layer.setActive(true);
++        down(100, 100);
++        up(100, 100, 1050L);
++        // 右键按住模式下轻点是右键单击，不额外补左键。
++        assertEquals(2, recorder.events.size());
++        assertEquals("mouse 2 down", recorder.events.get(0));
++        assertEquals("mouse 2 up", recorder.events.get(1));
++    }
++
++    // ---- 拖动与灵敏度 ----
++
++    @Test
++    public void dragSendsScaledLookAtDefaultSensitivity() {
++        layer.setActive(true);
++        down(100, 100);
++        move(140, 90, 1010L);
++        assertEquals("look 40,-10", recorder.of("look ").get(0));
++        assertTrue("默认不按鼠标键", recorder.of("mouse ").isEmpty());
++        up(140, 90, 1020L);
++    }
++
++    @Test
++    public void slowSensitivityScalesMovementDown() {
++        layer.setSensitivity(25);
++        layer.setActive(true);
++        down(100, 100);
++        move(140, 100, 1010L);
++        assertEquals("look 20,0", recorder.of("look ").get(0));
++        up(140, 100, 1020L);
++    }
++
++    @Test
++    public void fastSensitivityScalesMovementUp() {
++        layer.setSensitivity(100);
++        layer.setActive(true);
++        down(100, 100);
++        move(140, 100, 1010L);
++        assertEquals("look 80,0", recorder.of("look ").get(0));
++        up(140, 100, 1020L);
++    }
++
++    @Test
++    public void fractionalRemainderAccumulatesAcrossMoves() {
++        layer.setSensitivity(25);
++        layer.setActive(true);
++        down(100, 100);
++        move(101, 100, 1010L);
++        assertTrue("半像素余量先攒着", recorder.of("look ").isEmpty());
++        move(102, 100, 1020L);
++        assertEquals("look 1,0", recorder.of("look ").get(0));
++        move(103, 100, 1030L);
++        move(104, 100, 1040L);
++        assertEquals(2, recorder.of("look ").size());
++        assertEquals("look 1,0", recorder.of("look ").get(1));
++        up(104, 100, 1050L);
++    }
++
++    @Test
++    public void sensitivityIsClampedToRange() {
++        layer.setSensitivity(0);
++        layer.setActive(true);
++        down(100, 100);
++        move(150, 100, 1010L);
++        assertEquals("灵敏度下限 1：50px 只转 1px", "look 1,0", recorder.of("look ").get(0));
++        up(150, 100, 1020L);
++
++        recorder.events.clear();
++        layer.setSensitivity(500);
++        down(200, 200);
++        move(240, 200, 2010L);
++        assertEquals("灵敏度上限 100：40px 转 80px", "look 80,0", recorder.of("look ").get(0));
++        up(240, 200, 2020L);
++    }
++
++    // ---- 按住鼠标键 ----
++
++    @Test
++    public void lookButtonHeldAcrossDrag() {
++        layer.setLookButton(1);
++        layer.setActive(true);
++        down(100, 100);
++        assertEquals("mouse 1 down", recorder.events.get(0));
++        move(140, 90, 1010L);
++        assertEquals("look 40,-10", recorder.events.get(1));
++        up(140, 90, 1020L);
++        assertEquals("mouse 1 up", recorder.events.get(2));
++        assertTrue("拖动过就不补点击", recorder.events.size() == 3);
++    }
++
++    @Test
++    public void lookButtonRightAndMiddleMapToMouseButtons() {
++        layer.setLookButton(2);
++        layer.setActive(true);
++        down(100, 100);
++        cancel(100, 100, 1010L);
++        assertEquals(1, recorder.count("mouse 2 down"));
++        assertEquals(1, recorder.count("mouse 2 up"));
++
++        recorder.events.clear();
++        layer.setLookButton(3);
++        down(100, 100);
++        up(100, 100, 1030L);
++        assertEquals(1, recorder.count("mouse 3 down"));
++        assertEquals(1, recorder.count("mouse 3 up"));
++    }
++
++    @Test
++    public void lookButtonOutOfRangeClampsToMiddle() {
++        layer.setLookButton(99);
++        layer.setActive(true);
++        down(100, 100);
++        cancel(100, 100, 1010L);
++        assertEquals(1, recorder.count("mouse 3 down"));
++        assertEquals(1, recorder.count("mouse 3 up"));
++    }
++
++    @Test
++    public void cancelReleasesHeldButtonWithoutClick() {
++        layer.setLookButton(1);
++        layer.setActive(true);
++        down(100, 100);
++        cancel(100, 100, 1010L);
++        assertTrue("CANCEL 只释放", recorder.of("mouse 1 ").size() == 2);
++        assertEquals("mouse 1 down", recorder.events.get(0));
++        assertEquals("mouse 1 up", recorder.events.get(1));
++        assertTrue("CANCEL 不改变激活状态", layer.active());
++    }
++
++    @Test
++    public void afterCancelNewGestureStartsClean() {
++        layer.setTapClick(false);
++        layer.setLookButton(1);
++        layer.setActive(true);
++        down(100, 100);
++        cancel(100, 100, 1010L);
++        down(300, 300);
++        assertEquals(2, recorder.count("mouse 1 down"));
++        up(300, 300, 1030L);
++        assertEquals(2, recorder.count("mouse 1 up"));
++    }
++
++    // ---- 多指 ----
++
++    @Test
++    public void secondPointerIsIgnored() {
++        layer.setActive(true);
++        down(100, 100);
++        int pointerDown = MotionEvent.ACTION_POINTER_DOWN
++                | (1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT);
++        assertTrue(dispatchTwo(pointerDown, 100, 100, 400, 300, 1010L));
++        // 第二指大幅滑动、第一指不动：不产生视角位移。
++        dispatchTwo(MotionEvent.ACTION_MOVE, 100, 100, 420, 320, 1020L);
++        assertTrue(recorder.of("look ").isEmpty());
++        int pointerUp = MotionEvent.ACTION_POINTER_UP
++                | (1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT);
++        dispatchTwo(pointerUp, 100, 100, 420, 320, 1030L);
++        assertTrue("第二指抬起不影响第一指", recorder.of("look ").isEmpty());
++        move(160, 100, 1040L);
++        assertEquals("look 60,0", recorder.of("look ").get(0));
++        up(160, 100, 1050L);
++    }
++}
+diff --git a/app/src/test/java/com/limelight/poca/vk/VkPlanStoreTest.java b/app/src/test/java/com/limelight/poca/vk/VkPlanStoreTest.java
+index 439c9e4d9feb04991b1002db099eb984323bf5f5..a847f84f6dde78a127a9d1aba3aeb464cdfd1830 100644
+--- a/app/src/test/java/com/limelight/poca/vk/VkPlanStoreTest.java
++++ b/app/src/test/java/com/limelight/poca/vk/VkPlanStoreTest.java
+@@ -57,7 +57,8 @@ public class VkPlanStoreTest {
+         List<VkPlan> plans = store.plans();
+         assertEquals(1, plans.size());
+         assertEquals(VkPlan.DEFAULT_NAME, plans.get(0).name);
+-        assertEquals(16, plans.get(0).keys.size());
++        // v3：默认方案去掉视角盘，回到 15 键。
++        assertEquals(15, plans.get(0).keys.size());
+         // 默认方案已经写回偏好，后续实例不需要再猜。
+         List<VkPlan> reread = VkPlan.parsePlans(prefs.getString(VkPlanStore.KEY_PLANS, ""));
+         assertEquals(1, reread.size());
+@@ -346,6 +347,143 @@ public class VkPlanStoreTest {
+         assertFalse(store.enabled());
+     }
+ 
++    // ---- 视角移动偏好（v3 全屏模式；全局设置，不进方案 JSON）----
++
++    @Test
++    public void lookPreferenceKeysAndDefaultsAreStable() {
++        // 键名是与 WS-B 界面层/文档共享的持久化契约，别改名。
++        assertEquals("look_mode", VkPlanStore.KEY_LOOK_MODE);
++        assertEquals("look_sensitivity", VkPlanStore.KEY_LOOK_SENSITIVITY);
++        assertEquals("look_button", VkPlanStore.KEY_LOOK_BUTTON);
++        assertEquals("look_tap_click", VkPlanStore.KEY_LOOK_TAP_CLICK);
++
++        assertFalse("视角移动默认关", store.lookMode());
++        assertEquals(50, store.lookSensitivity());
++        assertEquals(0, store.lookButton());
++        assertTrue("轻点默认当左键单击", store.lookTapClick());
++    }
++
++    @Test
++    public void lookModePersistsAcrossStoreInstances() {
++        store.setLookMode(true);
++        assertTrue(new VkPlanStore(prefs).lookMode());
++        assertTrue(prefs.getBoolean(VkPlanStore.KEY_LOOK_MODE, false));
++        store.setLookMode(false);
++        assertFalse(new VkPlanStore(prefs).lookMode());
++    }
++
++    @Test
++    public void lookSensitivityPersistsAcrossStoreInstances() {
++        store.setLookSensitivity(75);
++        assertEquals(75, new VkPlanStore(prefs).lookSensitivity());
++        assertEquals(75, prefs.getInt(VkPlanStore.KEY_LOOK_SENSITIVITY, -1));
++    }
++
++    @Test
++    public void lookButtonPersistsAcrossStoreInstances() {
++        store.setLookButton(3);
++        assertEquals(3, store.lookButton());
++        assertEquals(3, new VkPlanStore(prefs).lookButton());
++        assertEquals(3, prefs.getInt(VkPlanStore.KEY_LOOK_BUTTON, -1));
++    }
++
++    @Test
++    public void lookTapClickPersistsAcrossStoreInstances() {
++        store.setLookTapClick(false);
++        assertFalse(new VkPlanStore(prefs).lookTapClick());
++        store.setLookTapClick(true);
++        assertTrue(new VkPlanStore(prefs).lookTapClick());
++    }
++
++    @Test
++    public void lookSensitivityIsClampedOnSet() {
++        store.setLookSensitivity(0);
++        assertEquals(VkPlanStore.MIN_LOOK_SENSITIVITY, store.lookSensitivity());
++        store.setLookSensitivity(-40);
++        assertEquals(VkPlanStore.MIN_LOOK_SENSITIVITY, store.lookSensitivity());
++        store.setLookSensitivity(101);
++        assertEquals(VkPlanStore.MAX_LOOK_SENSITIVITY, store.lookSensitivity());
++        store.setLookSensitivity(100000);
++        assertEquals(VkPlanStore.MAX_LOOK_SENSITIVITY, store.lookSensitivity());
++        store.setLookSensitivity(25);
++        assertEquals(25, store.lookSensitivity());
++        store.setLookSensitivity(100);
++        assertEquals(100, store.lookSensitivity());
++    }
++
++    @Test
++    public void lookSensitivityClampsOutOfRangeStoredValue() {
++        prefs.edit().putInt(VkPlanStore.KEY_LOOK_SENSITIVITY, 0).commit();
++        assertEquals(VkPlanStore.MIN_LOOK_SENSITIVITY, store.lookSensitivity());
++        prefs.edit().putInt(VkPlanStore.KEY_LOOK_SENSITIVITY, 999).commit();
++        assertEquals(VkPlanStore.MAX_LOOK_SENSITIVITY, store.lookSensitivity());
++        prefs.edit().putInt(VkPlanStore.KEY_LOOK_SENSITIVITY, 50).commit();
++        assertEquals(50, store.lookSensitivity());
++    }
++
++    @Test
++    public void lookButtonIsClampedOnSet() {
++        store.setLookButton(-3);
++        assertEquals(VkPlanStore.MIN_LOOK_BUTTON, store.lookButton());
++        store.setLookButton(4);
++        assertEquals(VkPlanStore.MAX_LOOK_BUTTON, store.lookButton());
++        store.setLookButton(2);
++        assertEquals(2, store.lookButton());
++        store.setLookButton(0);
++        assertEquals(0, store.lookButton());
++    }
++
++    @Test
++    public void lookButtonClampsOutOfRangeStoredValue() {
++        prefs.edit().putInt(VkPlanStore.KEY_LOOK_BUTTON, -7).commit();
++        assertEquals(VkPlanStore.MIN_LOOK_BUTTON, store.lookButton());
++        prefs.edit().putInt(VkPlanStore.KEY_LOOK_BUTTON, 42).commit();
++        assertEquals(VkPlanStore.MAX_LOOK_BUTTON, store.lookButton());
++    }
++
++    @Test
++    public void lookPreferencesSurviveResetDefaults() {
++        store.setLookMode(true);
++        store.setLookSensitivity(25);
++        store.setLookButton(1);
++        store.setLookTapClick(false);
++        store.plans();
++        store.resetDefaults();
++        assertTrue("恢复默认方案不应关掉视角移动", store.lookMode());
++        assertEquals(25, store.lookSensitivity());
++        assertEquals(1, store.lookButton());
++        assertFalse(store.lookTapClick());
++    }
++
++    @Test
++    public void lookPreferencesStayOutOfPlanJson() {
++        store.plans();
++        store.setLookMode(true);
++        store.setLookSensitivity(80);
++        store.setLookButton(2);
++        store.setLookTapClick(false);
++        String json = prefs.getString(VkPlanStore.KEY_PLANS, "");
++        // 视角移动是全局偏好：方案 JSON 里不应出现这些字段（默认方案也不含 mouse_look 键）。
++        assertFalse(json.contains(VkPlanStore.KEY_LOOK_MODE));
++        assertFalse(json.contains(VkPlanStore.KEY_LOOK_SENSITIVITY));
++        assertFalse(json.contains("mouse_look"));
++        assertTrue(store.lookMode());
++        assertEquals(80, store.lookSensitivity());
++        assertEquals(2, store.lookButton());
++        assertFalse(store.lookTapClick());
++    }
++
++    @Test
++    public void lookPreferencesAreIndependentOfEnabledSwitch() {
++        store.setEnabled(true);
++        store.setLookMode(true);
++        store.setEnabled(false);
++        assertTrue("关虚拟键位不影响视角移动偏好", store.lookMode());
++        store.setLookMode(false);
++        assertFalse(store.enabled());
++        assertFalse(store.lookMode());
++    }
++
+     @Test
+     public void activeIsNeverNullEvenWithBrokenStorage() {
+         prefs.edit().putString(VkPlanStore.KEY_PLANS, "{{{").commit();
+diff --git a/app/src/test/java/com/limelight/poca/vk/VkPlanTest.java b/app/src/test/java/com/limelight/poca/vk/VkPlanTest.java
+index 6a25a555754e5a6d43dad8ec3fa3519f398f7dd8..ff9d0121d891d8321aa0fa8da6d0183157df6e59 100644
+--- a/app/src/test/java/com/limelight/poca/vk/VkPlanTest.java
++++ b/app/src/test/java/com/limelight/poca/vk/VkPlanTest.java
+@@ -349,10 +349,11 @@ public class VkPlanTest {
+     }
+ 
+     @Test
+-    public void defaultPlanHasSixteenKeysOfExpectedTypes() {
++    public void defaultPlanHasFifteenKeysOfExpectedTypes() throws Exception {
+         VkPlan plan = VkPlan.defaultPlan();
+         assertEquals(VkPlan.DEFAULT_NAME, plan.name);
+-        assertEquals(16, plan.keys.size());
++        // v3：默认方案不再含视角盘（mouse_look），回到 15 键。
++        assertEquals(15, plan.keys.size());
+         int directions = 0;
+         int scrolls = 0;
+         int mice = 0;
+@@ -376,21 +377,20 @@ public class VkPlanTest {
+         assertEquals(1, directions);
+         assertEquals(1, scrolls);
+         assertEquals(3, mice);
+-        assertEquals(1, looks);
+-
+-        VkKey look = null;
+-        for (VkKey key : plan.keys) {
+-            if (VkKey.TYPE_LOOK.equals(key.type)) {
+-                look = key;
+-            }
+-        }
+-        assertNotNull(look);
+-        assertEquals(72f, look.relX, 0.0001f);
+-        assertEquals(40f, look.relY, 0.0001f);
+-        assertEquals(34, look.radiusDp);
+-        assertEquals(50, look.sensitivity);
+-        assertEquals(VkKey.LOOK_BUTTON_NONE, look.lookButton);
+-        assertEquals("视角", look.effectiveDisplayName());
++        assertEquals("v3 起默认方案不再含视角键（改为全屏「视角移动」开关）", 0, looks);
++
++        // 旧方案的 mouse_look 解析/渲染仍保留兼容，只是不再进默认方案。
++        VkPlan legacy = VkPlan.fromJson(new JSONObject(
++                "{\"config_info\":{\"name\":\"v2 方案\"},\"virtual_keys\":["
++                        + "{\"type\":\"mouse_look\",\"label\":\"\",\"extra\":{\"sensitivity\":50,"
++                        + "\"look_button\":0},\"icon\":{\"position\":{\"rel_x\":72,\"rel_y\":40},"
++                        + "\"radius\":34}}]}"));
++        assertNotNull(legacy);
++        assertEquals(1, legacy.keys.size());
++        assertEquals(VkKey.TYPE_LOOK, legacy.keys.get(0).type);
++        assertEquals("视角", legacy.keys.get(0).effectiveDisplayName());
++        assertEquals(72f, legacy.keys.get(0).relX, 0.0001f);
++        assertEquals(34, legacy.keys.get(0).radiusDp);
+     }
+ 
+     @Test

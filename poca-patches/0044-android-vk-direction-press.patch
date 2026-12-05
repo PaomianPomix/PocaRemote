@@ -1,0 +1,89 @@
+diff --git a/app/build.gradle b/app/build.gradle
+index f2448506daf22574f7c5bd7557c66119859fa7c4..eeaf5ed2b8a26f58af6ec8382191310532787d99 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -11,8 +11,8 @@ android {
+         minSdk 21
+         targetSdk 36
+ 
+-        versionName "12.2-poca.p2p.16"
+-        versionCode = 342
++        versionName "12.2-poca.p2p.17"
++        versionCode = 343
+ 
+         // Generate native debug symbols to allow Google Play to symbolicate our native crashes
+         ndk.debugSymbolLevel = 'FULL'
+diff --git a/app/src/main/java/com/limelight/poca/vk/VirtualKeysLayer.java b/app/src/main/java/com/limelight/poca/vk/VirtualKeysLayer.java
+index c779f4387c8b692fc20c9cb939b24526cd8fc11c..23633d6b431bca19d25d5e7fda34a60fa8ec2863 100644
+--- a/app/src/main/java/com/limelight/poca/vk/VirtualKeysLayer.java
++++ b/app/src/main/java/com/limelight/poca/vk/VirtualKeysLayer.java
+@@ -622,6 +622,12 @@ public final class VirtualKeysLayer {
+             } else {
+                 float[] center = centerOf(key);
+                 runtime.down(pointerId, index, center[0], center[1], radius);
++                if (VkKey.TYPE_DIRECTION.equals(key.type)) {
++                    // 方向盘按下即判扇区：用户点/按住 W/A/S/D 字母或箭头时就应该立刻走，
++                    // 不能等到手指移动才按键（否则「按 W 没反应」）。按下的触点就是第一个
++                    // move 位置，后续 move 继续按扇区切换。
++                    runtime.move(pointerId, parentX, parentY);
++                }
+             }
+             refreshButtonStates();
+         }
+diff --git a/app/src/main/java/com/limelight/poca/vk/VkRuntime.java b/app/src/main/java/com/limelight/poca/vk/VkRuntime.java
+index 5499c72707f58eec90195f1257ef48df02c46cf2..0cd2f0e0af4d6e6d75b1ef8759abbb221f96fb14 100644
+--- a/app/src/main/java/com/limelight/poca/vk/VkRuntime.java
++++ b/app/src/main/java/com/limelight/poca/vk/VkRuntime.java
+@@ -16,7 +16,8 @@ import java.util.Map;
+  *   <li>同一 pointer 只对应一个键；重复 down 忽略；一个键已被别的 pointer 按住时再 down 忽略；</li>
+  *   <li>{@code single_key}：down 立即发键（组合键按解析顺序逐个 down），up 反序 up；
+  *       {@code press_and_lock} 时 down 只 toggle：第一次 down 后松手保持按下，第二次 down 才释放；</li>
+- *   <li>{@code direction_swipehold}：down 不按键；move 扇区变化时先释放旧扇区再按新扇区
++ *   <li>{@code direction_swipehold}：down 后由调用方立刻补一次 move（真实触点）来确定初始扇区，
++ *       所以「点住 W/A/S/D 字母/箭头不走」不会发生；扇区变化时先释放旧扇区再按新扇区
+  *       （W/A/S/D 顺序）；死区不按键；</li>
+  *   <li>{@code directional_mouse_scroll}：按手势相对按键中心的累计纵向位移换算 high-res 单位，
+  *       手指上拖 = 滚轮向上（正数）；不按鼠标键；</li>
+diff --git a/app/src/test/java/com/limelight/poca/vk/VkLayerTest.java b/app/src/test/java/com/limelight/poca/vk/VkLayerTest.java
+index f41b31c9e364e790864ab2832b73ad36d91d872c..9804dab5e8b6bd85ad9d579a619570077fd4cf24 100644
+--- a/app/src/test/java/com/limelight/poca/vk/VkLayerTest.java
++++ b/app/src/test/java/com/limelight/poca/vk/VkLayerTest.java
+@@ -721,6 +721,38 @@ public class VkLayerTest {
+                 java.util.Collections.singletonList("look 40,0"), sink.of("look "));
+     }
+ 
++    @Test
++    public void pressingDirectionPadArrowStartsWalkingImmediately() {
++        // 用户按住 W/A/S/D 字母或箭头时就应该立刻走，不能要求先拖动一下。
++        layout();
++        VkButtonView pad = button(2);
++        float[] center = pad.centerForTest();
++        float radius = pad.radiusPx();
++        float x = center[0];
++        float y = center[1] - radius * 0.6f; // 上方 W 方向，已出 0.25R 死区
++        assertTrue(dispatchAt(x, y, MotionEvent.ACTION_DOWN, 1000L));
++        assertEquals("按下 W 箭头立刻发 key down", 1, sink.count("key W down"));
++        assertEquals("只按 W 一个方向", 0, sink.count("key S down"));
++        dispatchAt(x, y, MotionEvent.ACTION_UP, 1010L);
++        assertEquals(1, sink.count("key W up"));
++    }
++
++    @Test
++    public void directionPadStillWorksWhenLookModeOn() {
++        layer.setLookMode(true);
++        layout();
++        VkButtonView pad = button(2);
++        float[] center = pad.centerForTest();
++        float radius = pad.radiusPx();
++        float x = center[0];
++        float y = center[1] + radius * 0.6f; // 下方 S 方向
++        assertTrue(dispatchAt(x, y, MotionEvent.ACTION_DOWN, 1000L));
++        assertEquals(1, sink.count("key S down"));
++        assertTrue("按键区域不触发视角", sink.of("look ").isEmpty());
++        dispatchAt(x, y, MotionEvent.ACTION_UP, 1010L);
++        assertEquals(1, sink.count("key S up"));
++    }
++
+     @Test
+     public void buttonAreaTouchIsNotRobbedByLookLayer() {
+         layer.setLookMode(true);

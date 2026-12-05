@@ -34,6 +34,15 @@ export async function ensureSunshineConf(paths, settings) {
 }
 
 /**
+ * 写入主机音频接管策略：`1` = 串流时接管音频输出（上游默认），`0` = 保留本机播放设备。
+ * Sunshine 在每次新串流开始时读取该文件；先写临时文件再原子重命名，避免读到半个值。
+ * 写入失败抛错，由调用方决定是否阻塞上线或保存。
+ */
+export async function writeAudioTakeoverPolicy(file, takeover) {
+  await writeFileAtomic(file, `${takeover === false ? '0' : '1'}\n`);
+}
+
+/**
  * 启动 Sunshine 前确保老配置里存在 native_pen_touch = true。
  * 只追加缺失的行（保留原文件所有内容与顺序），已有同名字段时不动（显式 false 视为用户选择）；
  * 配置文件不存在时什么都不做（由 ensureSunshineConf 负责生成模板）。

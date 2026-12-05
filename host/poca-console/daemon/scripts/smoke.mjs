@@ -20,7 +20,7 @@ import {
   summarizePorts,
 } from '../lib/parsers.mjs';
 import { EventStore } from '../lib/events.mjs';
-import { ensureSunshineConf, ensureSunshinePenTouch } from '../lib/bootstrap.mjs';
+import { ensureSunshineConf, ensureSunshinePenTouch, writeAudioTakeoverPolicy } from '../lib/bootstrap.mjs';
 import { readTail, runCommand } from '../lib/util.mjs';
 
 const SMOKE_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -308,6 +308,23 @@ async function runUnitChecks() {
     }
   });
 
+  await check('音频接管策略文件：1/0 原子写入且可覆盖', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poca-console-smoke-host-audio-'));
+    const file = path.join(root, 'host-audio');
+    try {
+      await writeAudioTakeoverPolicy(file, true);
+      assert.equal(fs.readFileSync(file, 'utf8'), '1\n');
+      await writeAudioTakeoverPolicy(file, false);
+      assert.equal(fs.readFileSync(file, 'utf8'), '0\n');
+      // 目录不存在时也应创建（与设置页先保存策略再写 console.json 的调用顺序一致）。
+      const nested = path.join(root, 'nested', 'host-audio');
+      await writeAudioTakeoverPolicy(nested, false);
+      assert.equal(fs.readFileSync(nested, 'utf8'), '0\n');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   await check('解析器：device.json 只暴露 service/id（不读取令牌）', () => {
     const identity = parseDeviceIdentity(
       JSON.stringify({ protected_token: FAKE_TOKEN, service: 'https://example.test', id: 25 }),
@@ -559,10 +576,15 @@ async function runServerChecks() {
     await check('GET /api/settings 字段齐全且不含令牌', async () => {
       const res = await request(port, 'GET', '/api/settings');
       assert.equal(res.status, 200);
-      for (const key of ['serverUrl', 'deviceName', 'port', 'binDir', 'consolePort', 'autoStart', 'driverSource', 'driverMirror']) {
+      for (const key of ['serverUrl', 'deviceName', 'port', 'binDir', 'consolePort', 'autoStart', 'audioTakeover', 'driverSource', 'driverMirror']) {
         assert.ok(Object.hasOwn(res.json, key), `缺少字段 ${key}`);
       }
+      assert.equal(res.json.audioTakeover, true);
       assert.ok(!JSON.stringify(res.json).includes(FAKE_TOKEN));
+      // 启动时把默认策略写入状态目录，Sunshine 每次新串流读取。
+      const policyFile = path.join(setup.state, 'host-audio');
+      assert.ok(fs.existsSync(policyFile), 'host-audio 策略文件未写入');
+      assert.equal(fs.readFileSync(policyFile, 'utf8'), '1\n');
     });
 
     await check('PUT /api/settings 校验非法值', async () => {
@@ -577,6 +599,8 @@ async function runServerChecks() {
         [{ binDir: 'relative/path' }, 'invalid_bin_dir'],
         [{ consolePort: 80 }, 'invalid_console_port'],
         [{ autoStart: 'yes' }, 'invalid_auto_start'],
+        [{ audioTakeover: 'yes' }, 'invalid_audio_takeover'],
+        [{ audioTakeover: 1 }, 'invalid_audio_takeover'],
         [{ deviceName: '' }, 'invalid_device_name'],
         [{ driverSource: 'torrent' }, 'invalid_driver_source'],
         [{ driverMirror: 'ftp://mirror.invalid/' }, 'invalid_driver_mirror'],
@@ -604,6 +628,21 @@ async function runServerChecks() {
       assert.equal(saved.deviceName, 'SMOKE-HOST');
       const state = await request(port, 'GET', '/api/state');
       assert.equal(state.json.host.name, 'SMOKE-HOST');
+    });
+
+    await check('PUT /api/settings 音频接管切换写入策略文件', async () => {
+      const policyFile = path.join(setup.state, 'host-audio');
+      const off = await request(port, 'PUT', '/api/settings', { body: { audioTakeover: false } });
+      assert.equal(off.status, 200);
+      assert.equal(off.json.audioTakeover, false);
+      assert.equal(fs.readFileSync(policyFile, 'utf8'), '0\n');
+      const again = await request(port, 'GET', '/api/settings');
+      assert.equal(again.json.audioTakeover, false);
+      // 恢复默认值，避免影响后续用例。
+      const on = await request(port, 'PUT', '/api/settings', { body: { audioTakeover: true } });
+      assert.equal(on.status, 200);
+      assert.equal(on.json.audioTakeover, true);
+      assert.equal(fs.readFileSync(policyFile, 'utf8'), '1\n');
     });
 
     await check('GET /api/driver 返回驱动契约快照', async () => {

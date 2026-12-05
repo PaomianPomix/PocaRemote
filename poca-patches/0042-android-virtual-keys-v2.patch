@@ -1,0 +1,4165 @@
+diff --git a/app/build.gradle b/app/build.gradle
+index c112e17e10bd016af6237c01ce0e47e6664e85bd..40569815fbc5d2599884d91418546abdfdfbf5ad 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -11,8 +11,8 @@ android {
+         minSdk 21
+         targetSdk 36
+ 
+-        versionName "12.2-poca.p2p.14"
+-        versionCode = 340
++        versionName "12.2-poca.p2p.15"
++        versionCode = 341
+ 
+         // Generate native debug symbols to allow Google Play to symbolicate our native crashes
+         ndk.debugSymbolLevel = 'FULL'
+diff --git a/app/src/main/java/com/limelight/Game.java b/app/src/main/java/com/limelight/Game.java
+index bce9c3ddc97abf42cc864982595bfdec6e9a015d..833496980ae364465ed77c986d358cf5529c4270 100644
+--- a/app/src/main/java/com/limelight/Game.java
++++ b/app/src/main/java/com/limelight/Game.java
+@@ -2652,6 +2652,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+                     @Override public void scroll(int vertical, int horizontal) {
+                         sendVirtualScroll(vertical, horizontal);
+                     }
++
++                    @Override public void look(int dx, int dy) {
++                        sendVirtualLook(dx, dy);
++                    }
+                 });
+         virtualKeys.attach();
+         syncVirtualKeysBounds();
+@@ -2813,6 +2817,13 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+         if (horizontal != 0) conn.sendMouseHighResHScroll(clampShort(horizontal));
+     }
+ 
++    /** 虚拟视角键 → 相对鼠标移动报文（只移动指针，不改绝对位置）；位移按 short 钳制。 */
++    private void sendVirtualLook(int dx, int dy) {
++        if (!connected || conn == null) return;
++        if (dx == 0 && dy == 0) return;
++        conn.sendMouseMove(clampShort(dx), clampShort(dy));
++    }
++
+     private boolean trackpadActiveForOverlays() {
+         return trackpad != null && trackpad.mouseEnabled();
+     }
+diff --git a/app/src/main/java/com/limelight/poca/vk/VirtualKeysLayer.java b/app/src/main/java/com/limelight/poca/vk/VirtualKeysLayer.java
+index 58d96e827e2603d345f4a119c984e0c96a6e166f..393063403b7c5dd875d13a2f163fab6c945a7f51 100644
+--- a/app/src/main/java/com/limelight/poca/vk/VirtualKeysLayer.java
++++ b/app/src/main/java/com/limelight/poca/vk/VirtualKeysLayer.java
+@@ -36,6 +36,9 @@ public final class VirtualKeysLayer {
+         void mouse(int button, boolean down);
+ 
+         void scroll(int vertical, int horizontal);
++
++        /** 视角键的相对鼠标移动（像素，右/下为正）；由 Game 转成 sendMouseMove。 */
++        void look(int dx, int dy);
+     }
+ 
+     /** 编辑状态回调：选中变化、工作方案变化（VkEditorBar/上层状态行用）。 */
+@@ -93,6 +96,10 @@ public final class VirtualKeysLayer {
+             @Override public void scroll(int vertical, int horizontal) {
+                 if (sink != null) sink.scroll(vertical, horizontal);
+             }
++
++            @Override public void look(int dx, int dy) {
++                if (sink != null) sink.look(dx, dy);
++            }
+         });
+         plan = store != null ? store.active() : VkDefaults.defaultPlan();
+         enabled = store != null && store.enabled();
+@@ -112,10 +119,12 @@ public final class VirtualKeysLayer {
+         if (attached) return;
+         attached = true;
+         editor = new VkEditorBar(activity, this, this::finishEditing);
++        // 编辑条按钮放进 HorizontalScrollView，窄屏可横向滚动不挤爆；因此外层给满宽。
+         FrameLayout.LayoutParams barParams = new FrameLayout.LayoutParams(
+-                FrameLayout.LayoutParams.WRAP_CONTENT, dp(EDITOR_HEIGHT_DP),
+-                Gravity.TOP | Gravity.CENTER_HORIZONTAL);
++                FrameLayout.LayoutParams.MATCH_PARENT, dp(EDITOR_HEIGHT_DP), Gravity.TOP);
+         barParams.topMargin = dp(EDITOR_TOP_MARGIN_DP);
++        barParams.leftMargin = dp(4);
++        barParams.rightMargin = dp(4);
+         parent.addView(editor.root(), barParams);
+         editor.hide();
+         rebuildButtons();
+@@ -289,7 +298,7 @@ public final class VirtualKeysLayer {
+         if (editListener != null) editListener.onPlanChanged(plan);
+     }
+ 
+-    /** 改变选中键的半径（dp 增量，最终受 12–40 钳制）；同时把位置钳回画面内。 */
++    /** 改变选中键的半径（dp 增量，最终受 {@link VkKey#MIN_RADIUS_DP}–{@link VkKey#MAX_RADIUS_DP} 钳制）；同时把位置钳回画面内。 */
+     public void resizeSelected(int deltaDp) {
+         if (!editing || selected < 0 || selected >= plan.keys.size()) return;
+         VkKey current = plan.keys.get(selected);
+@@ -300,6 +309,29 @@ public final class VirtualKeysLayer {
+         updateKeyAt(selected, resized);
+     }
+ 
++    /**
++     * 用「编辑按键」对话框的结果替换选中键（仅编辑态有效）。
++     *
++     * <p>绑定对话框只改「发什么」（label / displayName / 行为开关 / 灵敏度 / 视角鼠标键），
++     * 所以这里强制保留当前键的 type、画面位置、半径与可见性，避免对话框把键挪走或改大小；
++     * 其余字段取传入的 key。替换后同步运行时的键快照（label 变了之后按键要发新 token），
++     * 并刷新按钮、编辑条与状态行。
++     */
++    public void replaceSelected(VkKey key) {
++        if (!editing || key == null) return;
++        int index = selected;
++        if (index < 0 || index >= plan.keys.size()) return;
++        VkKey current = plan.keys.get(index);
++        VkKey merged = new VkKey(current.type, key.label, key.displayName, key.description,
++                key.pressAndLock, key.pressCanBeDragged, key.sensitivity, key.lookButton,
++                current.relX, current.relY, current.radiusDp, current.visible);
++        updateKeyAt(index, merged);
++        // label / 灵敏度 / 视角鼠标键参与运行时判定，替换后必须更新运行时快照；编辑态
++        // 没有按住的键，setPlan 内部的 cancelAll 是幂等的。
++        runtime.setPlan(plan);
++        refreshButtonStates();
++    }
++
+     private void updateKeyAt(int index, VkKey key) {
+         if (index < 0 || index >= plan.keys.size()) return;
+         plan = plan.withKeyReplaced(index, key);
+@@ -404,7 +436,20 @@ public final class VirtualKeysLayer {
+         return plan;
+     }
+ 
+-    /** 状态行：`默认方案 · 15 键` / `编辑中 · 已选 W` / `编辑中 · 未选中`。 */
++    /** 当前选中的键（编辑态且下标有效）；否则 {@code null}。 */
++    public VkKey selectedKey() {
++        if (selected >= 0 && selected < plan.keys.size()) {
++            return plan.keys.get(selected);
++        }
++        return null;
++    }
++
++    /** 当前选中键的下标；未选中为 -1。 */
++    public int selectedIndex() {
++        return selected;
++    }
++
++    /** 状态行：`默认方案 · 16 键` / `编辑中 · 已选 W` / `编辑中 · 未选中`（键数动态取 {@code keys.size()}）。 */
+     public String status() {
+         if (editing) {
+             if (selected >= 0 && selected < plan.keys.size()) {
+@@ -435,8 +480,14 @@ public final class VirtualKeysLayer {
+             }
+             VkKey key = plan.keys.get(index);
+             float radius = VkGeometry.radiusPx(key, density, scale);
+-            float[] center = centerOf(key);
+-            runtime.down(pointerId, index, center[0], center[1], radius);
++            if (VkKey.TYPE_LOOK.equals(key.type)) {
++                // 视角键的相对位移从真实触点起算：运行时 down 会记录这个起点，
++                // 若传按键中心，按下后的第一次 move 会多出一段「手指离中心」的跳变。
++                runtime.down(pointerId, index, parentX, parentY, radius);
++            } else {
++                float[] center = centerOf(key);
++                runtime.down(pointerId, index, center[0], center[1], radius);
++            }
+             refreshButtonStates();
+         }
+ 
+@@ -510,7 +561,7 @@ public final class VirtualKeysLayer {
+     }
+ 
+     int selectedForTest() {
+-        return selected;
++        return selectedIndex();
+     }
+ 
+     VkRuntime runtimeForTest() {
+diff --git a/app/src/main/java/com/limelight/poca/vk/VkBindDialog.java b/app/src/main/java/com/limelight/poca/vk/VkBindDialog.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..32edca94b485a9713e598fe3b0a006f46fdeae73
+--- /dev/null
++++ b/app/src/main/java/com/limelight/poca/vk/VkBindDialog.java
+@@ -0,0 +1,851 @@
++package com.limelight.poca.vk;
++
++import android.app.AlertDialog;
++import android.content.Context;
++import android.graphics.Typeface;
++import android.text.TextUtils;
++import android.view.Gravity;
++import android.view.View;
++import android.view.ViewGroup;
++import android.widget.AdapterView;
++import android.widget.ArrayAdapter;
++import android.widget.Button;
++import android.widget.LinearLayout;
++import android.widget.ScrollView;
++import android.widget.Spinner;
++import android.widget.TextView;
++import android.widget.Toast;
++
++import com.limelight.poca.PocaTokens;
++
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.LinkedHashMap;
++import java.util.LinkedHashSet;
++import java.util.List;
++import java.util.Map;
++import java.util.Set;
++
++/**
++ * 「编辑按键」对话框：对 {@link VirtualKeysLayer} 当前选中的键改绑定，保存时调用
++ * {@link VirtualKeysLayer#replaceSelected(VkKey)}（保留 type/位置/半径）。
++ *
++ * <p>按类型显示不同内容：
++ * <ul>
++ *   <li>{@link VkKey#TYPE_SINGLE}：单键网格（复用 {@link VkKeyCatalog#palette()} 的常用键/
++ *       字母/数字/功能键/方向键/鼠标 token）+ 组合键构建器（Ctrl/Shift/Alt/Win 复选 chip +
++ *       主键 Spinner，实时预览）+ 行为开关（单击锁定 / 按住可拖动）；</li>
++ *   <li>{@link VkKey#TYPE_SCROLL} / {@link VkKey#TYPE_LOOK}：灵敏度 1–100 的 -/+ 调整；
++ *       视角另有「按住鼠标键：无/左键/右键/中键」；</li>
++ *   <li>{@link VkKey#TYPE_DIRECTION}：固定 W/A/S/D，只显示说明。</li>
++ * </ul>
++ *
++ * <p>组合键规则抽成包内静态方法（{@link #comboTokens} / {@link #comboLabel}）便于单测：
++ * 2–{@link VkKey#MAX_COMBO} 个键；修饰键顺序固定 CTRL,SHIFT,ALT,META + 主键；不允许重复；
++ * 主键不能是修饰键或鼠标键。
++ */
++public final class VkBindDialog {
++
++    /** 组合键主键候选（规范 token）。 */
++    private static final String[] MAIN_KEY_TOKENS = {
++            "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
++            "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z",
++            "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
++            "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
++            "ESCAPE", "TAB", "SPACE", "ENTER", "BACKSPACE", "DELETE",
++            "ARROW_UP", "ARROW_DOWN", "ARROW_LEFT", "ARROW_RIGHT",
++            "HOME", "END", "PAGE_UP", "PAGE_DOWN", "INSERT",
++            "MINUS", "EQUALS", "COMMA", "PERIOD", "SLASH", "SEMICOLON",
++            "APOSTROPHE", "GRAVE", "LEFT_BRACKET", "RIGHT_BRACKET", "BACKSLASH"
++    };
++
++    /** 新增自定义组合键确认回调：参数是规范 token 串（如 {@code CTRL_LEFT+SHIFT_LEFT+S}）。 */
++    public interface ComboConfirm {
++        void onConfirmed(String label);
++    }
++
++    private static final int MAX_PER_ROW = 6;
++    private static final int SENSITIVITY_STEP = 5;
++
++    private final Context context;
++    private final VirtualKeysLayer layer;
++    private AlertDialog dialog;
++
++    private VkKey editing;
++    private String singleToken = "";
++    private boolean chipCtrl;
++    private boolean chipShift;
++    private boolean chipAlt;
++    private boolean chipWin;
++    private String mainToken = "S";
++    private boolean pressAndLock;
++    private boolean pressCanBeDragged;
++    private int sensitivity;
++    private int lookButton;
++
++    private final List<Button> singleButtons = new ArrayList<>();
++    private final Map<Button, String> singleTokenByButton = new LinkedHashMap<>();
++    private Button chipButtonCtrl;
++    private Button chipButtonShift;
++    private Button chipButtonAlt;
++    private Button chipButtonWin;
++    private TextView previewText;
++    private TextView sensitivityValue;
++    private final List<Button> lookButtons = new ArrayList<>();
++    private Spinner mainSpinner;
++    private boolean spinnerReady;
++
++    public VkBindDialog(Context context, VirtualKeysLayer layer) {
++        this.context = context;
++        this.layer = layer;
++        VkKey key = layer != null ? layer.selectedKey() : null;
++        editing = key != null ? key : new VkKey(VkKey.TYPE_SINGLE, "", "", "",
++                false, false, VkKey.DEFAULT_SENSITIVITY, 0, 50f, 50f,
++                VkKey.DEFAULT_RADIUS_DP, true);
++        initFromKey(editing);
++    }
++
++    /** 当前编辑的目标键（layer 打开时选中的键）。 */
++    VkKey editing() {
++        return editing;
++    }
++
++    private void initFromKey(VkKey key) {
++        this.sensitivity = key.sensitivity;
++        this.lookButton = key.lookButton;
++        this.pressAndLock = key.pressAndLock;
++        this.pressCanBeDragged = key.pressCanBeDragged;
++        if (VkKey.TYPE_SINGLE.equals(key.type)) {
++            List<String> parts = VkKeyCatalog.comboParts(key.label);
++            if (parts.size() >= 2) {
++                for (int i = 0; i < parts.size() - 1; i++) {
++                    int slot = modifierSlot(parts.get(i));
++                    if (slot == 0) chipCtrl = true;
++                    else if (slot == 1) chipShift = true;
++                    else if (slot == 2) chipAlt = true;
++                    else if (slot == 3) chipWin = true;
++                }
++                String candidate = parts.get(parts.size() - 1);
++                if (isValidMainToken(candidate)) mainToken = VkKeyCatalog.normalize(candidate);
++            } else if (parts.size() == 1) {
++                singleToken = parts.get(0);
++            }
++        }
++    }
++
++    // ---- 组合键规则（纯函数，可单测） ----
++
++    /** 是否修饰键 token（已归一或未归一都接受）。 */
++    static boolean isModifierToken(String token) {
++        return modifierSlot(token) >= 0;
++    }
++
++    /** 修饰键槽位：0=Ctrl 1=Shift 2=Alt 3=Win，非修饰键 -1。 */
++    static int modifierSlot(String token) {
++        String t = VkKeyCatalog.normalize(token);
++        switch (t) {
++            case "CTRL_LEFT":
++            case "CTRL_RIGHT":
++                return 0;
++            case "SHIFT_LEFT":
++            case "SHIFT_RIGHT":
++                return 1;
++            case "ALT_LEFT":
++            case "ALT_RIGHT":
++                return 2;
++            case "META_LEFT":
++            case "META_RIGHT":
++                return 3;
++            default:
++                return -1;
++        }
++    }
++
++    /** 主键是否合法：能解析出键盘键、不是鼠标键、不是修饰键。 */
++    static boolean isValidMainToken(String token) {
++        String t = VkKeyCatalog.normalize(token);
++        if (t.isEmpty()) return false;
++        if (VkKeyCatalog.isMouseToken(t)) return false;
++        if (isModifierToken(t)) return false;
++        return VkKeyCatalog.androidKeyCode(t) != 0;
++    }
++
++    /** 组合键主键候选（规范 token 的只读列表，供 Spinner 使用）。 */
++    static List<String> mainKeyTokens() {
++        List<String> tokens = new ArrayList<>(MAIN_KEY_TOKENS.length);
++        Collections.addAll(tokens, MAIN_KEY_TOKENS);
++        return Collections.unmodifiableList(tokens);
++    }
++
++    /**
++     * 组合键 token 列表（按固定顺序 CTRL,SHIFT,ALT,META + 主键）。
++     * 非法返回空列表：没有任何修饰键、主键不合法、总键数不在 2–{@link VkKey#MAX_COMBO}、
++     * 或出现重复 token。
++     */
++    static List<String> comboTokens(boolean ctrl, boolean shift, boolean alt, boolean win,
++                                    String mainToken) {
++        List<String> tokens = new ArrayList<>();
++        if (ctrl) tokens.add("CTRL_LEFT");
++        if (shift) tokens.add("SHIFT_LEFT");
++        if (alt) tokens.add("ALT_LEFT");
++        if (win) tokens.add("META_LEFT");
++        if (!isValidMainToken(mainToken)) return Collections.emptyList();
++        tokens.add(VkKeyCatalog.normalize(mainToken));
++        if (tokens.size() < 2 || tokens.size() > VkKey.MAX_COMBO) return Collections.emptyList();
++        Set<String> unique = new LinkedHashSet<>(tokens);
++        if (unique.size() != tokens.size()) return Collections.emptyList();
++        return Collections.unmodifiableList(new ArrayList<>(unique));
++    }
++
++    /** 组合键显示 label（如 {@code Ctrl+Shift+S}）；非法返回空串。 */
++    static String comboLabel(boolean ctrl, boolean shift, boolean alt, boolean win,
++                             String mainToken) {
++        List<String> tokens = comboTokens(ctrl, shift, alt, win, mainToken);
++        if (tokens.isEmpty()) return "";
++        StringBuilder out = new StringBuilder();
++        for (String token : tokens) {
++            if (out.length() > 0) out.append('+');
++            out.append(VkKeyCatalog.displayName(token));
++        }
++        return out.toString();
++    }
++
++    /** 组合键存进 VkKey.label 的串（规范 token 用 + 连接）；非法返回空串。 */
++    static String comboStorageLabel(boolean ctrl, boolean shift, boolean alt, boolean win,
++                                    String mainToken) {
++        List<String> tokens = comboTokens(ctrl, shift, alt, win, mainToken);
++        if (tokens.isEmpty()) return "";
++        StringBuilder out = new StringBuilder();
++        for (String token : tokens) {
++            if (out.length() > 0) out.append('+');
++            out.append(token);
++        }
++        return out.toString();
++    }
++
++    // ---- 打开与关闭 ----
++
++    public VkBindDialog show() {
++        if (dialog == null) build();
++        if (!dialog.isShowing()) dialog.show();
++        refreshPreview();
++        return this;
++    }
++
++    public void dismiss() {
++        if (dialog != null) dialog.dismiss();
++    }
++
++    public boolean showing() {
++        return dialog != null && dialog.isShowing();
++    }
++
++    AlertDialog dialog() {
++        return dialog;
++    }
++
++    // ---- 对话框内容 ----
++
++    private void build() {
++        LinearLayout content = new LinearLayout(context);
++        content.setOrientation(LinearLayout.VERTICAL);
++        content.setPadding(dp(PocaTokens.SPACE_4), dp(PocaTokens.SPACE_3),
++                dp(PocaTokens.SPACE_4), dp(PocaTokens.SPACE_2));
++
++        TextView title = new TextView(context);
++        PocaTokens.title(title);
++        title.setText("编辑按键 · " + typeName(editing.type));
++        content.addView(title);
++
++        if (VkKey.TYPE_SINGLE.equals(editing.type)) {
++            buildSingleSection(content);
++        } else if (VkKey.TYPE_SCROLL.equals(editing.type)) {
++            buildSensitivitySection(content);
++        } else if (VkKey.TYPE_LOOK.equals(editing.type)) {
++            buildSensitivitySection(content);
++            buildLookButtonSection(content);
++        } else {
++            TextView info = new TextView(context);
++            PocaTokens.text(info, PocaTokens.TYPE_BODY, PocaTokens.TEXT_BODY);
++            info.setPadding(0, dp(PocaTokens.SPACE_3), 0, 0);
++            info.setText("方向盘固定发送 W/A/S/D，无需绑定。");
++            content.addView(info);
++        }
++
++        ScrollView scroll = new ScrollView(context);
++        scroll.addView(content);
++        dialog = new AlertDialog.Builder(context)
++                .setView(scroll)
++                .setNegativeButton("取消", null)
++                .setPositiveButton("保存", null)
++                .create();
++        dialog.setCanceledOnTouchOutside(true);
++        dialog.setOnShowListener(ignored -> {
++            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> save());
++            if (dialog.getWindow() != null) dialog.getWindow().setDimAmount(.32f);
++        });
++    }
++
++    private void buildSingleSection(LinearLayout content) {
++        // 单键网格：复用 palette 的常用键/字母/数字/功能键/方向键/鼠标 token。
++        sectionTitle(content, "单键");
++        LinearLayout row = null;
++        int count = 0;
++        for (VkKeyCatalog.PaletteGroup group : VkKeyCatalog.palette()) {
++            for (VkKeyCatalog.PaletteEntry entry : group.entries) {
++                if (isSpecialTypeToken(entry.token) || entry.token.indexOf('+') >= 0) continue;
++                if (count % MAX_PER_ROW == 0) {
++                    row = new LinearLayout(context);
++                    row.setOrientation(LinearLayout.HORIZONTAL);
++                    content.addView(row);
++                }
++                count++;
++                row.addView(singleTokenButton(entry.token));
++            }
++        }
++        if (count == 0) {
++            TextView info = new TextView(context);
++            PocaTokens.text(info, PocaTokens.TYPE_CAPTION, PocaTokens.TEXT_SECONDARY);
++            info.setText("没有可用的单键");
++            content.addView(info);
++        }
++
++        // 组合键构建器。
++        sectionTitle(content, "组合键");
++        LinearLayout chipRow = new LinearLayout(context);
++        chipRow.setOrientation(LinearLayout.HORIZONTAL);
++        content.addView(chipRow);
++        chipButtonCtrl = comboCheckChip(chipRow, "Ctrl", 0);
++        chipButtonShift = comboCheckChip(chipRow, "Shift", 1);
++        chipButtonAlt = comboCheckChip(chipRow, "Alt", 2);
++        chipButtonWin = comboCheckChip(chipRow, "Win", 3);
++
++        LinearLayout mainRow = new LinearLayout(context);
++        mainRow.setOrientation(LinearLayout.HORIZONTAL);
++        mainRow.setGravity(Gravity.CENTER_VERTICAL);
++        mainRow.setPadding(0, dp(PocaTokens.SPACE_2), 0, 0);
++        content.addView(mainRow);
++        TextView mainLabel = new TextView(context);
++        PocaTokens.text(mainLabel, PocaTokens.TYPE_BODY, PocaTokens.TEXT_BODY);
++        mainLabel.setText("主键");
++        LinearLayout.LayoutParams mainLabelLp = new LinearLayout.LayoutParams(
++                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
++        mainLabelLp.rightMargin = dp(PocaTokens.SPACE_2);
++        mainRow.addView(mainLabel, mainLabelLp);
++
++        mainSpinner = new Spinner(context);
++        List<String> tokens = mainKeyTokens();
++        List<String> labels = new ArrayList<>();
++        for (String token : tokens) labels.add(VkKeyCatalog.displayName(token));
++        ArrayAdapter<String> adapter = new ArrayAdapter<>(context,
++                android.R.layout.simple_spinner_item, labels);
++        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
++        mainSpinner.setAdapter(adapter);
++        int initialIndex = tokens.indexOf(mainToken);
++        if (initialIndex >= 0) mainSpinner.setSelection(initialIndex);
++        mainSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
++            @Override
++            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
++                if (position >= 0 && position < MAIN_KEY_TOKENS.length) {
++                    mainToken = MAIN_KEY_TOKENS[position];
++                }
++                if (spinnerReady) refreshPreview();
++            }
++
++            @Override
++            public void onNothingSelected(AdapterView<?> parent) {
++            }
++        });
++        spinnerReady = true;
++        mainRow.addView(mainSpinner, new LinearLayout.LayoutParams(0,
++                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
++
++        previewText = new TextView(context);
++        PocaTokens.textMedium(previewText, PocaTokens.TYPE_CAPTION, PocaTokens.TEXT_PRIMARY);
++        previewText.setPadding(dp(PocaTokens.SPACE_2), dp(PocaTokens.SPACE_2),
++                dp(PocaTokens.SPACE_2), dp(PocaTokens.SPACE_2));
++        previewText.setBackground(PocaTokens.fill(context, PocaTokens.SURFACE_SUNKEN,
++                PocaTokens.RADIUS_CONTROL));
++        LinearLayout.LayoutParams previewLp = new LinearLayout.LayoutParams(
++                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
++        previewLp.topMargin = dp(PocaTokens.SPACE_2);
++        content.addView(previewText, previewLp);
++
++        // 行为开关。
++        sectionTitle(content, "行为");
++        LinearLayout behaviorRow = new LinearLayout(context);
++        behaviorRow.setOrientation(LinearLayout.HORIZONTAL);
++        content.addView(behaviorRow);
++        behaviorRow.addView(behaviorChip("单击锁定", true));
++        behaviorRow.addView(behaviorChip("按住可拖动", false));
++
++        refreshSingleSection();
++    }
++
++    private void buildSensitivitySection(LinearLayout content) {
++        sectionTitle(content, "灵敏度");
++        LinearLayout row = new LinearLayout(context);
++        row.setOrientation(LinearLayout.HORIZONTAL);
++        row.setGravity(Gravity.CENTER_VERTICAL);
++        content.addView(row);
++
++        Button minus = new Button(context);
++        minus.setText("−");
++        PocaTokens.chip(minus);
++        minus.setOnClickListener(view -> setSensitivity(sensitivity - SENSITIVITY_STEP));
++        row.addView(minus);
++
++        sensitivityValue = new TextView(context);
++        PocaTokens.textMedium(sensitivityValue, PocaTokens.TYPE_BODY, PocaTokens.TEXT_PRIMARY);
++        sensitivityValue.setGravity(Gravity.CENTER);
++        LinearLayout.LayoutParams valueLp = new LinearLayout.LayoutParams(dp(64),
++                ViewGroup.LayoutParams.WRAP_CONTENT);
++        row.addView(sensitivityValue, valueLp);
++
++        Button plus = new Button(context);
++        plus.setText("+");
++        PocaTokens.chip(plus);
++        plus.setOnClickListener(view -> setSensitivity(sensitivity + SENSITIVITY_STEP));
++        row.addView(plus);
++
++        refreshSensitivity();
++    }
++
++    private void buildLookButtonSection(LinearLayout content) {
++        sectionTitle(content, "按住鼠标键");
++        LinearLayout row = new LinearLayout(context);
++        row.setOrientation(LinearLayout.HORIZONTAL);
++        content.addView(row);
++        lookButtons.clear();
++        lookButtons.add(lookButtonChip(row, "无", 0));
++        lookButtons.add(lookButtonChip(row, "左键", 1));
++        lookButtons.add(lookButtonChip(row, "右键", 2));
++        lookButtons.add(lookButtonChip(row, "中键", 3));
++        refreshLookButtons();
++    }
++
++    // ---- 控件工厂 ----
++
++    private void sectionTitle(LinearLayout content, String text) {
++        TextView title = new TextView(context);
++        PocaTokens.textMedium(title, PocaTokens.TYPE_CAPTION, PocaTokens.TEXT_SECONDARY);
++        title.setText(text);
++        title.setPadding(0, dp(PocaTokens.SPACE_3), 0, dp(PocaTokens.SPACE_1));
++        content.addView(title);
++    }
++
++    private Button singleTokenButton(String token) {
++        Button button = new Button(context);
++        button.setText(VkKeyCatalog.displayName(token));
++        PocaTokens.button(button, PocaTokens.CHIP_OFF);
++        button.setMinWidth(0);
++        button.setMinimumWidth(0);
++        button.setMinHeight(dp(36));
++        button.setMinimumHeight(dp(36));
++        button.setPadding(dp(PocaTokens.SPACE_2), 0, dp(PocaTokens.SPACE_2), 0);
++        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
++                ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
++        params.setMargins(dp(2), dp(2), dp(2), dp(2));
++        button.setLayoutParams(params);
++        button.setOnClickListener(view -> selectSingleToken(token));
++        singleButtons.add(button);
++        singleTokenByButton.put(button, token);
++        return button;
++    }
++
++    private Button comboCheckChip(LinearLayout row, String text, int slot) {
++        Button button = new Button(context);
++        button.setText(text);
++        applyChipStyle(button, false);
++        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
++                ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
++        params.rightMargin = dp(PocaTokens.SPACE_1);
++        row.addView(button, params);
++        button.setOnClickListener(view -> setModifierSlot(slot, !isModifierSlotOn(slot)));
++        return button;
++    }
++
++    private Button behaviorChip(String text, boolean lockKind) {
++        Button button = new Button(context);
++        button.setText(text);
++        applyChipStyle(button, lockKind ? pressAndLock : pressCanBeDragged);
++        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
++                ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
++        params.rightMargin = dp(PocaTokens.SPACE_1);
++        button.setLayoutParams(params);
++        button.setOnClickListener(view -> {
++            if (lockKind) pressAndLock = !pressAndLock;
++            else pressCanBeDragged = !pressCanBeDragged;
++            refreshBehaviorChips();
++        });
++        if (lockKind) {
++            behaviorLockButton = button;
++        } else {
++            behaviorDragButton = button;
++        }
++        return button;
++    }
++
++    private Button behaviorLockButton;
++    private Button behaviorDragButton;
++
++    private Button lookButtonChip(LinearLayout row, String text, int value) {
++        Button button = new Button(context);
++        button.setText(text);
++        applyChipStyle(button, value == lookButton);
++        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
++                ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
++        params.rightMargin = dp(PocaTokens.SPACE_1);
++        row.addView(button, params);
++        button.setOnClickListener(view -> setLookButton(value));
++        return button;
++    }
++
++    private void applyChipStyle(Button button, boolean on) {
++        PocaTokens.button(button, on ? PocaTokens.CHIP_ON : PocaTokens.CHIP_OFF);
++        button.setMinWidth(0);
++        button.setMinimumWidth(0);
++        button.setMinHeight(dp(36));
++        button.setMinimumHeight(dp(36));
++        button.setPadding(dp(PocaTokens.SPACE_2), 0, dp(PocaTokens.SPACE_2), 0);
++    }
++
++    // ---- 状态修改与刷新 ----
++
++    private boolean isModifierSlotOn(int slot) {
++        switch (slot) {
++            case 0: return chipCtrl;
++            case 1: return chipShift;
++            case 2: return chipAlt;
++            case 3: return chipWin;
++            default: return false;
++        }
++    }
++
++    private void setModifierSlot(int slot, boolean on) {
++        switch (slot) {
++            case 0: chipCtrl = on; break;
++            case 1: chipShift = on; break;
++            case 2: chipAlt = on; break;
++            case 3: chipWin = on; break;
++            default: break;
++        }
++        refreshSingleSection();
++    }
++
++    void selectSingleToken(String token) {
++        singleToken = token == null ? "" : VkKeyCatalog.normalize(token);
++        chipCtrl = chipShift = chipAlt = chipWin = false;
++        refreshSingleSection();
++    }
++
++    void setCombo(boolean ctrl, boolean shift, boolean alt, boolean win, String mainToken) {
++        this.chipCtrl = ctrl;
++        this.chipShift = shift;
++        this.chipAlt = alt;
++        this.chipWin = win;
++        if (isValidMainToken(mainToken)) {
++            this.mainToken = VkKeyCatalog.normalize(mainToken);
++        }
++        if (mainSpinner != null) {
++            int index = mainKeyTokens().indexOf(this.mainToken);
++            if (index >= 0) mainSpinner.setSelection(index);
++        }
++        refreshSingleSection();
++    }
++
++    void setSensitivity(int value) {
++        sensitivity = Math.max(VkKey.MIN_SENSITIVITY, Math.min(VkKey.MAX_SENSITIVITY, value));
++        refreshSensitivity();
++    }
++
++    void setLookButton(int value) {
++        lookButton = Math.max(0, Math.min(3, value));
++        refreshLookButtons();
++    }
++
++    void setBehavior(boolean lock, boolean drag) {
++        pressAndLock = lock;
++        pressCanBeDragged = drag;
++        refreshBehaviorChips();
++    }
++
++    private void refreshSingleSection() {
++        if (chipButtonCtrl != null) {
++            applyChipStyle(chipButtonCtrl, chipCtrl);
++            applyChipStyle(chipButtonShift, chipShift);
++            applyChipStyle(chipButtonAlt, chipAlt);
++            applyChipStyle(chipButtonWin, chipWin);
++        }
++        boolean gridSelected = !(chipCtrl || chipShift || chipAlt || chipWin);
++        for (Button button : singleButtons) {
++            String token = singleTokenByButton.get(button);
++            boolean on = gridSelected && token != null && token.equals(singleToken);
++            PocaTokens.button(button, on ? PocaTokens.CHIP_ON : PocaTokens.CHIP_OFF);
++            button.setMinHeight(dp(36));
++            button.setMinimumHeight(dp(36));
++            button.setPadding(dp(PocaTokens.SPACE_2), 0, dp(PocaTokens.SPACE_2), 0);
++        }
++        refreshBehaviorChips();
++        refreshPreview();
++    }
++
++    private void refreshBehaviorChips() {
++        if (behaviorLockButton != null) applyChipStyle(behaviorLockButton, pressAndLock);
++        if (behaviorDragButton != null) applyChipStyle(behaviorDragButton, pressCanBeDragged);
++    }
++
++    private void refreshSensitivity() {
++        if (sensitivityValue != null) sensitivityValue.setText(String.valueOf(sensitivity));
++    }
++
++    private void refreshLookButtons() {
++        int[] values = {0, 1, 2, 3};
++        for (int i = 0; i < lookButtons.size() && i < values.length; i++) {
++            applyChipStyle(lookButtons.get(i), values[i] == lookButton);
++        }
++    }
++
++    private void refreshPreview() {
++        if (previewText == null) return;
++        boolean comboMode = chipCtrl || chipShift || chipAlt || chipWin;
++        if (comboMode) {
++            String label = comboLabel(chipCtrl, chipShift, chipAlt, chipWin, mainToken);
++            if (label.isEmpty()) {
++                previewText.setText("组合键无效：最多 " + VkKey.MAX_COMBO
++                        + " 键，主键不能是修饰键/鼠标键");
++                previewText.setTextColor(PocaTokens.SIGNAL_DANGER);
++            } else {
++                previewText.setText("组合键：" + label);
++                previewText.setTextColor(PocaTokens.TEXT_PRIMARY);
++            }
++        } else if (!singleToken.isEmpty()) {
++            previewText.setText("单键：" + VkKeyCatalog.displayName(singleToken));
++            previewText.setTextColor(PocaTokens.TEXT_PRIMARY);
++        } else {
++            previewText.setText("请选择单键或勾选修饰键组成组合键");
++            previewText.setTextColor(PocaTokens.TEXT_SECONDARY);
++        }
++    }
++
++    // ---- 保存 ----
++
++    /** 按当前对话框状态生成新键（保留 type/位置/半径/可见性，registry 字段取对话框值）。 */
++    VkKey buildKey() {
++        if (editing == null) return null;
++        if (VkKey.TYPE_SINGLE.equals(editing.type)) {
++            String label;
++            if (chipCtrl || chipShift || chipAlt || chipWin) {
++                label = comboStorageLabel(chipCtrl, chipShift, chipAlt, chipWin, mainToken);
++                if (label.isEmpty()) return null;
++            } else {
++                if (singleToken.isEmpty()) return null;
++                label = singleToken;
++            }
++            return new VkKey(editing.type, label, "", editing.description,
++                    pressAndLock, pressCanBeDragged, editing.sensitivity, editing.lookButton,
++                    editing.relX, editing.relY, editing.radiusDp, editing.visible);
++        }
++        if (VkKey.TYPE_SCROLL.equals(editing.type)) {
++            return new VkKey(editing.type, editing.label, editing.displayName, editing.description,
++                    editing.pressAndLock, editing.pressCanBeDragged, sensitivity, editing.lookButton,
++                    editing.relX, editing.relY, editing.radiusDp, editing.visible);
++        }
++        if (VkKey.TYPE_LOOK.equals(editing.type)) {
++            return new VkKey(editing.type, editing.label, editing.displayName, editing.description,
++                    editing.pressAndLock, editing.pressCanBeDragged, sensitivity, lookButton,
++                    editing.relX, editing.relY, editing.radiusDp, editing.visible);
++        }
++        return editing;
++    }
++
++    /** 保存：合法则 {@code layer.replaceSelected(newKey)} 并关闭；非法返回 false 并提示。 */
++    boolean save() {
++        VkKey built = buildKey();
++        if (built == null) {
++            toast("请选择有效的按键或组合键");
++            return false;
++        }
++        if (layer != null) layer.replaceSelected(built);
++        dismiss();
++        return true;
++    }
++
++    int sensitivityValue() {
++        return sensitivity;
++    }
++
++    int lookButtonValue() {
++        return lookButton;
++    }
++
++    String previewText() {
++        return previewText == null ? "" : previewText.getText().toString();
++    }
++
++    boolean pressAndLock() {
++        return pressAndLock;
++    }
++
++    boolean pressCanBeDragged() {
++        return pressCanBeDragged;
++    }
++
++    // ---- 自定义组合键构建器（添加面板入口） ----
++
++    /**
++     * 独立组合键构建器（供添加面板「自定义组合键…」使用）：Ctrl/Shift/Alt/Win + 主键
++     * 实时预览，确定后回调**规范 token 串**（如 {@code CTRL_LEFT+S}，直接可存进
++     * {@code VkKey.label}；按钮文字由 {@link VkKeyCatalog#displayName} 自动变成「Ctrl+S」）。
++     */
++    public static AlertDialog showComboBuilder(Context context, String title,
++                                               final ComboConfirm confirm) {
++        LinearLayout content = new LinearLayout(context);
++        content.setOrientation(LinearLayout.VERTICAL);
++        content.setPadding(px(context, PocaTokens.SPACE_4), px(context, PocaTokens.SPACE_3),
++                px(context, PocaTokens.SPACE_4), px(context, PocaTokens.SPACE_2));
++
++        final boolean[] flags = new boolean[4]; // ctrl/shift/alt/win
++        final String[] main = {"S"};
++        final String[] names = {"Ctrl", "Shift", "Alt", "Win"};
++
++        TextView preview = new TextView(context);
++        PocaTokens.textMedium(preview, PocaTokens.TYPE_BODY, PocaTokens.TEXT_PRIMARY);
++        preview.setPadding(px(context, PocaTokens.SPACE_2), px(context, PocaTokens.SPACE_2),
++                px(context, PocaTokens.SPACE_2), px(context, PocaTokens.SPACE_2));
++        preview.setBackground(PocaTokens.fill(context, PocaTokens.SURFACE_SUNKEN,
++                PocaTokens.RADIUS_CONTROL));
++
++        final Runnable[] refresh = new Runnable[1];
++        LinearLayout chipRow = new LinearLayout(context);
++        chipRow.setOrientation(LinearLayout.HORIZONTAL);
++        content.addView(chipRow);
++        final Button[] chips = new Button[4];
++        for (int i = 0; i < 4; i++) {
++            final int slot = i;
++            Button chip = new Button(context);
++            chip.setText(names[i]);
++            PocaTokens.button(chip, PocaTokens.CHIP_OFF);
++            chip.setMinWidth(0);
++            chip.setMinimumWidth(0);
++            chip.setPadding(px(context, PocaTokens.SPACE_2), 0,
++                    px(context, PocaTokens.SPACE_2), 0);
++            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
++                    ViewGroup.LayoutParams.WRAP_CONTENT, px(context, 36));
++            lp.rightMargin = px(context, PocaTokens.SPACE_1);
++            chipRow.addView(chip, lp);
++            chip.setOnClickListener(view -> {
++                flags[slot] = !flags[slot];
++                PocaTokens.button(chips[slot], flags[slot]
++                        ? PocaTokens.CHIP_ON : PocaTokens.CHIP_OFF);
++                chips[slot].setMinWidth(0);
++                chips[slot].setMinimumWidth(0);
++                chips[slot].setPadding(px(context, PocaTokens.SPACE_2), 0,
++                        px(context, PocaTokens.SPACE_2), 0);
++                refresh[0].run();
++            });
++            chips[i] = chip;
++        }
++
++        LinearLayout mainRow = new LinearLayout(context);
++        mainRow.setOrientation(LinearLayout.HORIZONTAL);
++        mainRow.setGravity(Gravity.CENTER_VERTICAL);
++        mainRow.setPadding(0, px(context, PocaTokens.SPACE_2), 0, 0);
++        content.addView(mainRow);
++        TextView mainLabel = new TextView(context);
++        PocaTokens.text(mainLabel, PocaTokens.TYPE_BODY, PocaTokens.TEXT_BODY);
++        mainLabel.setText("主键");
++        LinearLayout.LayoutParams mainLabelLp = new LinearLayout.LayoutParams(
++                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
++        mainLabelLp.rightMargin = px(context, PocaTokens.SPACE_2);
++        mainRow.addView(mainLabel, mainLabelLp);
++
++        List<String> tokens = mainKeyTokens();
++        List<String> labels = new ArrayList<>();
++        for (String token : tokens) labels.add(VkKeyCatalog.displayName(token));
++        Spinner spinner = new Spinner(context);
++        ArrayAdapter<String> adapter = new ArrayAdapter<>(context,
++                android.R.layout.simple_spinner_item, labels);
++        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
++        spinner.setAdapter(adapter);
++        int defaultIndex = tokens.indexOf("S");
++        if (defaultIndex >= 0) spinner.setSelection(defaultIndex);
++        mainRow.addView(spinner, new LinearLayout.LayoutParams(0,
++                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
++
++        content.addView(preview, new LinearLayout.LayoutParams(
++                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
++        refresh[0] = () -> {
++            String label = comboLabel(flags[0], flags[1], flags[2], flags[3], main[0]);
++            if (label.isEmpty()) {
++                preview.setText("组合键无效：至少勾选一个修饰键，最多 "
++                        + VkKey.MAX_COMBO + " 键");
++                preview.setTextColor(PocaTokens.SIGNAL_DANGER);
++            } else {
++                preview.setText(label);
++                preview.setTextColor(PocaTokens.TEXT_PRIMARY);
++            }
++        };
++        spinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
++            @Override
++            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
++                if (position >= 0 && position < MAIN_KEY_TOKENS.length) {
++                    main[0] = MAIN_KEY_TOKENS[position];
++                }
++                if (refresh[0] != null) refresh[0].run();
++            }
++
++            @Override
++            public void onNothingSelected(AdapterView<?> parent) {
++            }
++        });
++        refresh[0].run();
++
++        final AlertDialog dialog = new AlertDialog.Builder(context)
++                .setTitle(TextUtils.isEmpty(title) ? "自定义组合键" : title)
++                .setView(content)
++                .setNegativeButton("取消", null)
++                .setPositiveButton("确定", null)
++                .create();
++        dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE)
++                .setOnClickListener(view -> {
++                    String storage = comboStorageLabel(flags[0], flags[1], flags[2], flags[3],
++                            main[0]);
++                    if (storage.isEmpty()) {
++                        Toast.makeText(context, "组合键无效", Toast.LENGTH_SHORT).show();
++                        return;
++                    }
++                    // 回调规范 token 串（不是显示文字）：editor 直接存进 VkKey.label，
++                    // 避免 JSON 里出现「Ctrl+S」这类仅用于显示的大小写混排。
++                    if (confirm != null) confirm.onConfirmed(storage);
++                    dialog.dismiss();                }));
++        dialog.show();
++        return dialog;
++    }
++
++    // ---- 工具 ----
++
++    private static boolean isSpecialTypeToken(String token) {
++        return VkKey.TYPE_DIRECTION.equals(token) || VkKey.TYPE_SCROLL.equals(token)
++                || VkKey.TYPE_LOOK.equals(token);
++    }
++
++    private static String typeName(String type) {
++        if (VkKey.TYPE_DIRECTION.equals(type)) return "方向盘";
++        if (VkKey.TYPE_SCROLL.equals(type)) return "滚轮";
++        if (VkKey.TYPE_LOOK.equals(type)) return "视角";
++        return "单键";
++    }
++
++    private int dp(float value) {
++        return Math.max(1, Math.round(value * context.getResources().getDisplayMetrics().density));
++    }
++
++    private static int px(Context context, float value) {
++        return Math.max(1, Math.round(value * context.getResources().getDisplayMetrics().density));
++    }
++
++    private void toast(String text) {
++        Toast.makeText(context, text, Toast.LENGTH_SHORT).show();
++    }
++}
+diff --git a/app/src/main/java/com/limelight/poca/vk/VkButtonView.java b/app/src/main/java/com/limelight/poca/vk/VkButtonView.java
+index b2e8d18dde012718d170b10090cf8b17f5a46eb9..bfdf6b002870fd50b2a5c8ef94219ee4339e6754 100644
+--- a/app/src/main/java/com/limelight/poca/vk/VkButtonView.java
++++ b/app/src/main/java/com/limelight/poca/vk/VkButtonView.java
+@@ -21,9 +21,13 @@ import com.limelight.poca.PocaTokens;
+  *
+  * <p>独立子 View 的意义在于触摸分裂：系统按落点把每根手指分给各自的 View，
+  * 所以「左手按住方向盘、右手点鼠标键」这种多指同时按天然可用，按钮之间不会抢触点。
+- * 本 View 只做三件事：画自己（圆按钮 / 方向盘 / 滚轮条）、把本 pointer 的
++ * 本 View 只做三件事：画自己（圆按钮 / 行走摇杆 / 滚轮条 / 视角盘）、把本 pointer 的
+  * DOWN/MOVE/UP/CANCEL 回调给 layer、编辑态下把拖动位移回调给 layer；不直接发网络事件。
+  *
++ * <p>方向盘/视角盘还需要本地视觉反馈（跟手圆钮、扇区高亮、准星），这些只用本 View
++ * 自己记录的本地触点坐标绘制，不要求 layer 回传扇区；运行时语义仍由 {@link VkRuntime}
++ * 按父容器坐标计算，两者互不影响。
++ *
+  * <p>位置由 {@link #setGeometry} 重算 {@link FrameLayout.LayoutParams}（leftMargin/topMargin），
+  * 圆心 = 画面 left/top + 画面宽高 × rel%，并把整个圆钳制在画面内。非编辑态
+  * {@code setFocusable(false)}，按键之外的区域不消费，触摸继续落到下面的触控板/画面链路。
+@@ -51,6 +55,9 @@ public final class VkButtonView extends View {
+         void onButtonDragEnd(VkButtonView view);
+     }
+ 
++    /** 跟手圆钮离中心的最大距离（半径比例），与品位设计一致。 */
++    static final float KNOB_MAX_RATIO = 0.55f;
++
+     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+     private final Path path = new Path();
+     private final RectF rect = new RectF();
+@@ -78,6 +85,14 @@ public final class VkButtonView extends View {
+     private float lastRawY;
+     private boolean dragging;
+ 
++    /** 跟手圆钮相对圆心（像素），只在非编辑态且按住时非零。 */
++    private float knobX;
++    private float knobY;
++    /** 方向盘的当前扇区（-1 = 死区/未按住），只用于视觉高亮。 */
++    private int touchSector = -1;
++    /** 本 pointer 是否落在方向盘/视角盘上（用于判断显示跟手圆钮还是静态提示）。 */
++    private boolean knobTracking;
++
+     public VkButtonView(Context context, VkKey key) {
+         super(context);
+         this.key = key;
+@@ -128,6 +143,7 @@ public final class VkButtonView extends View {
+     public void setEditMode(boolean editMode) {
+         if (this.editMode == editMode) return;
+         this.editMode = editMode;
++        resetKnob();
+         setFocusable(editMode);
+         invalidate();
+     }
+@@ -215,7 +231,15 @@ public final class VkButtonView extends View {
+         float radius = Math.min(getWidth(), getHeight()) / 2f;
+         boolean scrollType = VkKey.TYPE_SCROLL.equals(key.type);
+         boolean directionType = VkKey.TYPE_DIRECTION.equals(key.type);
+-        int fill = pressedState ? PocaTokens.WATER_2 : PocaTokens.WATER_4_90;
++        boolean lookType = VkKey.TYPE_LOOK.equals(key.type);
++
++        int fill;
++        if (directionType || lookType) {
++            // 方向盘/视角盘用固定深底，方向高亮才看得清；按下只改描边与圆钮颜色。
++            fill = PocaTokens.WATER_4_90;
++        } else {
++            fill = pressedState ? PocaTokens.WATER_2 : PocaTokens.WATER_4_90;
++        }
+         int foreground = pressedState ? PocaTokens.WATER_4 : PocaTokens.TEXT_INVERSE;
+ 
+         paint.setStyle(Paint.Style.FILL);
+@@ -229,7 +253,9 @@ public final class VkButtonView extends View {
+         }
+ 
+         if (directionType) {
+-            drawDirection(canvas, cx, cy, radius, foreground);
++            drawDirection(canvas, cx, cy, radius);
++        } else if (lookType) {
++            drawLook(canvas, cx, cy, radius);
+         } else if (scrollType) {
+             drawScroll(canvas, foreground);
+         } else {
+@@ -251,6 +277,21 @@ public final class VkButtonView extends View {
+         }
+     }
+ 
++    /** 画一行居中文字（size 单位像素）。 */
++    private void drawCenteredText(Canvas canvas, String text, float x, float y,
++                                  float textSize, int color, boolean bold) {
++        if (text == null || text.isEmpty() || textSize <= 0f) return;
++        paint.setStyle(Paint.Style.FILL);
++        paint.setColor(color);
++        paint.setTextAlign(Paint.Align.CENTER);
++        paint.setTypeface(Typeface.create(PocaTokens.FONT_SANS_MEDIUM,
++                bold ? Typeface.BOLD : Typeface.NORMAL));
++        paint.setTextSize(textSize);
++        Paint.FontMetrics metrics = paint.getFontMetrics();
++        float baseline = y - (metrics.ascent + metrics.descent) / 2f;
++        canvas.drawText(text, x, baseline, paint);
++    }
++
+     /** 单键/组合键：按钮正中的文字，长组合键自动缩小字号。 */
+     private void drawLabel(Canvas canvas, float cx, float cy, float radius, int color) {
+         String label = key.effectiveDisplayName();
+@@ -271,56 +312,236 @@ public final class VkButtonView extends View {
+         canvas.drawText(label, cx, baseline, paint);
+     }
+ 
+-    /** 方向盘：四个方向刻度 + 中心圆点，按下时整体变色。 */
+-    private void drawDirection(Canvas canvas, float cx, float cy, float radius, int color) {
+-        paint.setStyle(Paint.Style.FILL);
++    // ---- 行走摇杆（方向键）绘制 ----
++
++    /**
++     * 行走摇杆：底圆 + 外圈、上/下/左/右四个朝外箭头（箭头内侧画 W/S/A/D）、
++     * 中心跟手圆钮；当前扇区对应的 1–2 个方向箭头 + 字母 + 半透明扇形高亮。
++     * 编辑态不跟手、不画高亮，但箭头/字母与选中描边照常显示。
++     */
++    private void drawDirection(Canvas canvas, float cx, float cy, float radius) {
++        drawPadRing(canvas, cx, cy, radius);
++
++        int mask = highlightedDirections();
++        if (mask != 0) {
++            drawDirectionWedges(canvas, cx, cy, radius, mask);
++        }
++
++        boolean activeD = (mask & VkGeometry.DirectionKeys.D) != 0;
++        boolean activeS = (mask & VkGeometry.DirectionKeys.S) != 0;
++        boolean activeA = (mask & VkGeometry.DirectionKeys.A) != 0;
++        boolean activeW = (mask & VkGeometry.DirectionKeys.W) != 0;
++        int idle = PocaTokens.TEXT_INVERSE;
++        int active = PocaTokens.WATER_2;
++        float arrowCenter = radius * 0.64f;
++        float arrowHalf = Math.max(2f, radius * 0.095f);
++        float arrowTip = arrowHalf * 2.0f;
++
++        drawDirectionArrow(canvas, cx, cy - arrowCenter, arrowHalf, arrowTip, 0,
++                activeW ? active : idle);
++        drawDirectionArrow(canvas, cx, cy + arrowCenter, arrowHalf, arrowTip, 2,
++                activeS ? active : idle);
++        drawDirectionArrow(canvas, cx - arrowCenter, cy, arrowHalf, arrowTip, 4,
++                activeA ? active : idle);
++        drawDirectionArrow(canvas, cx + arrowCenter, cy, arrowHalf, arrowTip, 6,
++                activeD ? active : idle);
++
++        // 字母在箭头内侧，字号随半径缩小并限制在半径内。
++        float letterSize = Math.max(radius * 0.22f, dp(6f));
++        float letterOffset = radius * 0.40f;
++        drawCenteredText(canvas, "W", cx, cy - letterOffset, letterSize, activeW ? active : idle, activeW);
++        drawCenteredText(canvas, "S", cx, cy + letterOffset, letterSize, activeS ? active : idle, activeS);
++        drawCenteredText(canvas, "A", cx - letterOffset, cy, letterSize, activeA ? active : idle, activeA);
++        drawCenteredText(canvas, "D", cx + letterOffset, cy, letterSize, activeD ? active : idle, activeD);
++
++        drawKnob(canvas, cx, cy, radius, true);
++    }
++
++    /** 圆盘外圈描边：按下/编辑选中时更亮，否则半透明白青色。 */
++    private void drawPadRing(Canvas canvas, float cx, float cy, float radius) {
++        paint.setStyle(Paint.Style.STROKE);
++        float stroke = Math.max(dp(1f), radius * 0.035f);
++        paint.setStrokeWidth(stroke);
++        int color = pressedState ? PocaTokens.WATER_2 : 0x8CB9E4EC; // WATER_1 半透明
+         paint.setColor(color);
+-        drawTick(canvas, cx, cy - radius * 0.62f, radius * 0.16f, 0);
+-        drawTick(canvas, cx, cy + radius * 0.62f, radius * 0.16f, 2);
+-        drawTick(canvas, cx - radius * 0.62f, cy, radius * 0.16f, 4);
+-        drawTick(canvas, cx + radius * 0.62f, cy, radius * 0.16f, 6);
+-        paint.setColor(PocaTokens.WATER_2);
+-        canvas.drawCircle(cx, cy, radius * 0.16f, paint);
++        canvas.drawCircle(cx, cy, Math.max(0f, radius - stroke / 2f), paint);
++    }
++
++    /** 当前扇区高亮的 W/A/S/D 位掩码；编辑态与未按住时为 0。 */
++    int highlightedDirections() {
++        if (editMode || !knobTracking || touchSector < 0) return 0;
++        int[] keys = VkGeometry.directionKeys(touchSector);
++        int mask = 0;
++        for (int value : keys) mask |= value;
++        return mask;
+     }
+ 
+-    /** 朝某个扇区（0=右 2=下 4=左 6=上）的小三角刻度。 */
+-    private void drawTick(Canvas canvas, float x, float y, float half, int sector) {
+-        float tip = half * 1.7f;
++    /**
++     * 高亮扇形：每个高亮方向对应 90° 的一块，相邻方向合并成一段扇形一次填充，
++     * 避免逐块叠画的接缝；对角线扇区（两个相邻方向）自然拼成半圆。
++     */
++    private void drawDirectionWedges(Canvas canvas, float cx, float cy, float radius, int mask) {
++        boolean[] active = {
++                (mask & VkGeometry.DirectionKeys.D) != 0,
++                (mask & VkGeometry.DirectionKeys.S) != 0,
++                (mask & VkGeometry.DirectionKeys.A) != 0,
++                (mask & VkGeometry.DirectionKeys.W) != 0,
++        };
++        int activeCount = 0;
++        int firstInactive = -1;
++        for (int i = 0; i < active.length; i++) {
++            if (active[i]) {
++                activeCount++;
++            } else if (firstInactive < 0) {
++                firstInactive = i;
++            }
++        }
++        if (activeCount == 0) return;
++        float inset = radius * 0.14f;
++        rect.set(cx - radius + inset, cy - radius + inset,
++                cx + radius - inset, cy + radius - inset);
++        paint.setStyle(Paint.Style.FILL);
++        paint.setColor(0x596FC0D1); // WATER_2 约 35% 透明
++        if (firstInactive < 0) {
++            // 四个方向全亮：整圆。
++            canvas.drawCircle(cx, cy, radius - inset, paint);
++            return;
++        }
++        // 从「第一个未高亮」之后开始扫，保证跨 0° 的连续段被合并。
++        // 扇区中心角：D=0°、S=90°、A=180°、W=270°；每个方向占 ±45°，
++        // 所以连续段起点要减去 45°，否则 D 会落在右下象限（与箭头位置错开）。
++        int startIndex = (firstInactive + 1) % 4;
++        int runStart = -1;
++        int runLength = 0;
++        for (int k = 0; k < 4; k++) {
++            int i = (startIndex + k) % 4;
++            if (active[i]) {
++                if (runLength == 0) runStart = i;
++                runLength++;
++            } else if (runLength > 0) {
++                canvas.drawArc(rect, runStart * 90f - 45f, runLength * 90f, true, paint);
++                runLength = 0;
++            }
++        }
++        if (runLength > 0) {
++            canvas.drawArc(rect, runStart * 90f - 45f, runLength * 90f, true, paint);
++        }
++    }
++
++    /** 朝外箭头：{@code direction} 0=上 2=下 4=左 6=右，与 {@link VkGeometry} 扇区一致。 */
++    private void drawDirectionArrow(Canvas canvas, float x, float y, float half, float tip,
++                                    int direction, int color) {
+         path.reset();
+-        switch (sector) {
++        switch (direction) {
+             case 0:
+-                path.moveTo(x + tip, y);
+-                path.lineTo(x - half, y - half);
+-                path.lineTo(x - half, y + half);
++                path.moveTo(x, y - tip);
++                path.lineTo(x - half, y + half * 0.6f);
++                path.lineTo(x + half, y + half * 0.6f);
+                 break;
+             case 2:
+                 path.moveTo(x, y + tip);
+-                path.lineTo(x - half, y - half);
+-                path.lineTo(x + half, y - half);
++                path.lineTo(x - half, y - half * 0.6f);
++                path.lineTo(x + half, y - half * 0.6f);
+                 break;
+             case 4:
+                 path.moveTo(x - tip, y);
+-                path.lineTo(x + half, y - half);
+-                path.lineTo(x + half, y + half);
++                path.lineTo(x + half * 0.6f, y - half);
++                path.lineTo(x + half * 0.6f, y + half);
+                 break;
+             default:
+-                path.moveTo(x, y - tip);
+-                path.lineTo(x - half, y + half);
+-                path.lineTo(x + half, y + half);
++                path.moveTo(x + tip, y);
++                path.lineTo(x - half * 0.6f, y - half);
++                path.lineTo(x - half * 0.6f, y + half);
+                 break;
+         }
+         path.close();
++        paint.setStyle(Paint.Style.FILL);
++        paint.setColor(color);
+         canvas.drawPath(path, paint);
+     }
+ 
++    /** 中心跟手圆钮；{@code idleDot} 时未按住也画在正中的小圆点。 */
++    private void drawKnob(Canvas canvas, float cx, float cy, float radius, boolean idleDot) {
++        if (!knobTracking && !idleDot) return;
++        float knobRadius = Math.max(2.5f, radius * 0.14f);
++        float x = cx + knobX;
++        float y = cy + knobY;
++        paint.setStyle(Paint.Style.FILL);
++        paint.setColor(pressedState ? PocaTokens.WATER_2 : PocaTokens.WATER_1);
++        canvas.drawCircle(x, y, knobRadius, paint);
++        paint.setStyle(Paint.Style.STROKE);
++        paint.setStrokeWidth(Math.max(dp(0.8f), radius * 0.018f));
++        paint.setColor(PocaTokens.WATER_4);
++        canvas.drawCircle(x, y, Math.max(0f, knobRadius - paint.getStrokeWidth() / 2f), paint);
++    }
++
++    // ---- 视角盘绘制 ----
++
++    /**
++     * 视角盘：圆盘 + 外圈、中心「视角」；按住拖动时圆钮跟手、中心到圆钮细线 +
++     * 圆钮上的小准星；lookButton 1/2/3 时在右上角画小 L/R/M 标记。编辑态正常显示。
++     */
++    private void drawLook(Canvas canvas, float cx, float cy, float radius) {
++        drawPadRing(canvas, cx, cy, radius);
++
++        int fg = PocaTokens.TEXT_INVERSE;
++        if (knobTracking) {
++            // 中心到圆钮的细线 + 比圆钮更大的白色准星（圆钮最后画，盖住准星中段，
++            // 四段短线露在圆钮外面，一眼能看出当前拖动方向）。
++            paint.setStyle(Paint.Style.STROKE);
++            paint.setStrokeWidth(Math.max(dp(0.8f), radius * 0.016f));
++            paint.setColor(0xB3B9E4EC); // WATER_1 半透明
++            canvas.drawLine(cx, cy, cx + knobX, cy + knobY, paint);
++
++            float kx = cx + knobX;
++            float ky = cy + knobY;
++            float crossHalf = Math.max(radius * 0.26f, dp(6f));
++            paint.setColor(PocaTokens.WATER_0);
++            paint.setStrokeWidth(Math.max(dp(1.4f), radius * 0.024f));
++            canvas.drawLine(kx - crossHalf, ky, kx + crossHalf, ky, paint);
++            canvas.drawLine(kx, ky - crossHalf, kx, ky + crossHalf, paint);
++            drawKnob(canvas, cx, cy, radius, false);
++        } else {
++            float textSize = Math.max(radius * 0.30f, dp(7f));
++            drawCenteredText(canvas, "视角", cx, cy, textSize, fg, true);
++        }
++
++        // 按住鼠标键的小标记（右上角）：L / R / M。
++        String marker = lookButtonMarker(key != null ? key.lookButton : 0);
++        if (!marker.isEmpty()) {
++            float markRadius = Math.max(3f, radius * 0.17f);
++            float markX = cx + radius * 0.52f;
++            float markY = cy - radius * 0.52f;
++            paint.setStyle(Paint.Style.FILL);
++            paint.setColor(PocaTokens.WATER_3);
++            canvas.drawCircle(markX, markY, markRadius, paint);
++            float markSize = Math.max(radius * 0.18f, dp(6f));
++            drawCenteredText(canvas, marker, markX, markY, markSize, PocaTokens.WATER_0, true);
++        }
++    }
++
++    /** lookButton → 角落标记文字（0/1/2/3 → ""、L、R、M）。 */
++    static String lookButtonMarker(int lookButton) {
++        switch (lookButton) {
++            case 1:
++                return "L";
++            case 2:
++                return "R";
++            case 3:
++                return "M";
++            default:
++                return "";
++        }
++    }
++
+     /** 滚轮盘：上/下箭头 + 中部滚轮纹理。 */
+     private void drawScroll(Canvas canvas, int color) {
+         float cx = getWidth() / 2f;
+         float radius = Math.min(getWidth(), getHeight()) / 2f;
+         paint.setStyle(Paint.Style.FILL);
+         paint.setColor(color);
+-        drawArrow(canvas, cx, radius * 0.72f, radius * 0.24f, true);
+-        drawArrow(canvas, cx, getHeight() - radius * 0.72f, radius * 0.24f, false);
++        drawTriangleArrow(canvas, cx, radius * 0.72f, radius * 0.24f, true);
++        drawTriangleArrow(canvas, cx, getHeight() - radius * 0.72f, radius * 0.24f, false);
+         paint.setStyle(Paint.Style.STROKE);
+         paint.setStrokeWidth(dp(1.4f));
+         paint.setColor(color);
+@@ -330,7 +551,7 @@ public final class VkButtonView extends View {
+         }
+     }
+ 
+-    private void drawArrow(Canvas canvas, float cx, float cy, float half, boolean up) {
++    private void drawTriangleArrow(Canvas canvas, float cx, float cy, float half, boolean up) {
+         path.reset();
+         if (up) {
+             path.moveTo(cx, cy - half);
+@@ -347,6 +568,45 @@ public final class VkButtonView extends View {
+ 
+     // ---- 触摸 ----
+ 
++    /**
++     * 记录本地触点并更新跟手圆钮/扇区高亮。只有非编辑态的方向盘/视角盘需要它；
++     * 坐标换算只用本 View 的宽高，不依赖 layer 回传。
++     */
++    private void updateKnob(float localX, float localY) {
++        float cx = getWidth() / 2f;
++        float cy = getHeight() / 2f;
++        float radius = Math.min(getWidth(), getHeight()) / 2f;
++        if (radius <= 0f) return;
++        float dx = localX - cx;
++        float dy = localY - cy;
++        float distance = (float) Math.hypot(dx, dy);
++        float deadZone = radius * VkGeometry.DEAD_ZONE_RATIO;
++        if (distance < deadZone || distance == 0f) {
++            // 死区回中：与运行时「扇区 -1 / 不按键」一致。
++            knobX = 0f;
++            knobY = 0f;
++            touchSector = -1;
++            return;
++        }
++        float max = radius * KNOB_MAX_RATIO;
++        float factor = distance > max ? max / distance : 1f;
++        knobX = dx * factor;
++        knobY = dy * factor;
++        touchSector = VkGeometry.directionSector(dx, dy, radius);
++    }
++
++    private void resetKnob() {
++        knobX = 0f;
++        knobY = 0f;
++        touchSector = -1;
++        knobTracking = false;
++    }
++
++    private boolean isKnobType() {
++        return key != null && (VkKey.TYPE_DIRECTION.equals(key.type)
++                || VkKey.TYPE_LOOK.equals(key.type));
++    }
++
+     @Override
+     public boolean onTouchEvent(MotionEvent event) {
+         if (key == null || getVisibility() != VISIBLE) return false;
+@@ -356,6 +616,28 @@ public final class VkButtonView extends View {
+                 downRawX = lastRawX = event.getRawX();
+                 downRawY = lastRawY = event.getRawY();
+                 dragging = false;
++                if (!editMode && isKnobType()) {
++                    knobTracking = true;
++                    // 落点只让圆钮跟手，方向高亮等第一次 MOVE 再亮：运行时 DOWN 在死区外
++                    // 也不按键，视觉与真实发包保持一致。
++                    float cx = getWidth() / 2f;
++                    float cy = getHeight() / 2f;
++                    float radius = Math.min(getWidth(), getHeight()) / 2f;
++                    float dx = event.getX() - cx;
++                    float dy = event.getY() - cy;
++                    float distance = (float) Math.hypot(dx, dy);
++                    float deadZone = radius * VkGeometry.DEAD_ZONE_RATIO;
++                    if (distance > deadZone && distance > 0f) {
++                        float max = radius * KNOB_MAX_RATIO;
++                        float factor = distance > max ? max / distance : 1f;
++                        knobX = dx * factor;
++                        knobY = dy * factor;
++                    } else {
++                        knobX = 0f;
++                        knobY = 0f;
++                    }
++                    touchSector = -1;
++                }
+                 if (listener != null) {
+                     listener.onButtonDown(this, activePointerId, getX() + event.getX(),
+                             getY() + event.getY());
+@@ -390,9 +672,16 @@ public final class VkButtonView extends View {
+                             invalidate();
+                         }
+                     }
+-                } else if (listener != null) {
+-                    listener.onButtonMove(this, activePointerId, getX() + event.getX(pointerIndex),
+-                            getY() + event.getY(pointerIndex));
++                } else {
++                    if (isKnobType()) {
++                        updateKnob(event.getX(pointerIndex), event.getY(pointerIndex));
++                    }
++                    if (listener != null) {
++                        listener.onButtonMove(this, activePointerId,
++                                getX() + event.getX(pointerIndex),
++                                getY() + event.getY(pointerIndex));
++                    }
++                    invalidate();
+                 }
+                 return true;
+             }
+@@ -425,11 +714,13 @@ public final class VkButtonView extends View {
+         return event.getY(pointerIndex) + (event.getRawY() - event.getY());
+     }
+ 
+-    private void finishGesture() {        if (activePointerId == -1) return;
++    private void finishGesture() {
++        if (activePointerId == -1) return;
+         int pointerId = activePointerId;
+         boolean wasDragging = dragging;
+         activePointerId = -1;
+         dragging = false;
++        resetKnob();
+         if (listener != null) {
+             if (editMode) {
+                 if (wasDragging) listener.onButtonDragEnd(this);
+@@ -450,6 +741,21 @@ public final class VkButtonView extends View {
+         return dragging;
+     }
+ 
++    /** 供测试读取跟手圆钮相对圆心的偏移（像素）。 */
++    float[] knobForTest() {
++        return new float[]{knobX, knobY};
++    }
++
++    /** 供测试读取当前视觉扇区（-1 = 死区/未按住）。 */
++    int sectorForTest() {
++        return touchSector;
++    }
++
++    /** 供测试读取当前高亮的 W/A/S/D 位掩码。 */
++    int highlightedDirectionsForTest() {
++        return highlightedDirections();
++    }
++
+     /** 供测试读取按钮在父容器里的圆心（由当前布局参数与半径推回）。 */
+     float[] centerForTest() {
+         if (!(getLayoutParams() instanceof FrameLayout.LayoutParams)) {
+diff --git a/app/src/main/java/com/limelight/poca/vk/VkDefaults.java b/app/src/main/java/com/limelight/poca/vk/VkDefaults.java
+index 5055e08971d623e14a4d7668ab01a00b310bbf5c..9b42e377269b22e1ad6e44156deb2b74226c346d 100644
+--- a/app/src/main/java/com/limelight/poca/vk/VkDefaults.java
++++ b/app/src/main/java/com/limelight/poca/vk/VkDefaults.java
+@@ -8,11 +8,10 @@ import java.util.List;
+  *
+  * <p>布局按 16:9 手机横屏画面设计（坐标为画面百分比），从左到右：
+  * 左侧行走方向盘 + 滚轮，中间底部 Space/Enter，下方 Shift/Ctrl/Alt，右上数字 1–4，
+- * 右下鼠标左/右/中键，左上 Esc。所有按钮互不重叠（按 800×360dp 的典型横屏画面校验，
+- * 相邻圆心距大于两半径之和）。
++ * 右下鼠标左/右/中键，左上 Esc，右上偏中「视角」拖动键。所有按钮互不重叠（按 800×360dp
++ * 的典型横屏画面校验，相邻圆心距大于两半径之和）。
+  *
+- * <p>共 15 个键（brief §3.7 建议「14 左右」，这里保留它列出的全部键位，
+- * 状态行应动态取 {@code keys.size()}）。
++ * <p>共 16 个键（v2 增加视角键；状态行应动态取 {@code keys.size()}）。
+  */
+ public final class VkDefaults {
+ 
+@@ -26,9 +25,9 @@ public final class VkDefaults {
+     public static VkPlan defaultPlan() {
+         List<VkKey> keys = new ArrayList<>();
+ 
+-        // 行走方向盘：左下。
++        // 行走方向盘：左下（v2 半径 30→42，视觉上跟手区域更大）。
+         keys.add(key(VkKey.TYPE_DIRECTION, "W+A+S+D", "wasd", false, true,
+-                50, 20f, 70f, 30));
++                50, 20f, 70f, 42));
+         // 滚轮盘：左侧中部。
+         keys.add(key(VkKey.TYPE_SCROLL, "", "", false, false, 50, 10f, 45f, 18));
+         // 鼠标三键：右下。
+@@ -52,6 +51,9 @@ public final class VkDefaults {
+         // 底部 Space / Enter。
+         keys.add(key(VkKey.TYPE_SINGLE, "SPACE", "", false, false, 50, 74f, 90f, 20));
+         keys.add(key(VkKey.TYPE_SINGLE, "ENTER", "", false, false, 50, 82f, 90f, 18));
++        // v2 新增视角键：右上偏中，拖动转视角；默认不按鼠标键，灵敏度 50。
++        keys.add(new VkKey(VkKey.TYPE_LOOK, "", "", "", false, false, 50,
++                VkKey.LOOK_BUTTON_NONE, 72f, 40f, 34, true));
+ 
+         return new VkPlan(DEFAULT_PLAN_NAME, keys);
+     }
+diff --git a/app/src/main/java/com/limelight/poca/vk/VkEditorBar.java b/app/src/main/java/com/limelight/poca/vk/VkEditorBar.java
+index 541ffe63379f20a5ed140d69223b83ded6abc1d2..4fa1dbcfc20b9473f616e811e9d755da5abbe9d7 100644
+--- a/app/src/main/java/com/limelight/poca/vk/VkEditorBar.java
++++ b/app/src/main/java/com/limelight/poca/vk/VkEditorBar.java
+@@ -8,6 +8,7 @@ import android.view.Gravity;
+ import android.view.View;
+ import android.view.ViewGroup;
+ import android.widget.Button;
++import android.widget.HorizontalScrollView;
+ import android.widget.LinearLayout;
+ import android.widget.ScrollView;
+ import android.widget.TextView;
+@@ -15,29 +16,40 @@ import android.widget.TextView;
+ import com.limelight.poca.PocaTokens;
+ 
+ /**
+- * 编辑虚拟键位时画面顶部居中的 48dp 工具卡：添加 / 删除 / 缩小 / 放大 / 透明度- / 透明度+ / 完成，
+- * 左侧一行「已选：W」或「未选中」。
++ * 编辑虚拟键位时画面顶部居中的 48dp 工具卡：添加 / 绑定 / 删除 / 缩小 / 放大 / 透明度- /
++ * 透明度+ / 完成，左侧一行「已选：W」或「未选中」。
+  *
+- * <p>纯代码构造，不引入新资源文件（减少补丁/资源冲突）；所有样式取 {@link PocaTokens}，
+- * 圆角只用 3/6/8/10。「添加」弹出按 {@link VkKeyCatalog#palette()} 分组的按钮面板：
+- * 特殊类型的 token 直接等于 {@link VkKey#TYPE_DIRECTION} / {@link VkKey#TYPE_SCROLL}，
+- * 其余都是 single_key 的键 token，新键放在当前选中键右下方一点，避免完全重叠。
++ * <p>按钮行包在 {@link HorizontalScrollView} 里：窄屏（小屏/横屏分屏）放不下时横向滚动，
++ * 不会把编辑卡撑出屏幕。所有样式取 {@link PocaTokens}，圆角只用 3/6/8/10。
++ *
++ * <p>「添加」弹出按 {@link VkKeyCatalog#palette()} 分组的按钮面板：特殊类型的 token 直接等于
++ * {@link VkKey#TYPE_DIRECTION} / {@link VkKey#TYPE_SCROLL} / {@link VkKey#TYPE_LOOK}，
++ * 其余都是 single_key 的键 token；面板末尾另有「自定义组合键…」入口。新键放在当前选中键
++ * 右下方一点，避免完全重叠。
++ *
++ * <p>「绑定」对当前选中键打开 {@link VkBindDialog}（改单键/组合键/行为/灵敏度/视角鼠标键）。
+  */
+ public final class VkEditorBar {
+ 
+     private static final int HEIGHT_DP = 48;
+     private static final int BUTTON_H_DP = 36;
+     private static final int MAX_PER_ROW = 6;
++    /** 缩小/放大步进（dp）；范围由 {@link VkKey#MIN_RADIUS_DP}–{@link VkKey#MAX_RADIUS_DP} 保证。 */
++    static final int RESIZE_STEP_DP = 4;
+ 
+     private final Context context;
+     private final VirtualKeysLayer layer;
+     private final Runnable onDone;
+     private final LinearLayout root;
++    private final LinearLayout buttonRow;
+     private final TextView selectionState;
+     private AlertDialog paletteDialog;
++    private AlertDialog comboBuilderDialog;
++    private VkBindDialog bindDialog;
+     private Button removeButton;
+     private Button shrinkButton;
+     private Button growButton;
++    private Button bindButton;
+ 
+     public VkEditorBar(Context context, VirtualKeysLayer layer, Runnable onDone) {
+         this.context = context;
+@@ -61,10 +73,23 @@ public final class VkEditorBar {
+         stateParams.rightMargin = dp(PocaTokens.SPACE_2);
+         root.addView(selectionState, stateParams);
+ 
++        // 按钮行放进横向滚动容器：窄屏不挤爆编辑卡。
++        HorizontalScrollView scroll = new HorizontalScrollView(context);
++        scroll.setHorizontalScrollBarEnabled(false);
++        scroll.setFillViewport(false);
++        buttonRow = new LinearLayout(context);
++        buttonRow.setOrientation(LinearLayout.HORIZONTAL);
++        buttonRow.setGravity(Gravity.CENTER_VERTICAL);
++        scroll.addView(buttonRow, new HorizontalScrollView.LayoutParams(
++                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
++        root.addView(scroll, new LinearLayout.LayoutParams(
++                0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
++
+         addButton("添加", this::showAddDialog);
++        bindButton = addButton("绑定", this::openBindDialog);
+         removeButton = addButton("删除", () -> layer.removeSelected());
+-        shrinkButton = addButton("缩小", () -> layer.resizeSelected(-2));
+-        growButton = addButton("放大", () -> layer.resizeSelected(2));
++        shrinkButton = addButton("缩小", () -> layer.resizeSelected(-RESIZE_STEP_DP));
++        growButton = addButton("放大", () -> layer.resizeSelected(RESIZE_STEP_DP));
+         addButton("透明度-", () -> layer.setOpacity(layer.opacity() - 0.1f));
+         addButton("透明度+", () -> layer.setOpacity(layer.opacity() + 0.1f));
+         addButton("完成", this.onDone);
+@@ -93,7 +118,7 @@ public final class VkEditorBar {
+         button.setOnClickListener(view -> {
+             if (layer != null) action.run();
+         });
+-        root.addView(button);
++        buttonRow.addView(button);
+         return button;
+     }
+ 
+@@ -112,19 +137,37 @@ public final class VkEditorBar {
+     public void hide() {
+         root.setVisibility(View.GONE);
+         dismissPalette();
++        dismissComboBuilder();
++        dismissBindDialog();
+     }
+ 
+     /** 选中状态与按钮可用性刷新；状态行只用「已选：X」/「未选中」，不写解释文案。 */
+     public void refresh() {
+         if (layer == null) return;
+-        VkPlan plan = layer.currentPlan();
+-        int selected = layer.selectedForTest();
+-        boolean hasSelection = selected >= 0 && selected < plan.keys.size();
++        VkKey selected = layer.selectedKey();
++        boolean hasSelection = selected != null;
+         selectionState.setText(hasSelection
+-                ? "已选：" + plan.keys.get(selected).effectiveDisplayName() : "未选中");
++                ? "已选：" + selected.effectiveDisplayName() : "未选中");
+         if (removeButton != null) removeButton.setEnabled(hasSelection);
+         if (shrinkButton != null) shrinkButton.setEnabled(hasSelection);
+         if (growButton != null) growButton.setEnabled(hasSelection);
++        if (bindButton != null) bindButton.setEnabled(hasSelection);
++    }
++
++    // ---- 绑定对话框 ----
++
++    private void openBindDialog() {
++        if (layer == null || layer.selectedKey() == null) return;
++        dismissBindDialog();
++        bindDialog = new VkBindDialog(context, layer);
++        bindDialog.show();
++    }
++
++    private void dismissBindDialog() {
++        if (bindDialog != null) {
++            bindDialog.dismiss();
++            bindDialog = null;
++        }
+     }
+ 
+     // ---- 添加面板 ----
+@@ -152,6 +195,26 @@ public final class VkEditorBar {
+                 row.addView(paletteButton(group.entries.get(i)));
+             }
+         }
++        // 面板末尾：「自定义组合键…」打开组合键构建器，确定后 addKey。
++        LinearLayout customRow = new LinearLayout(context);
++        customRow.setOrientation(LinearLayout.HORIZONTAL);
++        customRow.setPadding(0, dp(PocaTokens.SPACE_2), 0, 0);
++        box.addView(customRow);
++        Button custom = new Button(context);
++        custom.setText("自定义组合键…");
++        PocaTokens.chip(custom);
++        custom.setTextSize(PocaTokens.TYPE_CAPTION);
++        custom.setMinWidth(0);
++        custom.setMinimumWidth(0);
++        custom.setMinimumHeight(dp(40));
++        custom.setMinHeight(dp(40));
++        custom.setPadding(dp(PocaTokens.SPACE_3), 0, dp(PocaTokens.SPACE_3), 0);
++        custom.setOnClickListener(view -> {
++            dismissPalette();
++            showCustomComboBuilder();
++        });
++        customRow.addView(custom);
++
+         scroll.addView(box);
+         paletteDialog = new AlertDialog.Builder(context)
+                 .setTitle("添加虚拟键")
+@@ -164,6 +227,31 @@ public final class VkEditorBar {
+         paletteDialog.show();
+     }
+ 
++    /** 打开组合键构建器，确定后把组合键作为 single_key 加到方案里。 */
++    private void showCustomComboBuilder() {
++        if (layer == null) return;
++        comboBuilderDialog = VkBindDialog.showComboBuilder(context, "自定义组合键", storageLabel -> {
++            VkKey selected = layer.selectedKey();
++            float relX = 50f;
++            float relY = 50f;
++            if (selected != null) {
++                // 放到当前选中键右下方一点：不自动叠在一起，用户再拖到想要的位置。
++                relX = selected.relX + 6f;
++                relY = selected.relY + 6f;
++            }
++            // storageLabel 是规范 token 串（如 CTRL_LEFT+S），按钮文字由 displayName 自动推导。
++            layer.addKey(new VkKey(VkKey.TYPE_SINGLE, storageLabel, "", "", false, false,
++                    VkKey.DEFAULT_SENSITIVITY, 0, relX, relY, 24, true));
++        });
++    }
++
++    private void dismissComboBuilder() {
++        if (comboBuilderDialog != null) {
++            comboBuilderDialog.dismiss();
++            comboBuilderDialog = null;
++        }
++    }
++
+     private Button paletteButton(VkKeyCatalog.PaletteEntry entry) {
+         Button button = new Button(context);
+         button.setText(entry.label);
+@@ -185,32 +273,36 @@ public final class VkEditorBar {
+         return button;
+     }
+ 
+-    /** 把一个 palette 条目变成方案里的键；特殊类型分支由 token 是否等于 TYPE_* 判定。 */
++    /**
++     * 把一个 palette 条目变成方案里的键；特殊类型分支由 token 是否等于 TYPE_* 判定。
++     * 新键默认半径（brief §1.4）：单键 20、组合键 24、方向盘 42、滚轮 20、视角 34。
++     */
+     VkKey keyFor(VkKeyCatalog.PaletteEntry entry) {
+         if (entry == null) return null;
++        VkKey selected = layer != null ? layer.selectedKey() : null;
+         float relX = 50f;
+         float relY = 50f;
+-        VkPlan plan = layer.currentPlan();
+-        int selected = layer.selectedForTest();
+-        if (selected >= 0 && selected < plan.keys.size()) {
+-            // 放到当前选中键右下方一点：不自动叠在一起，用户再拖到想要的位置。
+-            VkKey anchor = plan.keys.get(selected);
+-            relX = anchor.relX + 6f;
+-            relY = anchor.relY + 6f;
++        if (selected != null) {
++            relX = selected.relX + 6f;
++            relY = selected.relY + 6f;
+         }
+         String token = entry.token;
+         if (VkKey.TYPE_DIRECTION.equals(token)) {
+             return new VkKey(VkKey.TYPE_DIRECTION, "W+A+S+D", "wasd", "",
+-                    false, true, VkKey.DEFAULT_SENSITIVITY, relX, relY, 30, true);
++                    false, true, VkKey.DEFAULT_SENSITIVITY, 0, relX, relY, 42, true);
+         }
+         if (VkKey.TYPE_SCROLL.equals(token)) {
+             return new VkKey(VkKey.TYPE_SCROLL, "", "", "",
+-                    false, false, VkKey.DEFAULT_SENSITIVITY, relX, relY, 18, true);
++                    false, false, VkKey.DEFAULT_SENSITIVITY, 0, relX, relY, 20, true);
++        }
++        if (VkKey.TYPE_LOOK.equals(token)) {
++            return new VkKey(VkKey.TYPE_LOOK, "", "", "",
++                    false, false, VkKey.DEFAULT_SENSITIVITY, 0, relX, relY, 34, true);
+         }
+         boolean combo = token.indexOf('+') >= 0;
+-        int radius = combo ? 20 : VkKey.DEFAULT_RADIUS_DP;
++        int radius = combo ? 24 : 20;
+         return new VkKey(VkKey.TYPE_SINGLE, token, "", "",
+-                false, false, VkKey.DEFAULT_SENSITIVITY, relX, relY, radius, true);
++                false, false, VkKey.DEFAULT_SENSITIVITY, 0, relX, relY, radius, true);
+     }
+ 
+     private void dismissPalette() {
+@@ -236,10 +328,20 @@ public final class VkEditorBar {
+     }
+ 
+     Button buttonForTest(String text) {
+-        for (int i = 0; i < root.getChildCount(); i++) {
+-            View child = root.getChildAt(i);
+-            if (child instanceof Button && text.contentEquals(((Button) child).getText())) {
+-                return (Button) child;
++        return findButton(root, text);
++    }
++
++    /** 在任意 View 树里按文字找按钮（编辑条按钮在 HorizontalScrollView 里）。 */
++    static Button findButton(View parent, String text) {
++        if (parent instanceof Button) {
++            Button button = (Button) parent;
++            if (text.contentEquals(button.getText())) return button;
++        }
++        if (parent instanceof ViewGroup) {
++            ViewGroup group = (ViewGroup) parent;
++            for (int i = 0; i < group.getChildCount(); i++) {
++                Button found = findButton(group.getChildAt(i), text);
++                if (found != null) return found;
+             }
+         }
+         return null;
+@@ -253,6 +355,24 @@ public final class VkEditorBar {
+         return paletteDialog;
+     }
+ 
++    /** 添加面板里的按钮（含末尾「自定义组合键…」）；面板没打开时返回 null。 */
++    Button paletteButtonForTest(String text) {
++        return paletteDialog == null ? null : findButton(paletteDialog.getWindow() == null
++                ? null : paletteDialog.getWindow().getDecorView(), text);
++    }
++
++    boolean bindDialogShowingForTest() {
++        return bindDialog != null && bindDialog.showing();
++    }
++
++    VkBindDialog bindDialogForTest() {
++        return bindDialog;
++    }
++
++    AlertDialog comboBuilderDialogForTest() {
++        return comboBuilderDialog;
++    }
++
+     Drawable backgroundForTest() {
+         return root.getBackground();
+     }
+diff --git a/app/src/main/java/com/limelight/poca/vk/VkGeometry.java b/app/src/main/java/com/limelight/poca/vk/VkGeometry.java
+index fa230f32dc491e8cb593ed92c7dc1b70cce75eb2..d6ef0dabd63d3d8161e2b27a57b241a5b8ddba68 100644
+--- a/app/src/main/java/com/limelight/poca/vk/VkGeometry.java
++++ b/app/src/main/java/com/limelight/poca/vk/VkGeometry.java
+@@ -15,6 +15,8 @@ import java.util.List;
+  * <p>滚轮：手指上拖 = 滚轮向上（正数）。灵敏度 1–100 映射成「每 120 高精度单位需要的像素
+  * 距离」：{@code 灵敏度 50 → 2.4 px/单位}，即 {@code 单位 = -dy * 灵敏度 / 120}。
+  * 具体常量写在 {@link #scrollAmount(float, float, int)} 里并有单测。
++ *
++ * <p>视角：手势位移按 {@code 灵敏度/50} 缩放成相对鼠标位移（见 {@link #lookDelta}）。
+  */
+ public final class VkGeometry {
+ 
+@@ -24,6 +26,8 @@ public final class VkGeometry {
+     public static final float DRAG_LIMIT_RATIO = 1.6f;
+     /** 灵敏度 50 时每个高精度滚轮单位对应的像素位移。 */
+     public static final float SCROLL_PX_PER_UNIT_AT_50 = 2.4f;
++    /** 视角拖动的灵敏度基准：{@code sensitivity 50} 时 1px 手指位移 = 1px 鼠标位移。 */
++    public static final float LOOK_SENSITIVITY_BASE = 50f;
+ 
+     private VkGeometry() {
+     }
+@@ -173,6 +177,21 @@ public final class VkGeometry {
+         return total - accumulated;
+     }
+ 
++    /**
++     * 视角拖动的相对位移换算：把手指位移 {@code dx/dy}（px，右/下为正）按
++     * {@code sensitivity/50} 缩放，返回浮点结果 {@code [dx', dy']}，<b>不取整</b>。
++     *
++     * <p>取整与小数余量由调用方（{@link VkRuntime}）负责：慢速划动时每帧只有零点几像素，
++     * 先累加浮点余量、够 1px 才发包，避免整段手势被四舍五入成 0。
++     * {@code sensitivity <= 0} 按默认 50；超过 1–100 的按边界钳制。
++     */
++    public static float[] lookDelta(float dx, float dy, int sensitivity) {
++        int level = sensitivity <= 0 ? VkKey.DEFAULT_SENSITIVITY
++                : Math.max(VkKey.MIN_SENSITIVITY, Math.min(VkKey.MAX_SENSITIVITY, sensitivity));
++        float scale = level / LOOK_SENSITIVITY_BASE;
++        return new float[]{dx * scale, dy * scale};
++    }
++
+     private static float clampPercent(float value) {
+         if (Float.isNaN(value) || value < 0f) {
+             return 0f;
+diff --git a/app/src/main/java/com/limelight/poca/vk/VkKey.java b/app/src/main/java/com/limelight/poca/vk/VkKey.java
+index 25fa60ff8ebcee07cdcdb7d3febfdfe62c13ce11..47fd90287ab8c1003146ebe9140836298bf54805 100644
+--- a/app/src/main/java/com/limelight/poca/vk/VkKey.java
++++ b/app/src/main/java/com/limelight/poca/vk/VkKey.java
+@@ -11,6 +11,10 @@ import org.json.JSONObject;
+  * 半径 {@code radiusDp} 是 dp。构造、反序列化与 {@code withXxx} 系列都会做规范化与钳制，
+  * 所以任何入口拿到的实例都不可能出现越界数值。实例不可变，编辑操作返回新实例。
+  *
++ * <p>类型有四种：{@link #TYPE_SINGLE}（单键/组合键/鼠标键）、{@link #TYPE_DIRECTION}
++ * （行走方向盘）、{@link #TYPE_SCROLL}（滚轮盘）与 {@link #TYPE_LOOK}（视角拖动，只发相对
++ * 鼠标位移）。视角键额外带 {@code lookButton}（拖动时按住的鼠标键，0=不按）。
++ *
+  * <p>JSON 字段与 UU 远程「按键映射」方案格式的兼容子集一致（也见 {@link VkPlan} 的
+  * 序列化说明）：
+  *
+@@ -21,6 +25,9 @@ import org.json.JSONObject;
+  *          "radius":18,"visibility":true}}
+  * </pre>
+  *
++ * <p>视角键的 {@code extra} 是 {@code {"sensitivity":1..100,"look_button":0..3}}，
++ * 滚轮键只有 {@code sensitivity}。
++ *
+  * <p>本类不依赖 Android，可在普通 JVM 单测里跑。
+  */
+ public final class VkKey {
+@@ -31,18 +38,27 @@ public final class VkKey {
+     public static final String TYPE_DIRECTION = "direction_swipehold";
+     /** 滚轮盘：拖动产生高精度滚轮事件。 */
+     public static final String TYPE_SCROLL = "directional_mouse_scroll";
++    /** 视角键：拖动只发相对鼠标位移（不改变指针绝对位置），可按住左/右/中键拖动。 */
++    public static final String TYPE_LOOK = "mouse_look";
+ 
+     /** 单键最多组合的键数（如 CTRL+SHIFT+S）。 */
+     public static final int MAX_COMBO = 4;
+ 
+-    /** 灵敏度范围（仅 {@link #TYPE_SCROLL} 有意义），默认 50。 */
++    /** 灵敏度范围（{@link #TYPE_SCROLL} 与 {@link #TYPE_LOOK} 有意义），默认 50。 */
+     public static final int MIN_SENSITIVITY = 1;
+     public static final int MAX_SENSITIVITY = 100;
+     public static final int DEFAULT_SENSITIVITY = 50;
+ 
++    /** 视角键拖动时按住的鼠标键：0=不按，1=左键，2=右键，3=中键。 */
++    public static final int LOOK_BUTTON_NONE = 0;
++    public static final int LOOK_BUTTON_PRIMARY = 1;
++    public static final int LOOK_BUTTON_SECONDARY = 2;
++    public static final int LOOK_BUTTON_MIDDLE = 3;
++    public static final int MAX_LOOK_BUTTON = LOOK_BUTTON_MIDDLE;
++
+     /** 按钮半径范围（dp），默认 18。 */
+-    public static final int MIN_RADIUS_DP = 12;
+-    public static final int MAX_RADIUS_DP = 40;
++    public static final int MIN_RADIUS_DP = 10;
++    public static final int MAX_RADIUS_DP = 96;
+     public static final int DEFAULT_RADIUS_DP = 18;
+ 
+     /** 相对画面位置范围（百分比）。 */
+@@ -57,23 +73,37 @@ public final class VkKey {
+     public final String description;
+     public final boolean pressAndLock;
+     public final boolean pressCanBeDragged;
+-    /** 1–100，默认 50，仅滚轮键有意义。 */
++    /** 1–100，默认 50，仅滚轮键/视角键有意义。 */
+     public final int sensitivity;
++    /** 视角键拖动时按住的鼠标键：0=不按，1=左键，2=右键，3=中键；其余类型恒为 0。 */
++    public final int lookButton;
+     /** 相对画面横向位置，0–100。 */
+     public final float relX;
+     /** 相对画面纵向位置，0–100。 */
+     public final float relY;
+-    /** 按钮半径（dp），12–40。 */
++    /** 按钮半径（dp），10–96。 */
+     public final int radiusDp;
+     public final boolean visible;
+ 
+     /**
+-     * 构造时规范化：去空白、名称空串、灵敏度/坐标/半径钳制。
+-     * 未知 {@code type} 保留原样（解析入口 {@link #fromJson(JSONObject)} 会拒绝）。
++     * 旧版 11 参构造：没有 {@code lookButton}，等价于 {@code lookButton=0}（不按鼠标键）。
++     * 保留给既有调用点，行为与 v1 完全一致。
+      */
+     public VkKey(String type, String label, String displayName, String description,
+                  boolean pressAndLock, boolean pressCanBeDragged, int sensitivity,
+                  float relX, float relY, int radiusDp, boolean visible) {
++        this(type, label, displayName, description, pressAndLock, pressCanBeDragged,
++                sensitivity, LOOK_BUTTON_NONE, relX, relY, radiusDp, visible);
++    }
++
++    /**
++     * 12 参构造：在灵敏度之后、坐标之前插入 {@code lookButton}（0–3，仅视角键有意义）。
++     * 构造时规范化：去空白、名称空串、灵敏度/鼠标键/坐标/半径钳制。
++     * 未知 {@code type} 保留原样（解析入口 {@link #fromJson(JSONObject)} 会拒绝）。
++     */
++    public VkKey(String type, String label, String displayName, String description,
++                 boolean pressAndLock, boolean pressCanBeDragged, int sensitivity,
++                 int lookButton, float relX, float relY, int radiusDp, boolean visible) {
+         this.type = normalizeType(type);
+         this.label = trim(label);
+         this.displayName = trim(displayName);
+@@ -81,41 +111,55 @@ public final class VkKey {
+         this.pressAndLock = pressAndLock;
+         this.pressCanBeDragged = pressCanBeDragged;
+         this.sensitivity = normalizeSensitivity(sensitivity);
++        this.lookButton = normalizeLookButton(lookButton);
+         this.relX = clampRel(relX);
+         this.relY = clampRel(relY);
+         this.radiusDp = normalizeRadius(radiusDp);
+         this.visible = visible;
+     }
+ 
+-    /** 类型是否为本实现认识的三种之一。 */
++    /** 类型是否为本实现认识的四种之一。 */
+     public static boolean isKnownType(String type) {
+         String t = normalizeType(type);
+-        return TYPE_SINGLE.equals(t) || TYPE_DIRECTION.equals(t) || TYPE_SCROLL.equals(t);
++        return TYPE_SINGLE.equals(t) || TYPE_DIRECTION.equals(t)
++                || TYPE_SCROLL.equals(t) || TYPE_LOOK.equals(t);
+     }
+ 
+     public VkKey withPosition(float relX, float relY) {
+         return new VkKey(type, label, displayName, description, pressAndLock, pressCanBeDragged,
+-                sensitivity, relX, relY, radiusDp, visible);
++                sensitivity, lookButton, relX, relY, radiusDp, visible);
+     }
+ 
+     public VkKey withRadius(int radiusDp) {
+         return new VkKey(type, label, displayName, description, pressAndLock, pressCanBeDragged,
+-                sensitivity, relX, relY, radiusDp, visible);
++                sensitivity, lookButton, relX, relY, radiusDp, visible);
+     }
+ 
+     public VkKey withDisplayName(String name) {
+         return new VkKey(type, label, name, description, pressAndLock, pressCanBeDragged,
+-                sensitivity, relX, relY, radiusDp, visible);
++                sensitivity, lookButton, relX, relY, radiusDp, visible);
+     }
+ 
+     public VkKey withFlags(boolean pressAndLock, boolean pressCanBeDragged) {
+         return new VkKey(type, label, displayName, description, pressAndLock, pressCanBeDragged,
+-                sensitivity, relX, relY, radiusDp, visible);
++                sensitivity, lookButton, relX, relY, radiusDp, visible);
++    }
++
++    /** 换灵敏度（1–100，0/负数按默认 50，超界钳制），其余字段不变。 */
++    public VkKey withSensitivity(int sensitivity) {
++        return new VkKey(type, label, displayName, description, pressAndLock, pressCanBeDragged,
++                sensitivity, lookButton, relX, relY, radiusDp, visible);
++    }
++
++    /** 换视角拖动时按住的鼠标键（0–3，越界钳制），其余字段不变。 */
++    public VkKey withLookButton(int lookButton) {
++        return new VkKey(type, label, displayName, description, pressAndLock, pressCanBeDragged,
++                sensitivity, lookButton, relX, relY, radiusDp, visible);
+     }
+ 
+     /**
+-     * 按钮上真正画出来的字：显式 {@code display_name} 优先，否则按类型从
+-     * {@link VkKeyCatalog} 推导（组合键拼成 {@code Ctrl+S}，鼠标键给「左键」等）。
++     * 按钮上真正画出来的字：显式 {@code display_name} 优先，否则按类型推导
++     * （视角/方向/滚轮，或从 {@link VkKeyCatalog} 推导组合键、鼠标键等）。
+      */
+     public String effectiveDisplayName() {
+         if (!displayName.isEmpty()) {
+@@ -127,6 +171,9 @@ public final class VkKey {
+         if (TYPE_SCROLL.equals(type)) {
+             return "滚轮";
+         }
++        if (TYPE_LOOK.equals(type)) {
++            return "视角";
++        }
+         String derived = VkKeyCatalog.displayName(label);
+         return derived.isEmpty() ? "按键" : derived;
+     }
+@@ -150,6 +197,9 @@ public final class VkKey {
+         JSONObject extra = new JSONObject();
+         if (TYPE_SCROLL.equals(type)) {
+             extra.put("sensitivity", sensitivity);
++        } else if (TYPE_LOOK.equals(type)) {
++            extra.put("sensitivity", sensitivity);
++            extra.put("look_button", lookButton);
+         } else {
+             extra.put("press_and_lock", pressAndLock);
+             extra.put("press_can_be_dragged", pressCanBeDragged);
+@@ -169,7 +219,7 @@ public final class VkKey {
+ 
+     /**
+      * 容错反序列化：未知 {@code type} 返回 {@code null}；缺字段用默认值
+-     * （坐标 50/50、半径 18、可见、灵敏度 50、两个行为开关关）。
++     * （坐标 50/50、半径 18、可见、灵敏度 50、鼠标键 0、两个行为开关关）。
+      */
+     public static VkKey fromJson(JSONObject o) {
+         if (o == null) {
+@@ -184,6 +234,8 @@ public final class VkKey {
+         boolean pressCanBeDragged = extra != null && extra.optBoolean("press_can_be_dragged", false);
+         int sensitivity = extra != null
+                 ? extra.optInt("sensitivity", DEFAULT_SENSITIVITY) : DEFAULT_SENSITIVITY;
++        int lookButton = extra != null
++                ? extra.optInt("look_button", LOOK_BUTTON_NONE) : LOOK_BUTTON_NONE;
+         JSONObject icon = o.optJSONObject("icon");
+         int radius = icon != null ? icon.optInt("radius", DEFAULT_RADIUS_DP) : DEFAULT_RADIUS_DP;
+         boolean visible = icon == null || icon.optBoolean("visibility", true);
+@@ -196,7 +248,7 @@ public final class VkKey {
+         }
+         return new VkKey(type, o.optString("label", ""), o.optString("display_name", ""),
+                 o.optString("description", ""), pressAndLock, pressCanBeDragged, sensitivity,
+-                relX, relY, radius, visible);
++                lookButton, relX, relY, radius, visible);
+     }
+ 
+     private static String normalizeType(String type) {
+@@ -222,6 +274,13 @@ public final class VkKey {
+         return Math.max(MIN_SENSITIVITY, Math.min(MAX_SENSITIVITY, sensitivity));
+     }
+ 
++    private static int normalizeLookButton(int lookButton) {
++        if (lookButton <= LOOK_BUTTON_NONE) {
++            return LOOK_BUTTON_NONE;
++        }
++        return Math.min(MAX_LOOK_BUTTON, lookButton);
++    }
++
+     private static int normalizeRadius(int radiusDp) {
+         if (radiusDp <= 0) {
+             return DEFAULT_RADIUS_DP;
+diff --git a/app/src/main/java/com/limelight/poca/vk/VkKeyCatalog.java b/app/src/main/java/com/limelight/poca/vk/VkKeyCatalog.java
+index 948b8f9462d392f90e016853e6b9d38647633442..00e978ddfabeddfddcaeb919560030b0b0776762 100644
+--- a/app/src/main/java/com/limelight/poca/vk/VkKeyCatalog.java
++++ b/app/src/main/java/com/limelight/poca/vk/VkKeyCatalog.java
+@@ -335,6 +335,10 @@ public final class VkKeyCatalog {
+         if (trimmed.isEmpty()) {
+             return "";
+         }
++        // 视角键是一种「特殊类型」，显示文字固定为「视角」（normalize 会把它变成 MOUSE_LOOK）。
++        if (VkKey.TYPE_LOOK.equalsIgnoreCase(trimmed)) {
++            return "视角";
++        }
+         // 组合键必须先在原始串上按 '+' 拆，再逐段归一；否则 "ctrl + shift + s" 里的空格
+         // 会先被 normalize 换成下划线，把分隔符吃掉。
+         if (trimmed.indexOf('+') >= 0) {
+@@ -365,7 +369,7 @@ public final class VkKeyCatalog {
+         return named != null ? named : t;
+     }
+ 
+-    /** 编辑面板分组（移动/常用键/字母/数字/功能键/方向键/鼠标/滚轮/组合键）。 */
++    /** 编辑面板分组（移动/常用键/字母/数字/功能键/方向键/鼠标/滚轮/视角/组合键）。 */
+     public static List<PaletteGroup> palette() {
+         return PALETTE;
+     }
+@@ -399,6 +403,7 @@ public final class VkKeyCatalog {
+                 entry("MOUSE_PRIMARY"), entry("MOUSE_SECONDARY"), entry("MOUSE_MIDDLE"),
+                 entry("MOUSE_X1"), entry("MOUSE_X2")));
+         groups.add(group("滚轮", special(VkKey.TYPE_SCROLL, "滚轮")));
++        groups.add(group("视角", special(VkKey.TYPE_LOOK, "视角")));
+         groups.add(group("组合键",
+                 entry("CTRL+S"), entry("CTRL+C"), entry("CTRL+V"), entry("CTRL+Z"),
+                 entry("CTRL+A"), entry("CTRL+ESCAPE"), entry("ALT+TAB"), entry("SHIFT+TAB")));
+diff --git a/app/src/main/java/com/limelight/poca/vk/VkRuntime.java b/app/src/main/java/com/limelight/poca/vk/VkRuntime.java
+index fb8b9ce984ea855e9cf2c5401f0b34a04daa75a2..5499c72707f58eec90195f1257ef48df02c46cf2 100644
+--- a/app/src/main/java/com/limelight/poca/vk/VkRuntime.java
++++ b/app/src/main/java/com/limelight/poca/vk/VkRuntime.java
+@@ -8,8 +8,8 @@ import java.util.Map;
+ 
+ /**
+  * 虚拟键位运行时状态机（纯 Java，可 JVM 单测）：把「哪根手指按着哪个按钮、现在该发什么
+- * 键/鼠标/滚轮事件」翻译成 {@link Sink} 回调。本类不碰网络、不碰 View；modifier 与协议
+- * 报文由 Game 侧的 Sink 实现负责。
++ * 键/鼠标/滚轮/视角位移事件」翻译成 {@link Sink} 回调。本类不碰网络、不碰 View；modifier 与
++ * 协议报文由 Game 侧的 Sink 实现负责。
+  *
+  * <p>语义：
+  * <ul>
+@@ -20,6 +20,9 @@ import java.util.Map;
+  *       （W/A/S/D 顺序）；死区不按键；</li>
+  *   <li>{@code directional_mouse_scroll}：按手势相对按键中心的累计纵向位移换算 high-res 单位，
+  *       手指上拖 = 滚轮向上（正数）；不按鼠标键；</li>
++ *   <li>{@code mouse_look}：down 记录起点（可选先按住左/右/中键），move 把相对上一次的位移按
++ *       {@code sensitivity/50} 缩放（带小数余量，够 1px 才发）后交给 {@code sink.look}；
++ *       up/cancelAll 释放按住过的鼠标键；</li>
+  *   <li>未开启 {@code press_can_be_dragged} 的单键，手指移出半径 1.6 倍即松键（锁定键除外）；</li>
+  *   <li>{@link #cancelAll()} 释放全部已按下 token（含锁定键）并清空指针，重复调用幂等；</li>
+  *   <li>{@link #setPlan(VkPlan)} 先 cancelAll，避免换方案/重载时把键挂在被控端。</li>
+@@ -39,6 +42,12 @@ public final class VkRuntime {
+ 
+         /** 高精度滚轮，120 单位 = 一格；正数 = 向上/向左。 */
+         void scroll(int vertical, int horizontal);
++
++        /**
++         * 视角键的相对鼠标位移（px，右/下为正）。调用方保证 {@code dx}/{@code dy} 不同时为 0；
++         * 只移动指针，不改绝对位置。
++         */
++        void look(int dx, int dy);
+     }
+ 
+     private final Sink sink;
+@@ -75,7 +84,7 @@ public final class VkRuntime {
+     /**
+      * 手指按下某个键。{@code centerX/centerY/radiusPx} 是该键中心与半径的像素值
+      * （由 {@link VkGeometry#centerPx} / {@link VkGeometry#radiusPx} 得到），用于方向盘扇区
+-     * 与拖动越界判断。
++     * 与拖动越界判断；视角键把这里当作拖动起点。
+      */
+     public void down(int pointerId, int keyIndex, float centerX, float centerY, float radiusPx) {
+         if (pointers.containsKey(pointerId)) {
+@@ -119,6 +128,16 @@ public final class VkRuntime {
+         } else if (VkKey.TYPE_SCROLL.equals(key.type)) {
+             pointers.put(pointerId, binding);
+             pressed[keyIndex] = true;
++        } else if (VkKey.TYPE_LOOK.equals(key.type)) {
++            // 记录拖动起点；需要时先按住鼠标键（1→左键、2→右键、3→中键）。
++            pointers.put(pointerId, binding);
++            pressed[keyIndex] = true;
++            binding.lastX = centerX;
++            binding.lastY = centerY;
++            int mouse = lookMouseButton(key.lookButton);
++            if (mouse != 0) {
++                pressMouse(keyIndex, mouse);
++            }
+         }
+     }
+ 
+@@ -137,6 +156,10 @@ public final class VkRuntime {
+                 sink.scroll(units, 0);
+                 binding.scrollSent += units;
+             }
++        } else if (VkKey.TYPE_LOOK.equals(key.type)) {
++            updateLook(binding, x - binding.lastX, y - binding.lastY);
++            binding.lastX = x;
++            binding.lastY = y;
+         } else if (!key.pressCanBeDragged && !key.pressAndLock) {
+             if (VkGeometry.outsideDragLimit(x - binding.centerX, y - binding.centerY,
+                     binding.radiusPx)) {
+@@ -180,7 +203,7 @@ public final class VkRuntime {
+         pointers.clear();
+     }
+ 
+-    /** UI 高亮：方向盘/滚轮按下期间也算 pressed。 */
++    /** UI 高亮：方向盘/滚轮/视角按下期间也算 pressed。 */
+     public boolean isPressed(int keyIndex) {
+         return keyIndex >= 0 && keyIndex < pressed.length && pressed[keyIndex];
+     }
+@@ -207,6 +230,37 @@ public final class VkRuntime {
+         }
+     }
+ 
++    /**
++     * 视角拖动：把相对上一次的位移按 {@code sensitivity/50} 缩放，浮点余量累加，
++     * 取整后非 0 才发 {@link Sink#look}（避免慢速划动被逐帧取整成 0）。
++     */
++    private void updateLook(Binding binding, float dx, float dy) {
++        float[] scaled = VkGeometry.lookDelta(dx, dy, binding.key.sensitivity);
++        binding.lookAccX += scaled[0];
++        binding.lookAccY += scaled[1];
++        int outX = (int) binding.lookAccX;
++        int outY = (int) binding.lookAccY;
++        binding.lookAccX -= outX;
++        binding.lookAccY -= outY;
++        if (outX != 0 || outY != 0) {
++            sink.look(outX, outY);
++        }
++    }
++
++    /** 视角键的 lookButton（1/2/3）→ {@link VkKeyCatalog} 鼠标键常量；0 或未知返回 0。 */
++    private static int lookMouseButton(int lookButton) {
++        switch (lookButton) {
++            case VkKey.LOOK_BUTTON_PRIMARY:
++                return VkKeyCatalog.MOUSE_PRIMARY;
++            case VkKey.LOOK_BUTTON_SECONDARY:
++                return VkKeyCatalog.MOUSE_SECONDARY;
++            case VkKey.LOOK_BUTTON_MIDDLE:
++                return VkKeyCatalog.MOUSE_MIDDLE;
++            default:
++                return 0;
++        }
++    }
++
+     private void pressToken(int keyIndex, String token) {
+         sink.key(token, true);
+         held[keyIndex].add(token);
+@@ -268,6 +322,12 @@ public final class VkRuntime {
+         final float radiusPx;
+         int sector = -1;
+         int scrollSent;
++        /** 视角键上一次的触点位置（初始为按下点）。 */
++        float lastX;
++        float lastY;
++        /** 视角键未发出的浮点余量。 */
++        float lookAccX;
++        float lookAccY;
+ 
+         Binding(int pointerId, int keyIndex, VkKey key,
+                 float centerX, float centerY, float radiusPx) {
+diff --git a/app/src/test/java/com/limelight/poca/vk/VkBindDialogTest.java b/app/src/test/java/com/limelight/poca/vk/VkBindDialogTest.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..96d22bdb57f6923aadaa183523cbb87438102995
+--- /dev/null
++++ b/app/src/test/java/com/limelight/poca/vk/VkBindDialogTest.java
+@@ -0,0 +1,388 @@
++package com.limelight.poca.vk;
++
++import android.app.Activity;
++import android.app.Application;
++import android.content.Context;
++import android.content.SharedPreferences;
++import android.view.View;
++import android.widget.FrameLayout;
++
++import org.junit.After;
++import org.junit.Before;
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.Robolectric;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.annotation.Config;
++import org.robolectric.android.controller.ActivityController;
++
++import java.util.ArrayList;
++import java.util.Arrays;
++import java.util.List;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertNotNull;
++import static org.junit.Assert.assertNull;
++import static org.junit.Assert.assertTrue;
++
++/**
++ * 「编辑按键」对话框：组合键规则（2–4 键、修饰键顺序固定、去重、主键校验）纯函数单测，
++ * 以及单键/滚轮/视角/方向盘四种类型在真实 {@link VirtualKeysLayer} 上的打开与保存回归。
++ */
++@RunWith(RobolectricTestRunner.class)
++@Config(sdk = 28, application = Application.class)
++public class VkBindDialogTest {
++    private static final int WIDTH = 800;
++    private static final int HEIGHT = 400;
++    private static final int VIDEO_WIDTH = 600;
++    private static final int VIDEO_HEIGHT = 320;
++
++    private ActivityController<Activity> owner;
++    private Context context;
++    private FrameLayout root;
++    private View videoAnchor;
++    private VkPlanStore store;
++    private VkPlan plan;
++    private VirtualKeysLayer layer;
++    private VkBindDialog dialog;
++
++    @Before
++    public void setUp() {
++        owner = Robolectric.buildActivity(Activity.class).setup();
++        context = owner.get();
++        root = new FrameLayout(context);
++        owner.get().setContentView(root);
++        videoAnchor = new View(context);
++        root.addView(videoAnchor, new FrameLayout.LayoutParams(VIDEO_WIDTH, VIDEO_HEIGHT));
++        layout();
++
++        SharedPreferences prefs = context.getSharedPreferences(VkPlanStore.PREFS, Context.MODE_PRIVATE);
++        prefs.edit().clear().commit();
++        store = new VkPlanStore(prefs);
++        plan = testPlan();
++        store.save(plan);
++        store.setActive(plan.name);
++        store.setEnabled(true);
++
++        layer = new VirtualKeysLayer(owner.get(), root, videoAnchor, store,
++                new VirtualKeysLayer.Sink() {
++                    @Override public void key(String token, boolean down) {
++                    }
++
++                    @Override public void mouse(int button, boolean down) {
++                    }
++
++                    @Override public void scroll(int vertical, int horizontal) {
++                    }
++
++                    @Override public void look(int dx, int dy) {
++                    }
++                });
++        layer.attach();
++        layout();
++        layer.setEditMode(true);
++    }
++
++    @After
++    public void tearDown() {
++        if (dialog != null) {
++            dialog.dismiss();
++        }
++        if (layer != null) {
++            layer.detach();
++        }
++        owner.pause().stop().destroy();
++    }
++
++    private void layout() {
++        root.measure(View.MeasureSpec.makeMeasureSpec(WIDTH, View.MeasureSpec.EXACTLY),
++                View.MeasureSpec.makeMeasureSpec(HEIGHT, View.MeasureSpec.EXACTLY));
++        root.layout(0, 0, WIDTH, HEIGHT);
++    }
++
++    private static VkPlan testPlan() {
++        List<VkKey> keys = new ArrayList<>();
++        // 0：单键 W。
++        keys.add(new VkKey(VkKey.TYPE_SINGLE, "W", "", "", false, false,
++                50, 20f, 30f, 20, true));
++        // 1：滚轮。
++        keys.add(new VkKey(VkKey.TYPE_SCROLL, "", "", "", false, false,
++                50, 10f, 45f, 20, true));
++        // 2：视角键。
++        keys.add(new VkKey(VkKey.TYPE_LOOK, "", "", "", false, false,
++                50, 0, 72f, 40f, 34, true));
++        // 3：已存在的组合键 Ctrl+Shift+S。
++        keys.add(new VkKey(VkKey.TYPE_SINGLE, "CTRL+SHIFT+S", "", "", false, false,
++                50, 50f, 20f, 24, true));
++        // 4：方向盘。
++        keys.add(new VkKey(VkKey.TYPE_DIRECTION, "W+A+S+D", "wasd", "", false, true,
++                50, 20f, 70f, 42, true));
++        return new VkPlan("绑定测试", keys);
++    }
++
++    private VkBindDialog open(int index) {
++        layer.select(index);
++        dialog = new VkBindDialog(context, layer);
++        dialog.show();
++        return dialog;
++    }
++
++    // ---- 组合键规则（纯函数） ----
++
++    @Test
++    public void comboTokensUsesFixedModifierOrderThenMainKey() {
++        assertEquals(Arrays.asList("CTRL_LEFT", "SHIFT_LEFT", "ALT_LEFT", "S"),
++                VkBindDialog.comboTokens(true, true, true, false, "S"));
++        // Win(META) 在修饰键序列的最后、主键之前。
++        assertEquals(Arrays.asList("CTRL_LEFT", "SHIFT_LEFT", "META_LEFT", "S"),
++                VkBindDialog.comboTokens(true, true, false, true, "S"));
++    }
++
++    @Test
++    public void comboTokensAcceptsTwoKeyCombo() {
++        assertEquals(Arrays.asList("CTRL_LEFT", "C"),
++                VkBindDialog.comboTokens(true, false, false, false, "C"));
++        assertEquals(2, VkBindDialog.comboTokens(false, false, false, true, "TAB").size());
++    }
++
++    @Test
++    public void comboTokensAcceptsFourKeyCombo() {
++        List<String> tokens = VkBindDialog.comboTokens(true, true, true, false, "F5");
++        assertEquals(4, tokens.size());
++        assertEquals("F5", tokens.get(3));
++    }
++
++    @Test
++    public void comboTokensNormalizesMainKeyAliases() {
++        assertEquals(Arrays.asList("CTRL_LEFT", "ESCAPE"),
++                VkBindDialog.comboTokens(true, false, false, false, "esc"));
++        assertEquals(Arrays.asList("SHIFT_LEFT", "ENTER"),
++                VkBindDialog.comboTokens(false, true, false, false, " Return "));
++    }
++
++    @Test
++    public void comboLabelFormatsForDisplay() {
++        assertEquals("Ctrl+Shift+S",
++                VkBindDialog.comboLabel(true, true, false, false, "S"));
++        assertEquals("Win+回车",
++                VkBindDialog.comboLabel(false, false, false, true, "ENTER"));
++        assertEquals("Shift+↑",
++                VkBindDialog.comboLabel(false, true, false, false, "ARROW_UP"));
++    }
++
++    @Test
++    public void comboStorageLabelUsesNormalizedTokens() {
++        assertEquals("CTRL_LEFT+ALT_LEFT+S",
++                VkBindDialog.comboStorageLabel(true, false, true, false, "s"));
++    }
++
++    @Test
++    public void comboTokensRejectsComboWithoutModifier() {
++        assertTrue(VkBindDialog.comboTokens(false, false, false, false, "S").isEmpty());
++        assertEquals("", VkBindDialog.comboLabel(false, false, false, false, "S"));
++    }
++
++    @Test
++    public void comboTokensRejectsModifierAsMainKey() {
++        assertTrue(VkBindDialog.comboTokens(false, true, false, false, "CTRL_LEFT").isEmpty());
++        assertTrue(VkBindDialog.comboTokens(true, false, false, false, "SHIFT").isEmpty());
++        assertTrue(VkBindDialog.comboTokens(true, false, false, false, "META").isEmpty());
++        assertFalse(VkBindDialog.isValidMainToken("ALT_LEFT"));
++    }
++
++    @Test
++    public void comboTokensRejectsMouseTokenAsMainKey() {
++        assertTrue(VkBindDialog.comboTokens(true, false, false, false, "MOUSE_PRIMARY").isEmpty());
++        assertTrue(VkBindDialog.comboTokens(true, false, false, false, "MOUSE_X1").isEmpty());
++        assertFalse(VkBindDialog.isValidMainToken("MOUSE_LEFT"));
++    }
++
++    @Test
++    public void comboTokensRejectsUnknownMainKey() {
++        assertTrue(VkBindDialog.comboTokens(true, false, false, false, "FOO").isEmpty());
++        assertTrue(VkBindDialog.comboTokens(true, false, false, false, "  ").isEmpty());
++        assertTrue(VkBindDialog.comboTokens(true, false, false, false, null).isEmpty());
++    }
++
++    @Test
++    public void comboTokensRejectsMoreThanMaxComboKeys() {
++        // 4 个修饰键 + 主键 = 5 键 > VkKey.MAX_COMBO(4)，必须拒绝（不做去重后静默截断）。
++        assertEquals(4, VkKey.MAX_COMBO);
++        assertTrue(VkBindDialog.comboTokens(true, true, true, true, "S").isEmpty());
++        assertEquals("", VkBindDialog.comboLabel(true, true, true, true, "S"));
++    }
++
++    @Test
++    public void comboDedupeAndModifierClassification() {
++        // 修饰键别名归一后仍识别为修饰键（CTRL/SHIFT/ALT/WIN → *_LEFT）。
++        assertTrue(VkBindDialog.isModifierToken("CTRL"));
++        assertTrue(VkBindDialog.isModifierToken("win"));
++        assertTrue(VkBindDialog.isModifierToken("META_RIGHT"));
++        assertFalse(VkBindDialog.isModifierToken("S"));
++        assertEquals(0, VkBindDialog.modifierSlot("LCTRL"));
++        assertEquals(1, VkBindDialog.modifierSlot("SHIFT"));
++        assertEquals(2, VkBindDialog.modifierSlot("ALT"));
++        assertEquals(3, VkBindDialog.modifierSlot("WIN"));
++        assertEquals(-1, VkBindDialog.modifierSlot("A"));
++    }
++
++    @Test
++    public void mainKeyChoicesAreKeyboardKeysOnly() {
++        List<String> tokens = VkBindDialog.mainKeyTokens();
++        assertTrue("主键候选应覆盖字母/数字/功能键/方向键", tokens.size() >= 60);
++        assertTrue(tokens.contains("A"));
++        assertTrue(tokens.contains("0"));
++        assertTrue(tokens.contains("F12"));
++        assertTrue(tokens.contains("ARROW_LEFT"));
++        assertTrue(tokens.contains("ESCAPE"));
++        for (String token : tokens) {
++            assertTrue("主键不能是修饰键: " + token,
++                    !VkBindDialog.isModifierToken(token));
++            assertTrue("主键不能是鼠标键: " + token,
++                    !VkKeyCatalog.isMouseToken(token));
++            assertTrue("主键必须能解析出 KeyEvent: " + token,
++                    VkKeyCatalog.androidKeyCode(token) != 0);
++        }
++    }
++
++    // ---- 对话框：按类型打开与保存 ----
++
++    @Test
++    public void singleKeyDialogShowsSingleAndComboPreview() {
++        VkBindDialog bind = open(0);
++        assertTrue(bind.showing());
++        assertNotNull(bind.dialog());
++
++        bind.selectSingleToken("Q");
++        assertEquals("单键：Q", bind.previewText());
++
++        bind.setCombo(true, true, false, false, "S");
++        assertEquals("组合键：Ctrl+Shift+S", bind.previewText());
++    }
++
++    @Test
++    public void singleKeyDialogDetectsExistingComboOnOpen() {
++        VkBindDialog bind = open(3);
++        assertEquals("组合键：Ctrl+Shift+S", bind.previewText());
++        VkKey built = bind.buildKey();
++        assertNotNull(built);
++        assertEquals("CTRL_LEFT+SHIFT_LEFT+S", built.label);
++        assertEquals("Ctrl+Shift+S", built.effectiveDisplayName());
++        // 位置/半径/type 保持当前键（buildKey 从 editing 复制）。
++        assertEquals(24, built.radiusDp);
++        assertEquals(VkKey.TYPE_SINGLE, built.type);
++    }
++
++    @Test
++    public void savingSingleKeyReplacesThroughLayerAndPreservesGeometry() {
++        VkKey before = layer.currentPlan().keys.get(0);
++        VkBindDialog bind = open(0);
++        bind.selectSingleToken("Q");
++        bind.setBehavior(true, false);
++        assertTrue(bind.save());
++        assertFalse(bind.showing());
++        assertFalse(bind.buildKey() == null);
++
++        VkKey after = layer.currentPlan().keys.get(0);
++        assertEquals("Q", after.label);
++        assertEquals(VkKey.TYPE_SINGLE, after.type);
++        assertEquals(before.relX, after.relX, 0.001f);
++        assertEquals(before.relY, after.relY, 0.001f);
++        assertEquals(before.radiusDp, after.radiusDp);
++        assertTrue(after.pressAndLock);
++        assertEquals("已选：Q", layer.editorForTest().stateTextForTest());
++    }
++
++    @Test
++    public void savingInvalidCombinationDoesNotReplace() {
++        VkBindDialog bind = open(0);
++        bind.setCombo(true, true, true, true, "S"); // 5 键，非法
++        assertNull(bind.buildKey());
++        assertFalse(bind.save());
++        assertEquals("W", layer.currentPlan().keys.get(0).label);
++        assertTrue(bind.showing());
++    }
++
++    @Test
++    public void scrollDialogEditsSensitivity() {
++        VkBindDialog bind = open(1);
++        bind.setSensitivity(80);
++        assertEquals(80, bind.sensitivityValue());
++        assertTrue(bind.save());
++        assertEquals(80, layer.currentPlan().keys.get(1).sensitivity);
++        assertEquals(VkKey.TYPE_SCROLL, layer.currentPlan().keys.get(1).type);
++    }
++
++    @Test
++    public void lookDialogEditsSensitivityAndMouseButton() {
++        VkBindDialog bind = open(2);
++        bind.setSensitivity(65);
++        bind.setLookButton(2);
++        assertEquals(65, bind.sensitivityValue());
++        assertEquals(2, bind.lookButtonValue());
++        assertTrue(bind.save());
++        VkKey after = layer.currentPlan().keys.get(2);
++        assertEquals(VkKey.TYPE_LOOK, after.type);
++        assertEquals(65, after.sensitivity);
++        assertEquals(2, after.lookButton);
++        assertEquals(34, after.radiusDp);
++    }
++
++    @Test
++    public void sensitivityIsClampedToRange() {
++        VkBindDialog bind = open(1);
++        bind.setSensitivity(0);
++        assertEquals(VkKey.MIN_SENSITIVITY, bind.sensitivityValue());
++        bind.setSensitivity(5);
++        assertEquals(5, bind.sensitivityValue());
++        bind.setSensitivity(200);
++        assertEquals(VkKey.MAX_SENSITIVITY, bind.sensitivityValue());
++        bind.setSensitivity(60);
++        assertEquals(60, bind.sensitivityValue());
++    }
++
++    @Test
++    public void lookButtonValueIsClampedToKnownValues() {
++        VkBindDialog bind = open(2);
++        bind.setLookButton(9);
++        assertEquals(3, bind.lookButtonValue());
++        bind.setLookButton(0);
++        assertEquals(0, bind.lookButtonValue());
++        bind.setLookButton(1);
++        assertTrue(bind.save());
++        assertEquals(1, layer.currentPlan().keys.get(2).lookButton);
++    }
++
++    @Test
++    public void directionKeyDialogSavesWithoutChangingTheKey() {
++        VkKey before = layer.currentPlan().keys.get(4);
++        VkBindDialog bind = open(4);
++        assertTrue(bind.save());
++        VkKey after = layer.currentPlan().keys.get(4);
++        assertEquals(VkKey.TYPE_DIRECTION, after.type);
++        assertEquals(before.label, after.label);
++        assertEquals(before.relX, after.relX, 0.001f);
++        assertEquals(before.radiusDp, after.radiusDp);
++    }
++
++    @Test
++    public void dialogInitializesFromSelectedKeyBindings() {
++        VkBindDialog bind = open(3);
++        // 打开时读取当前组合键状态（Ctrl+Shift+S）：主键 S、Ctrl/Shift 勾选。
++        assertEquals("Ctrl+Shift+S", VkBindDialog.comboLabel(true, true, false, false, "S"));
++        assertTrue(bind.previewText().contains("Ctrl+Shift+S"));
++    }
++
++    @Test
++    public void standaloneComboBuilderShowsAndCanBeDismissed() {
++        final String[] confirmed = new String[1];
++        android.app.AlertDialog builder = VkBindDialog.showComboBuilder(context, "自定义组合键",
++                label -> confirmed[0] = label);
++        assertNotNull(builder);
++        assertTrue(builder.isShowing());
++        builder.dismiss();
++        assertFalse(builder.isShowing());
++        assertNull(confirmed[0]);
++    }
++}
+diff --git a/app/src/test/java/com/limelight/poca/vk/VkButtonViewTest.java b/app/src/test/java/com/limelight/poca/vk/VkButtonViewTest.java
+index a7a75e6191857ca12d55d2d401960764af3da84e..961ced9ff76a7faf680dfc34cbf1e088453384c8 100644
+--- a/app/src/test/java/com/limelight/poca/vk/VkButtonViewTest.java
++++ b/app/src/test/java/com/limelight/poca/vk/VkButtonViewTest.java
+@@ -16,6 +16,7 @@ import org.junit.runner.RunWith;
+ import org.robolectric.Robolectric;
+ import org.robolectric.RobolectricTestRunner;
+ import org.robolectric.annotation.Config;
++import org.robolectric.annotation.GraphicsMode;
+ import org.robolectric.android.controller.ActivityController;
+ 
+ import java.util.ArrayList;
+@@ -23,14 +24,16 @@ import java.util.List;
+ 
+ import static org.junit.Assert.assertEquals;
+ import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertNotEquals;
+ import static org.junit.Assert.assertTrue;
+ 
+ /**
+  * 单键 View 的几何/触摸/绘制回归：位置由 LayoutParams 表达（不用 layout() 自己移），
+- * 触摸只回调 layer，编辑态改成拖动。
++ * 触摸只回调 layer，编辑态改成拖动；v2 起还覆盖行走摇杆的跟手圆钮/扇区高亮与视角盘绘制。
+  */
+ @RunWith(RobolectricTestRunner.class)
+ @Config(sdk = 28, application = Application.class)
++@GraphicsMode(GraphicsMode.Mode.NATIVE)
+ public class VkButtonViewTest {
+     private static final int WIDTH = 800;
+     private static final int HEIGHT = 400;
+@@ -102,6 +105,11 @@ public class VkButtonViewTest {
+                 VkKey.DEFAULT_SENSITIVITY, relX, relY, radiusDp, true);
+     }
+ 
++    private static VkKey lookKey(int lookButton, int radiusDp, float relX, float relY) {
++        return new VkKey(VkKey.TYPE_LOOK, "", "", "", false, false,
++                VkKey.DEFAULT_SENSITIVITY, lookButton, relX, relY, radiusDp, true);
++    }
++
+     private VkButtonView button(VkKey key) {
+         VkButtonView view = new VkButtonView(context, key);
+         view.setListener(listener);
+@@ -129,6 +137,21 @@ public class VkButtonViewTest {
+         }
+     }
+ 
++    private void touch(VkButtonView view, int action, float x, float y) {
++        MotionEvent event = MotionEvent.obtain(1000, 1000, action, x, y, 0);
++        try {
++            view.dispatchTouchEvent(event);
++        } finally {
++            event.recycle();
++        }
++    }
++
++    private static void drawToBitmap(View view, int size) {
++        view.layout(0, 0, size, size);
++        Bitmap bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
++        view.draw(new Canvas(bitmap));
++    }
++
+     // mdpi（density=1）下 radiusDp 就是像素。
+ 
+     @Test
+@@ -256,14 +279,177 @@ public class VkButtonViewTest {
+     }
+ 
+     @Test
+-    public void drawsAllThreeKeyTypesWithoutCrashing() {
++    public void drawsAllKeyTypesWithoutCrashing() {
+         Bitmap bitmap = Bitmap.createBitmap(80, 80, Bitmap.Config.ARGB_8888);
+         Canvas canvas = new Canvas(bitmap);
+-        for (String type : new String[]{VkKey.TYPE_SINGLE, VkKey.TYPE_DIRECTION, VkKey.TYPE_SCROLL}) {
++        for (String type : new String[]{VkKey.TYPE_SINGLE, VkKey.TYPE_DIRECTION,
++                VkKey.TYPE_SCROLL, VkKey.TYPE_LOOK}) {
+             VkButtonView view = new VkButtonView(context, key(type, "W", "", 50f, 50f, 18));
+             view.setGeometry(0, 0, 800, 400, 1f, 1f);
+             view.layout(0, 0, 80, 80);
+             view.draw(canvas);
+         }
++        for (int lookButton = 0; lookButton <= 3; lookButton++) {
++            VkButtonView view = new VkButtonView(context, lookKey(lookButton, 34, 50f, 50f));
++            view.layout(0, 0, 68, 68);
++            view.draw(canvas);
++        }
++    }
++
++    @Test
++    public void directionDrawsWithoutCrashingAtSmallRadius() {
++        VkButtonView view = new VkButtonView(context, key(VkKey.TYPE_DIRECTION,
++                "W+A+S+D", "wasd", 50f, 50f, VkKey.MIN_RADIUS_DP));
++        drawToBitmap(view, 20);
++        VkButtonView large = new VkButtonView(context, key(VkKey.TYPE_DIRECTION,
++                "W+A+S+D", "wasd", 50f, 50f, VkKey.MAX_RADIUS_DP));
++        drawToBitmap(large, 192);
++        // 有实际绘制内容（中心有底色，不是全透明）。
++        Bitmap check = Bitmap.createBitmap(192, 192, Bitmap.Config.ARGB_8888);
++        large.draw(new Canvas(check));
++        assertNotEquals(0, check.getPixel(96, 96));
++    }
++
++    // ---- 行走摇杆：跟手圆钮 / 扇区高亮 ----
++
++    /** 半径 42dp（v2 默认方向盘大小），mdpi 下 View 为 84x84、中心 42,42。 */
++    private VkButtonView directionStick(int radiusDp) {
++        return button(key(VkKey.TYPE_DIRECTION, "W+A+S+D", "wasd", 50f, 50f, radiusDp));
++    }
++
++    @Test
++    public void directionKnobFollowsTouchAndClampsAt55PercentRadius() {
++        VkButtonView view = directionStick(42);
++        assertEquals(84, view.getWidth());
++        float center = view.getWidth() / 2f;
++        touch(view, MotionEvent.ACTION_DOWN, center, center);
++        assertTrue("按下后开始跟手", view.trackingPointer());
++        assertEquals(0f, view.knobForTest()[0], 0.01f);
++
++        // 向右拖 30px：超过 0.55R=23.1 的部分被钳制。
++        touch(view, MotionEvent.ACTION_MOVE, center + 30f, center);
++        float[] knob = view.knobForTest();
++        assertEquals(23.1f, knob[0], 0.2f);
++        assertEquals(0f, knob[1], 0.2f);
++        assertEquals(0, view.sectorForTest());
++
++        // 抬手回中、扇区清空。
++        touch(view, MotionEvent.ACTION_UP, center + 30f, center);
++        assertEquals(0f, view.knobForTest()[0], 0.01f);
++        assertEquals(-1, view.sectorForTest());
++        assertEquals(0, view.highlightedDirectionsForTest());
++    }
++
++    @Test
++    public void directionDeadZoneSnapsKnobToCenterAndClearsHighlight() {
++        VkButtonView view = directionStick(42);
++        float center = view.getWidth() / 2f;
++        touch(view, MotionEvent.ACTION_DOWN, center, center);
++        // 5,5 的偏移小于死区 0.25R=10.5：圆钮回中、不亮任何方向。
++        touch(view, MotionEvent.ACTION_MOVE, center + 5f, center + 5f);
++        assertEquals(0f, view.knobForTest()[0], 0.01f);
++        assertEquals(0f, view.knobForTest()[1], 0.01f);
++        assertEquals(-1, view.sectorForTest());
++        assertEquals(0, view.highlightedDirectionsForTest());
++    }
++
++    @Test
++    public void directionHighlightsOneCardinalDirectionInItsSector() {
++        VkButtonView view = directionStick(42);
++        float center = view.getWidth() / 2f;
++        touch(view, MotionEvent.ACTION_DOWN, center, center);
++        touch(view, MotionEvent.ACTION_MOVE, center, center - 30f); // 上 = W
++        assertEquals(6, view.sectorForTest());
++        assertEquals(VkGeometry.DirectionKeys.W, view.highlightedDirectionsForTest());
++    }
++
++    @Test
++    public void diagonalSectorHighlightsTwoDirections() {
++        VkButtonView view = directionStick(42);
++        float center = view.getWidth() / 2f;
++        touch(view, MotionEvent.ACTION_DOWN, center, center);
++        touch(view, MotionEvent.ACTION_MOVE, center + 30f, center + 30f); // 右下 = S+D
++        assertEquals(1, view.sectorForTest());
++        assertEquals(VkGeometry.DirectionKeys.S | VkGeometry.DirectionKeys.D,
++                view.highlightedDirectionsForTest());
++    }
++
++    @Test
++    public void editModeNeverFollowsTouchAndKeepsDirectionHighlightOff() {
++        VkButtonView view = directionStick(42);
++        view.setEditMode(true);
++        float center = view.getWidth() / 2f;
++        touch(view, MotionEvent.ACTION_DOWN, center, center);
++        touch(view, MotionEvent.ACTION_MOVE, center + 45f, center + 20f);
++        assertEquals(0f, view.knobForTest()[0], 0.01f);
++        assertEquals(0f, view.knobForTest()[1], 0.01f);
++        assertEquals(-1, view.sectorForTest());
++        assertEquals(0, view.highlightedDirectionsForTest());
++        assertTrue("编辑态仍然进入拖动", listener.of("dragStart").size() == 1);
++    }
++
++    @Test
++    public void directionHighlightsResetWhenEnteringEditMode() {
++        VkButtonView view = directionStick(42);
++        float center = view.getWidth() / 2f;
++        touch(view, MotionEvent.ACTION_DOWN, center, center);
++        touch(view, MotionEvent.ACTION_MOVE, center + 30f, center);
++        assertEquals(VkGeometry.DirectionKeys.D, view.highlightedDirectionsForTest());
++        view.setEditMode(true);
++        assertEquals(0, view.highlightedDirectionsForTest());
++        assertEquals(0f, view.knobForTest()[0], 0.01f);
++    }
++
++    // ---- 视角盘 ----
++
++    @Test
++    public void lookKnobFollowsTouchAndClampsLikeStick() {
++        VkButtonView view = button(lookKey(0, 34, 50f, 50f));
++        assertEquals(68, view.getWidth());
++        float center = view.getWidth() / 2f;
++        touch(view, MotionEvent.ACTION_DOWN, center, center);
++        touch(view, MotionEvent.ACTION_MOVE, center + 40f, center + 20f);
++        float[] knob = view.knobForTest();
++        // 位移被钳到 0.55R = 18.7px。
++        assertEquals(18.7f, (float) Math.hypot(knob[0], knob[1]), 0.2f);
++        assertEquals(0.5f, knob[1] / knob[0], 0.02f);
++        touch(view, MotionEvent.ACTION_UP, center + 40f, center + 20f);
++        assertEquals(0f, view.knobForTest()[0], 0.01f);
++        assertEquals(0f, view.knobForTest()[1], 0.01f);
++    }
++
++    @Test
++    public void lookButtonMarkerMappingForCornerBadge() {
++        assertEquals("", VkButtonView.lookButtonMarker(0));
++        assertEquals("L", VkButtonView.lookButtonMarker(1));
++        assertEquals("R", VkButtonView.lookButtonMarker(2));
++        assertEquals("M", VkButtonView.lookButtonMarker(3));
++        assertEquals("", VkButtonView.lookButtonMarker(9));
++    }
++
++    @Test
++    public void lookEditModeDoesNotFollowTouch() {
++        VkButtonView view = button(lookKey(2, 34, 50f, 50f));
++        view.setEditMode(true);
++        float center = view.getWidth() / 2f;
++        touch(view, MotionEvent.ACTION_DOWN, center, center);
++        touch(view, MotionEvent.ACTION_MOVE, center + 30f, center);
++        assertEquals(0f, view.knobForTest()[0], 0.01f);
++        assertEquals(0f, view.knobForTest()[1], 0.01f);
++    }
++
++    @Test
++    public void lookDrawsWithEveryMouseButtonMarker() {
++        Bitmap bitmap = Bitmap.createBitmap(68, 68, Bitmap.Config.ARGB_8888);
++        Canvas canvas = new Canvas(bitmap);
++        for (int lookButton = 0; lookButton <= 3; lookButton++) {
++            VkButtonView view = new VkButtonView(context, lookKey(lookButton, 34, 50f, 50f));
++            view.layout(0, 0, 68, 68);
++            view.draw(canvas);
++            // 拖动时的准星/细线分支也画一遍。
++            touch(view, MotionEvent.ACTION_DOWN, 34f, 34f);
++            touch(view, MotionEvent.ACTION_MOVE, 54f, 44f);
++            view.draw(canvas);
++        }
+     }
+ }
+diff --git a/app/src/test/java/com/limelight/poca/vk/VkGeometryTest.java b/app/src/test/java/com/limelight/poca/vk/VkGeometryTest.java
+index 15b42ea982093e48c239556336bf8dc1427fd4ad..44d4a979234e2327eb90fee81c2465dbc416741b 100644
+--- a/app/src/test/java/com/limelight/poca/vk/VkGeometryTest.java
++++ b/app/src/test/java/com/limelight/poca/vk/VkGeometryTest.java
+@@ -202,4 +202,31 @@ public class VkGeometryTest {
+         assertEquals(10, VkGeometry.scrollAmount(-24f, 0f, 0));
+         assertEquals(20, VkGeometry.scrollAmount(-24f, 500f, 0));
+     }
++
++    @Test
++    public void lookDeltaScalesAtSensitivity50() {
++        assertEquals(50f, VkGeometry.LOOK_SENSITIVITY_BASE, 0f);
++        assertArrayEquals(new float[]{10f, -20f}, VkGeometry.lookDelta(10f, -20f, 50), 0.0001f);
++        assertArrayEquals(new float[]{0f, 0f}, VkGeometry.lookDelta(0f, 0f, 50), 0f);
++    }
++
++    @Test
++    public void lookDeltaScalesWithSensitivity() {
++        // 100 = 2 倍；25 = 0.5 倍；0 视为默认 50；越界按 1/100 钳制。
++        assertArrayEquals(new float[]{20f, 10f}, VkGeometry.lookDelta(10f, 5f, 100), 0.0001f);
++        assertArrayEquals(new float[]{5f, -2.5f}, VkGeometry.lookDelta(10f, -5f, 25), 0.0001f);
++        assertArrayEquals(new float[]{10f, 10f}, VkGeometry.lookDelta(10f, 10f, 0), 0.0001f);
++        assertArrayEquals(new float[]{20f, 20f}, VkGeometry.lookDelta(10f, 10f, 500), 0.0001f);
++        assertArrayEquals(new float[]{0.2f, 0.2f}, VkGeometry.lookDelta(10f, 10f, 1), 0.0001f);
++    }
++
++    @Test
++    public void lookDeltaKeepsFractionalPartForCaller() {
++        // 余量由 VkRuntime 累加，本函数必须保留小数，不能提前取整成 0。
++        float[] half = VkGeometry.lookDelta(1f, 0f, 25);
++        assertEquals(0.5f, half[0], 0.0001f);
++        assertEquals(0f, half[1], 0f);
++        assertArrayEquals(new float[]{-0.5f, 0.5f}, VkGeometry.lookDelta(-1f, 1f, 25),
++                0.0001f);
++    }
+ }
+diff --git a/app/src/test/java/com/limelight/poca/vk/VkKeyCatalogTest.java b/app/src/test/java/com/limelight/poca/vk/VkKeyCatalogTest.java
+index c3e499a0443b5db9c3782a8745e759ee8ff0b14c..aae04c289dd2a968a66c9dfab7d6907fd0eeaa9e 100644
+--- a/app/src/test/java/com/limelight/poca/vk/VkKeyCatalogTest.java
++++ b/app/src/test/java/com/limelight/poca/vk/VkKeyCatalogTest.java
+@@ -226,26 +226,40 @@ public class VkKeyCatalogTest {
+     }
+ 
+     @Test
+-    public void paletteHasTheNinePromisedGroups() {
++    public void paletteHasTheTenPromisedGroups() {
+         List<String> titles = new ArrayList<>();
+         for (VkKeyCatalog.PaletteGroup group : VkKeyCatalog.palette()) {
+             titles.add(group.title);
+             assertFalse(group.entries.isEmpty());
+         }
+         assertEquals(Arrays.asList("移动", "常用键", "字母", "数字", "功能键",
+-                "方向键", "鼠标", "滚轮", "组合键"), titles);
++                "方向键", "鼠标", "滚轮", "视角", "组合键"), titles);
+     }
+ 
+     @Test
+-    public void paletteMarksDirectionAndScrollSpecialEntries() {
++    public void paletteMarksDirectionScrollAndLookSpecialEntries() {
+         VkKeyCatalog.PaletteEntry direction = findEntry(VkKey.TYPE_DIRECTION);
+         assertNotNull(direction);
+         assertEquals("方向盘", direction.label);
+         VkKeyCatalog.PaletteEntry scroll = findEntry(VkKey.TYPE_SCROLL);
+         assertNotNull(scroll);
+         assertEquals("滚轮", scroll.label);
++        VkKeyCatalog.PaletteEntry look = findEntry(VkKey.TYPE_LOOK);
++        assertNotNull("调色板应有视角入口", look);
++        assertEquals("视角", look.label);
+         assertTrue(VkKey.isKnownType(direction.token));
+         assertTrue(VkKey.isKnownType(scroll.token));
++        assertTrue(VkKey.isKnownType(look.token));
++    }
++
++    @Test
++    public void displayNameLookReturnsViewText() {
++        assertEquals("视角", VkKeyCatalog.displayName(VkKey.TYPE_LOOK));
++        assertEquals("视角", VkKeyCatalog.displayName("MOUSE_LOOK"));
++        assertEquals("视角", VkKeyCatalog.displayName(" mouse_look "));
++        // 视角不是鼠标键 token，不能误判成 MOUSE_* 常量。
++        assertEquals(0, VkKeyCatalog.mouseButton("MOUSE_LOOK"));
++        assertFalse(VkKeyCatalog.isMouseToken("MOUSE_LOOK"));
+     }
+ 
+     @Test
+diff --git a/app/src/test/java/com/limelight/poca/vk/VkKeyTest.java b/app/src/test/java/com/limelight/poca/vk/VkKeyTest.java
+index c03030a6c7847ed050252c662269e571cb7ddf76..c79d8791dfbddf094755f688f852c5dab495be56 100644
+--- a/app/src/test/java/com/limelight/poca/vk/VkKeyTest.java
++++ b/app/src/test/java/com/limelight/poca/vk/VkKeyTest.java
+@@ -83,13 +83,14 @@ public class VkKeyTest {
+     }
+ 
+     @Test
+-    public void radiusClampedTo12To40WithZeroMeaningDefault() {
++    public void radiusClampedTo10To96WithZeroMeaningDefault() {
+         assertEquals(VkKey.DEFAULT_RADIUS_DP, keyWithRadius(0).radiusDp);
+         assertEquals(VkKey.MIN_RADIUS_DP, keyWithRadius(5).radiusDp);
+-        assertEquals(VkKey.MIN_RADIUS_DP, keyWithRadius(12).radiusDp);
++        assertEquals(VkKey.MIN_RADIUS_DP, keyWithRadius(10).radiusDp);
+         assertEquals(18, keyWithRadius(18).radiusDp);
+-        assertEquals(VkKey.MAX_RADIUS_DP, keyWithRadius(40).radiusDp);
+-        assertEquals(VkKey.MAX_RADIUS_DP, keyWithRadius(99).radiusDp);
++        assertEquals(40, keyWithRadius(40).radiusDp);
++        assertEquals(VkKey.MAX_RADIUS_DP, keyWithRadius(96).radiusDp);
++        assertEquals(VkKey.MAX_RADIUS_DP, keyWithRadius(120).radiusDp);
+     }
+ 
+     @Test
+@@ -152,8 +153,10 @@ public class VkKeyTest {
+                 20f, 70f, 30, true);
+         VkKey scroll = new VkKey(VkKey.TYPE_SCROLL, "", "", "", false, false, 50,
+                 10f, 45f, 18, true);
++        VkKey look = lookKey(VkKey.LOOK_BUTTON_NONE);
+         assertEquals("方向", direction.effectiveDisplayName());
+         assertEquals("滚轮", scroll.effectiveDisplayName());
++        assertEquals("视角", look.effectiveDisplayName());
+         assertEquals("按键", single("").effectiveDisplayName());
+     }
+ 
+@@ -248,7 +251,7 @@ public class VkKeyTest {
+         VkKey key = VkKey.fromJson(new JSONObject(json));
+         assertEquals(0f, key.relX, 0f);
+         assertEquals(100f, key.relY, 0f);
+-        assertEquals(40, key.radiusDp);
++        assertEquals(VkKey.MAX_RADIUS_DP, key.radiusDp);
+         assertFalse(key.visible);
+         assertEquals(100, key.sensitivity);
+         assertTrue(key.pressAndLock);
+@@ -291,6 +294,117 @@ public class VkKeyTest {
+         assertTrue(VkKey.isKnownType("combination_key"));
+     }
+ 
++    @Test
++    public void lookTypeIsKnownAndEffectiveNameIsView() {
++        VkKey look = lookKey(VkKey.LOOK_BUTTON_NONE);
++        assertTrue(VkKey.isKnownType(VkKey.TYPE_LOOK));
++        assertTrue(VkKey.isKnownType("MOUSE_LOOK"));
++        assertEquals(VkKey.TYPE_LOOK, look.type);
++        assertEquals("视角", look.effectiveDisplayName());
++        // 显式 display_name（导入的方案可能自带）优先于推导文字。
++        assertEquals("转视角", look.withDisplayName("转视角").effectiveDisplayName());
++    }
++
++    @Test
++    public void lookButtonClampedToZeroThroughThree() {
++        assertEquals(VkKey.LOOK_BUTTON_NONE, lookKey(-2).lookButton);
++        assertEquals(VkKey.LOOK_BUTTON_NONE, lookKey(0).lookButton);
++        assertEquals(VkKey.LOOK_BUTTON_PRIMARY, lookKey(1).lookButton);
++        assertEquals(VkKey.LOOK_BUTTON_SECONDARY, lookKey(2).lookButton);
++        assertEquals(VkKey.LOOK_BUTTON_MIDDLE, lookKey(3).lookButton);
++        assertEquals(VkKey.MAX_LOOK_BUTTON, lookKey(99).lookButton);
++    }
++
++    @Test
++    public void legacyElevenArgConstructorKeepsLookButtonZero() {
++        VkKey legacy = new VkKey(VkKey.TYPE_LOOK, "", "", "", false, false, 50,
++                50f, 50f, 34, true);
++        assertEquals(VkKey.LOOK_BUTTON_NONE, legacy.lookButton);
++        assertEquals(34, legacy.radiusDp);
++        // 旧构造对普通键的行为不变。
++        assertEquals(VkKey.LOOK_BUTTON_NONE, single("W").lookButton);
++    }
++
++    @Test
++    public void withLookButtonAndSensitivityPreserveOtherFields() {
++        VkKey base = lookKey(VkKey.LOOK_BUTTON_NONE);
++        VkKey withButton = base.withLookButton(VkKey.LOOK_BUTTON_SECONDARY);
++        assertEquals(VkKey.LOOK_BUTTON_SECONDARY, withButton.lookButton);
++        assertEquals(base.sensitivity, withButton.sensitivity);
++        assertEquals(base.relX, withButton.relX, 0f);
++        assertEquals(base.relY, withButton.relY, 0f);
++        assertEquals(base.radiusDp, withButton.radiusDp);
++        assertEquals(base.type, withButton.type);
++
++        VkKey louder = base.withSensitivity(80);
++        assertEquals(80, louder.sensitivity);
++        assertEquals(base.lookButton, louder.lookButton);
++        assertEquals(base.relX, louder.relX, 0f);
++        assertEquals(50, base.withSensitivity(0).sensitivity);
++        assertEquals(100, base.withSensitivity(500).sensitivity);
++        assertEquals(VkKey.LOOK_BUTTON_MIDDLE, base.withLookButton(77).lookButton);
++    }
++
++    @Test
++    public void lookJsonCarriesSensitivityAndLookButton() throws Exception {
++        VkKey look = new VkKey(VkKey.TYPE_LOOK, "", "视角", "", false, false, 75,
++                VkKey.LOOK_BUTTON_SECONDARY, 72f, 40f, 34, true);
++        JSONObject json = new JSONObject(look.toJson());
++        assertEquals("mouse_look", json.getString("type"));
++        JSONObject extra = json.getJSONObject("extra");
++        assertEquals(75, extra.getInt("sensitivity"));
++        assertEquals(2, extra.getInt("look_button"));
++        assertFalse("视角键不写行为开关", extra.has("press_and_lock"));
++        assertFalse("视角键不写行为开关", extra.has("press_can_be_dragged"));
++        VkKey parsed = VkKey.fromJson(json);
++        assertEquals(VkKey.TYPE_LOOK, parsed.type);
++        assertEquals(75, parsed.sensitivity);
++        assertEquals(2, parsed.lookButton);
++        assertEquals(34, parsed.radiusDp);
++        assertEquals(72f, parsed.relX, 0.0001f);
++        assertEquals(40f, parsed.relY, 0.0001f);
++    }
++
++    @Test
++    public void lookJsonDefaultsAndClampsLookButton() throws Exception {
++        VkKey defaults = VkKey.fromJson(new JSONObject("{\"type\":\"mouse_look\"}"));
++        assertEquals(VkKey.LOOK_BUTTON_NONE, defaults.lookButton);
++        assertEquals(VkKey.DEFAULT_SENSITIVITY, defaults.sensitivity);
++        assertEquals(VkKey.DEFAULT_RADIUS_DP, defaults.radiusDp);
++        assertEquals("视角", defaults.effectiveDisplayName());
++
++        VkKey high = VkKey.fromJson(new JSONObject(
++                "{\"type\":\"mouse_look\",\"extra\":{\"look_button\":9,\"sensitivity\":-3}}"));
++        assertEquals(VkKey.MAX_LOOK_BUTTON, high.lookButton);
++        assertEquals(VkKey.DEFAULT_SENSITIVITY, high.sensitivity);
++        VkKey low = VkKey.fromJson(new JSONObject(
++                "{\"type\":\"mouse_look\",\"extra\":{\"look_button\":-1}}"));
++        assertEquals(VkKey.LOOK_BUTTON_NONE, low.lookButton);
++    }
++
++    @Test
++    public void legacySchemeRadiusCompatIsClampedIntoNewRange() throws Exception {
++        // 旧方案（v1 半径 12–40）原样保留；越界半径按 10–96 钳制。
++        VkKey oldScheme = VkKey.fromJson(new JSONObject(
++                "{\"type\":\"direction_swipehold\",\"label\":\"W+A+S+D\","
++                        + "\"icon\":{\"radius\":30}}"));
++        assertEquals(30, oldScheme.radiusDp);
++        VkKey tiny = VkKey.fromJson(new JSONObject(
++                "{\"type\":\"single_key\",\"label\":\"W\",\"icon\":{\"radius\":6}}"));
++        assertEquals(VkKey.MIN_RADIUS_DP, tiny.radiusDp);
++        VkKey huge = VkKey.fromJson(new JSONObject(
++                "{\"type\":\"single_key\",\"label\":\"W\",\"icon\":{\"radius\":200}}"));
++        assertEquals(VkKey.MAX_RADIUS_DP, huge.radiusDp);
++        VkKey max = VkKey.fromJson(new JSONObject(
++                "{\"type\":\"single_key\",\"label\":\"W\",\"icon\":{\"radius\":96}}"));
++        assertEquals(VkKey.MAX_RADIUS_DP, max.radiusDp);
++    }
++
++    private static VkKey lookKey(int lookButton) {
++        return new VkKey(VkKey.TYPE_LOOK, "", "", "", false, false, 50,
++                lookButton, 50f, 50f, 34, true);
++    }
++
+     private static VkKey keyWithRadius(int radiusDp) {
+         return new VkKey(VkKey.TYPE_SINGLE, "W", "", "", false, false, 50,
+                 50f, 50f, radiusDp, true);
+diff --git a/app/src/test/java/com/limelight/poca/vk/VkLayerTest.java b/app/src/test/java/com/limelight/poca/vk/VkLayerTest.java
+index 978e3e98c803eaa77086b8d00091c2e64ade2bdc..167e27a37edd56b05aec601b1419609482d90aa4 100644
+--- a/app/src/test/java/com/limelight/poca/vk/VkLayerTest.java
++++ b/app/src/test/java/com/limelight/poca/vk/VkLayerTest.java
+@@ -6,7 +6,10 @@ import android.content.Context;
+ import android.content.SharedPreferences;
+ import android.view.MotionEvent;
+ import android.view.View;
++import android.view.ViewGroup;
++import android.widget.Button;
+ import android.widget.FrameLayout;
++import android.widget.HorizontalScrollView;
+ 
+ import org.junit.After;
+ import org.junit.Before;
+@@ -23,11 +26,13 @@ import java.util.List;
+ import static org.junit.Assert.assertEquals;
+ import static org.junit.Assert.assertFalse;
+ import static org.junit.Assert.assertNotNull;
++import static org.junit.Assert.assertNull;
+ import static org.junit.Assert.assertTrue;
+ 
+ /**
+  * 浮层管理回归：真实 FrameLayout 里按画面（letterbox）矩形布局、每键一个子 View、
+  * 多指触摸分裂、编辑拖动/添加/删除/缩放、透明度与生命周期释放。
++ * v2 起还覆盖「绑定」对话框入口、replaceSelected、编辑条 4dp 步进与横向滚动按钮行。
+  */
+ @RunWith(RobolectricTestRunner.class)
+ @Config(sdk = 28, application = Application.class)
+@@ -55,6 +60,10 @@ public class VkLayerTest {
+             events.add("scroll " + vertical + "," + horizontal);
+         }
+ 
++        @Override public void look(int dx, int dy) {
++            events.add("look " + dx + "," + dy);
++        }
++
+         List<String> of(String prefix) {
+             List<String> out = new ArrayList<>();
+             for (String event : events) if (event.startsWith(prefix)) out.add(event);
+@@ -127,13 +136,16 @@ public class VkLayerTest {
+                 50, 70f, 70f, 18, true));
+         // 2：方向盘。
+         keys.add(new VkKey(VkKey.TYPE_DIRECTION, "W+A+S+D", "wasd", "", false, true,
+-                50, 20f, 70f, 30, true));
++                50, 20f, 70f, 42, true));
+         // 3：滚轮。
+         keys.add(new VkKey(VkKey.TYPE_SCROLL, "", "", "", false, false,
+-                50, 10f, 45f, 18, true));
++                50, 10f, 45f, 20, true));
+         // 4：空格。
+         keys.add(new VkKey(VkKey.TYPE_SINGLE, "SPACE", "", "", false, false,
+                 50, 74f, 90f, 20, true));
++        // 5：视角键（v2 新增类型）。
++        keys.add(new VkKey(VkKey.TYPE_LOOK, "", "", "", false, false,
++                50, 0, 72f, 40f, 34, true));
+         return new VkPlan("测试方案", keys);
+     }
+ 
+@@ -177,12 +189,29 @@ public class VkLayerTest {
+         return view;
+     }
+ 
++    private static VkKey singleKey(String label, float relX, float relY, int radiusDp) {
++        return new VkKey(VkKey.TYPE_SINGLE, label, "", "", false, false,
++                50, relX, relY, radiusDp, true);
++    }
++
++    private static HorizontalScrollView findHorizontalScroll(View view) {
++        if (view instanceof HorizontalScrollView) return (HorizontalScrollView) view;
++        if (view instanceof ViewGroup) {
++            ViewGroup group = (ViewGroup) view;
++            for (int i = 0; i < group.getChildCount(); i++) {
++                HorizontalScrollView found = findHorizontalScroll(group.getChildAt(i));
++                if (found != null) return found;
++            }
++        }
++        return null;
++    }
++
+     // ---- 布局 ----
+ 
+     @Test
+     public void attachCreatesOneButtonViewPerKey() {
+-        assertEquals(5, layer.buttonCountForTest());
+-        assertEquals("测试方案 · 5 键", layer.status());
++        assertEquals(6, layer.buttonCountForTest());
++        assertEquals("测试方案 · 6 键", layer.status());
+         assertNotNull(layer.editorForTest());
+         assertFalse(layer.editorForTest().showing());
+         assertEquals(View.VISIBLE, button(0).getVisibility());
+@@ -269,6 +298,16 @@ public class VkLayerTest {
+         assertTrue(sink.of("mouse ").isEmpty());
+     }
+ 
++    @Test
++    public void draggingTheLookPadSendsRelativeMouseMovement() {
++        VkButtonView view = button(5);
++        press(view);
++        moveBy(view, 40f, -10f);
++        assertEquals("look 40,-10", sink.events.get(0));
++        release(view);
++        assertTrue(sink.of("look ").size() == 1);
++    }
++
+     // ---- 编辑 ----
+ 
+     @Test
+@@ -325,8 +364,7 @@ public class VkLayerTest {
+     public void addKeyAppendsSelectsAndShowsInStatus() {
+         layer.setEditMode(true);
+         int before = layer.buttonCountForTest();
+-        layer.addKey(new VkKey(VkKey.TYPE_SINGLE, "A", "", "", false, false,
+-                50, 55f, 55f, 18, true));
++        layer.addKey(singleKey("A", 55f, 55f, 20));
+         assertEquals(before + 1, layer.buttonCountForTest());
+         assertEquals(before, layer.selectedForTest());
+         assertTrue(layer.status().contains("已选 A"));
+@@ -358,24 +396,216 @@ public class VkLayerTest {
+     }
+ 
+     @Test
+-    public void paletteEntriesBuildTheRightKeyTypes() {
++    public void editorResizeButtonsUseFourDpStep() {
++        layer.setEditMode(true);
++        layer.select(0);
++        VkEditorBar editor = layer.editorForTest();
++        assertEquals(18, layer.currentPlan().keys.get(0).radiusDp);
++
++        editor.buttonForTest("放大").performClick();
++        assertEquals(22, layer.currentPlan().keys.get(0).radiusDp);
++        editor.buttonForTest("缩小").performClick();
++        editor.buttonForTest("缩小").performClick();
++        assertEquals(14, layer.currentPlan().keys.get(0).radiusDp);
++    }
++
++    @Test
++    public void editorButtonRowIsHorizontallyScrollable() {
++        VkEditorBar editor = layer.editorForTest();
++        assertNotNull("编辑条按钮行必须包在 HorizontalScrollView 里",
++                findHorizontalScroll(editor.rootView()));
++    }
++
++    @Test
++    public void editorHasBindButtonThatOpensTheBindDialog() {
++        layer.setEditMode(true);
++        layer.select(0);
++        VkEditorBar editor = layer.editorForTest();
++        assertNotNull("v2 编辑条新增「绑定」", editor.buttonForTest("绑定"));
++        assertTrue(editor.buttonForTest("绑定").isEnabled());
++        editor.buttonForTest("绑定").performClick();
++        assertTrue(editor.bindDialogShowingForTest());
++        assertNotNull(editor.bindDialogForTest());
++        editor.bindDialogForTest().dismiss();
++        assertFalse(editor.bindDialogShowingForTest());
++    }
++
++    @Test
++    public void bindButtonIsDisabledWithoutSelection() {
++        layer.setEditMode(true);
++        VkEditorBar editor = layer.editorForTest();
++        assertEquals("未选中", editor.stateTextForTest());
++        assertFalse(editor.buttonForTest("绑定").isEnabled());
++    }
++
++    @Test
++    public void paletteEntriesBuildTheRightKeyTypesAndDefaultRadii() {
+         VkEditorBar editor = layer.editorForTest();
+         VkKey direction = editor.keyFor(new VkKeyCatalog.PaletteEntry(
+                 VkKey.TYPE_DIRECTION, "方向盘"));
+         assertNotNull(direction);
+         assertEquals(VkKey.TYPE_DIRECTION, direction.type);
+-        assertEquals(30, direction.radiusDp);
++        assertEquals(42, direction.radiusDp);
+ 
+         VkKey scroll = editor.keyFor(new VkKeyCatalog.PaletteEntry(
+                 VkKey.TYPE_SCROLL, "滚轮"));
+         assertNotNull(scroll);
+         assertEquals(VkKey.TYPE_SCROLL, scroll.type);
+-        assertEquals(18, scroll.radiusDp);
++        assertEquals(20, scroll.radiusDp);
++
++        VkKey look = editor.keyFor(new VkKeyCatalog.PaletteEntry(
++                VkKey.TYPE_LOOK, "视角"));
++        assertNotNull(look);
++        assertEquals(VkKey.TYPE_LOOK, look.type);
++        assertEquals(34, look.radiusDp);
++        assertEquals(0, look.lookButton);
+ 
+         VkKey combo = editor.keyFor(new VkKeyCatalog.PaletteEntry("CTRL+S", "Ctrl+S"));
+         assertNotNull(combo);
+         assertEquals(VkKey.TYPE_SINGLE, combo.type);
+         assertEquals("Ctrl+S", combo.effectiveDisplayName());
++        assertEquals(24, combo.radiusDp);
++
++        VkKey single = editor.keyFor(new VkKeyCatalog.PaletteEntry("A", "A"));
++        assertNotNull(single);
++        assertEquals(20, single.radiusDp);
++    }
++
++    @Test
++    public void paletteShowsLookEntryAndCustomComboBuilderButton() {
++        layer.setEditMode(true);
++        VkEditorBar editor = layer.editorForTest();
++        editor.buttonForTest("添加").performClick();
++        assertTrue(editor.paletteShowing());
++        assertNotNull("WS-A 新增的「视角」palette 条目应可见",
++                editor.paletteButtonForTest("视角"));
++        assertNotNull("添加面板末尾应有「自定义组合键…」",
++                editor.paletteButtonForTest("自定义组合键…"));
++        editor.paletteDialog().dismiss();
++    }
++
++    @Test
++    public void paletteLookEntryAddsALookKeyDirectly() {
++        layer.setEditMode(true);
++        VkEditorBar editor = layer.editorForTest();
++        int before = layer.buttonCountForTest();
++        editor.buttonForTest("添加").performClick();
++        editor.paletteButtonForTest("视角").performClick();
++        assertEquals(before + 1, layer.buttonCountForTest());
++        VkKey added = layer.currentPlan().keys.get(before);
++        assertEquals(VkKey.TYPE_LOOK, added.type);
++        assertEquals(34, added.radiusDp);
++        assertEquals("视角", added.effectiveDisplayName());
++        assertFalse(editor.paletteShowing());
++    }
++
++    @Test
++    public void customComboPaletteButtonOpensTheComboBuilder() {
++        layer.setEditMode(true);
++        VkEditorBar editor = layer.editorForTest();
++        editor.buttonForTest("添加").performClick();
++        Button custom = editor.paletteButtonForTest("自定义组合键…");
++        assertNotNull(custom);
++        custom.performClick();
++        // 添加面板关闭，弹出组合键构建器对话框。
++        assertFalse(editor.paletteShowing());
++        assertNotNull(editor.comboBuilderDialogForTest());
++        assertTrue(editor.comboBuilderDialogForTest().isShowing());
++        editor.comboBuilderDialogForTest().dismiss();
++    }
++
++    // ---- v2 编辑支持 API：selectedKey / selectedIndex / replaceSelected ----
++
++    @Test
++    public void selectedKeyAndIndexFollowSelection() {
++        assertNull(layer.selectedKey());
++        assertEquals(-1, layer.selectedIndex());
++        layer.setEditMode(true);
++        layer.select(2);
++        assertEquals(2, layer.selectedIndex());
++        assertNotNull(layer.selectedKey());
++        assertEquals("wasd", layer.selectedKey().effectiveDisplayName());
++        layer.select(-1);
++        assertNull(layer.selectedKey());
++    }
++
++    @Test
++    public void replaceSelectedUpdatesPlanButtonEditorAndRuntime() {
++        layer.setEditMode(true);
++        layer.select(0);
++        layer.replaceSelected(singleKey("Q", 50f, 50f, 18));
++
++        VkKey replaced = layer.currentPlan().keys.get(0);
++        assertEquals("Q", replaced.label);
++        assertEquals("Q", replaced.effectiveDisplayName());
++        assertEquals("Q", button(0).key().label);
++        assertEquals("已选：Q", layer.editorForTest().stateTextForTest());
++        assertTrue(layer.status().contains("已选 Q"));
++
++        // 运行时快照也要换：退出编辑后按这一颗键发的是新 token。
++        layer.saveEdits();
++        layer.setEditMode(false);
++        sink.events.clear();
++        press(button(0));
++        release(button(0));
++        assertEquals("key Q down", sink.events.get(0));
++        assertEquals("key Q up", sink.events.get(1));
++    }
++
++    @Test
++    public void replaceSelectedPreservesTypePositionAndRadius() {
++        layer.setEditMode(true);
++        layer.select(0);
++        VkKey current = layer.currentPlan().keys.get(0);
++        // 对话框传进来的键即使 type/位置/半径不同（防呆），也应保留当前键的这些字段。
++        VkKey incoming = new VkKey(VkKey.TYPE_LOOK, "X", "", "", true, true,
++                90, 2, 3f, 4f, 96, false);
++        layer.replaceSelected(incoming);
++        VkKey replaced = layer.currentPlan().keys.get(0);
++        assertEquals(VkKey.TYPE_SINGLE, replaced.type);
++        assertEquals(current.relX, replaced.relX, 0.001f);
++        assertEquals(current.relY, replaced.relY, 0.001f);
++        assertEquals(current.radiusDp, replaced.radiusDp);
++        assertEquals("X", replaced.label);
++        assertTrue("行为开关来自对话框", replaced.pressAndLock);
++    }
++
++    @Test
++    public void replaceSelectedIsIgnoredOutsideEditMode() {
++        layer.select(0);
++        layer.replaceSelected(singleKey("Q", 50f, 50f, 18));
++        assertEquals("W", layer.currentPlan().keys.get(0).label);
++    }
++
++    @Test
++    public void replaceSelectedOnLookKeyUpdatesSensitivityAndLookButton() {
++        layer.setEditMode(true);
++        layer.select(5);
++        VkKey current = layer.currentPlan().keys.get(5);
++        layer.replaceSelected(new VkKey(VkKey.TYPE_LOOK, current.label, current.displayName,
++                current.description, current.pressAndLock, current.pressCanBeDragged,
++                80, 1, current.relX, current.relY, current.radiusDp, current.visible));
++        VkKey replaced = layer.currentPlan().keys.get(5);
++        assertEquals(80, replaced.sensitivity);
++        assertEquals(1, replaced.lookButton);
++        // 位置/半径仍保留。
++        assertEquals(34, replaced.radiusDp);
++        assertEquals(72f, replaced.relX, 0.01f);
++    }
++
++    @Test
++    public void savingBindDialogReplacesTheSelectedKey() {
++        layer.setEditMode(true);
++        layer.select(0);
++        VkEditorBar editor = layer.editorForTest();
++        editor.buttonForTest("绑定").performClick();
++        VkBindDialog dialog = editor.bindDialogForTest();
++        assertNotNull(dialog);
++        dialog.selectSingleToken("Q");
++        assertTrue(dialog.save());
++        assertFalse(dialog.showing());
++        assertEquals("Q", layer.currentPlan().keys.get(0).label);
++        assertEquals("已选：Q", editor.stateTextForTest());
+     }
+ 
+     // ---- 透明度 / 可见性 / 生命周期 ----
+diff --git a/app/src/test/java/com/limelight/poca/vk/VkPlanStoreTest.java b/app/src/test/java/com/limelight/poca/vk/VkPlanStoreTest.java
+index 5b57cf5963bbd28a031c1f505b8722c305678ca0..439c9e4d9feb04991b1002db099eb984323bf5f5 100644
+--- a/app/src/test/java/com/limelight/poca/vk/VkPlanStoreTest.java
++++ b/app/src/test/java/com/limelight/poca/vk/VkPlanStoreTest.java
+@@ -57,7 +57,7 @@ public class VkPlanStoreTest {
+         List<VkPlan> plans = store.plans();
+         assertEquals(1, plans.size());
+         assertEquals(VkPlan.DEFAULT_NAME, plans.get(0).name);
+-        assertEquals(15, plans.get(0).keys.size());
++        assertEquals(16, plans.get(0).keys.size());
+         // 默认方案已经写回偏好，后续实例不需要再猜。
+         List<VkPlan> reread = VkPlan.parsePlans(prefs.getString(VkPlanStore.KEY_PLANS, ""));
+         assertEquals(1, reread.size());
+@@ -387,4 +387,25 @@ public class VkPlanStoreTest {
+         // 失败路径不改变存储。
+         assertEquals(first, store.plans().get(0).name);
+     }
++
++    @Test
++    public void storedPlanRadiusIsClampedIntoNewRange() {
++        // 存量方案里的旧半径（12–40）原样保留，越界值按 10–96 钳制。
++        String json = "[{\"config_info\":{\"name\":\"旧方案\"},\"virtual_keys\":["
++                + "{\"type\":\"single_key\",\"label\":\"W\",\"icon\":{\"radius\":30}},"
++                + "{\"type\":\"single_key\",\"label\":\"A\",\"icon\":{\"radius\":4}},"
++                + "{\"type\":\"single_key\",\"label\":\"S\",\"icon\":{\"radius\":200}},"
++                + "{\"type\":\"mouse_look\",\"label\":\"\",\"extra\":{\"sensitivity\":50,"
++                + "\"look_button\":1},\"icon\":{\"radius\":34}}]}]";
++        prefs.edit().putString(VkPlanStore.KEY_PLANS, json).commit();
++        VkPlan plan = store.active();
++        assertEquals("旧方案", plan.name);
++        assertEquals(4, plan.keys.size());
++        assertEquals(30, plan.keys.get(0).radiusDp);
++        assertEquals(VkKey.MIN_RADIUS_DP, plan.keys.get(1).radiusDp);
++        assertEquals(VkKey.MAX_RADIUS_DP, plan.keys.get(2).radiusDp);
++        assertEquals(VkKey.TYPE_LOOK, plan.keys.get(3).type);
++        assertEquals(34, plan.keys.get(3).radiusDp);
++        assertEquals(VkKey.LOOK_BUTTON_PRIMARY, plan.keys.get(3).lookButton);
++    }
+ }
+diff --git a/app/src/test/java/com/limelight/poca/vk/VkPlanTest.java b/app/src/test/java/com/limelight/poca/vk/VkPlanTest.java
+index 9d5a3218f4813fdd80ec7c0108bc6a093e4b3b2d..6a25a555754e5a6d43dad8ec3fa3519f398f7dd8 100644
+--- a/app/src/test/java/com/limelight/poca/vk/VkPlanTest.java
++++ b/app/src/test/java/com/limelight/poca/vk/VkPlanTest.java
+@@ -240,7 +240,42 @@ public class VkPlanTest {
+         VkPlan plan = VkPlan.fromJson(new JSONObject(json));
+         assertEquals(0f, plan.keys.get(0).relX, 0f);
+         assertEquals(100f, plan.keys.get(0).relY, 0f);
+-        assertEquals(40, plan.keys.get(0).radiusDp);
++        assertEquals(VkKey.MAX_RADIUS_DP, plan.keys.get(0).radiusDp);
++    }
++
++    @Test
++    public void jsonRoundTripKeepsLookKeyFields() throws Exception {
++        VkKey look = new VkKey(VkKey.TYPE_LOOK, "", "", "", false, false, 75,
++                VkKey.LOOK_BUTTON_SECONDARY, 72f, 40f, 34, true);
++        VkPlan plan = new VkPlan("视角方案", Arrays.asList(look));
++        VkPlan parsed = VkPlan.fromJson(new JSONObject(plan.toJson()));
++        assertNotNull(parsed);
++        assertEquals(1, parsed.keys.size());
++        VkKey read = parsed.keys.get(0);
++        assertEquals(VkKey.TYPE_LOOK, read.type);
++        assertEquals(75, read.sensitivity);
++        assertEquals(VkKey.LOOK_BUTTON_SECONDARY, read.lookButton);
++        assertEquals(34, read.radiusDp);
++        assertEquals(72f, read.relX, 0.0001f);
++        assertEquals(40f, read.relY, 0.0001f);
++        assertEquals("视角", read.effectiveDisplayName());
++    }
++
++    @Test
++    public void legacyPlanWithoutLookStillParsesAndKeepsRadius() throws Exception {
++        String json = "{\"config_info\":{\"name\":\"旧方案\"},\"virtual_keys\":["
++                + "{\"type\":\"direction_swipehold\",\"label\":\"W+A+S+D\","
++                + "\"icon\":{\"position\":{\"rel_x\":20,\"rel_y\":70},\"radius\":30}},"
++                + "{\"type\":\"directional_mouse_scroll\",\"label\":\"\","
++                + "\"extra\":{\"sensitivity\":50},"
++                + "\"icon\":{\"position\":{\"rel_x\":10,\"rel_y\":45},\"radius\":18}}]}";
++        VkPlan plan = VkPlan.fromJson(new JSONObject(json));
++        assertNotNull(plan);
++        assertEquals(2, plan.keys.size());
++        assertEquals(30, plan.keys.get(0).radiusDp);
++        assertEquals(18, plan.keys.get(1).radiusDp);
++        assertEquals(VkKey.LOOK_BUTTON_NONE, plan.keys.get(0).lookButton);
++        assertEquals(VkKey.LOOK_BUTTON_NONE, plan.keys.get(1).lookButton);
+     }
+ 
+     @Test
+@@ -314,28 +349,48 @@ public class VkPlanTest {
+     }
+ 
+     @Test
+-    public void defaultPlanHasFifteenKeysOfExpectedTypes() {
++    public void defaultPlanHasSixteenKeysOfExpectedTypes() {
+         VkPlan plan = VkPlan.defaultPlan();
+         assertEquals(VkPlan.DEFAULT_NAME, plan.name);
+-        assertEquals(15, plan.keys.size());
++        assertEquals(16, plan.keys.size());
+         int directions = 0;
+         int scrolls = 0;
+         int mice = 0;
++        int looks = 0;
+         for (VkKey key : plan.keys) {
+             if (VkKey.TYPE_DIRECTION.equals(key.type)) {
+                 directions++;
++                assertEquals("方向盘半径 42", 42, key.radiusDp);
+             } else if (VkKey.TYPE_SCROLL.equals(key.type)) {
+                 scrolls++;
++            } else if (VkKey.TYPE_LOOK.equals(key.type)) {
++                looks++;
+             } else if (VkKeyCatalog.isMouseToken(key.label)) {
+                 mice++;
+             }
+             assertTrue("默认方案坐标应在画面内", key.relX >= 0f && key.relX <= 100f
+                     && key.relY >= 0f && key.relY <= 100f);
+-            assertTrue("默认方案半径在 12-40", key.radiusDp >= 12 && key.radiusDp <= 40);
++            assertTrue("默认方案半径在 10-96", key.radiusDp >= VkKey.MIN_RADIUS_DP
++                    && key.radiusDp <= VkKey.MAX_RADIUS_DP);
+         }
+         assertEquals(1, directions);
+         assertEquals(1, scrolls);
+         assertEquals(3, mice);
++        assertEquals(1, looks);
++
++        VkKey look = null;
++        for (VkKey key : plan.keys) {
++            if (VkKey.TYPE_LOOK.equals(key.type)) {
++                look = key;
++            }
++        }
++        assertNotNull(look);
++        assertEquals(72f, look.relX, 0.0001f);
++        assertEquals(40f, look.relY, 0.0001f);
++        assertEquals(34, look.radiusDp);
++        assertEquals(50, look.sensitivity);
++        assertEquals(VkKey.LOOK_BUTTON_NONE, look.lookButton);
++        assertEquals("视角", look.effectiveDisplayName());
+     }
+ 
+     @Test
+diff --git a/app/src/test/java/com/limelight/poca/vk/VkRuntimeTest.java b/app/src/test/java/com/limelight/poca/vk/VkRuntimeTest.java
+index ee1b965ce51b5e9132ad9f29146c5f141b14b37e..9ca5229dcb8c79bf203be29c2a96269899c1d872 100644
+--- a/app/src/test/java/com/limelight/poca/vk/VkRuntimeTest.java
++++ b/app/src/test/java/com/limelight/poca/vk/VkRuntimeTest.java
+@@ -26,6 +26,7 @@ public class VkRuntimeTest {
+     private static final int KEY_SCROLL = 6;
+     private static final int KEY_F = 7;
+     private static final int KEY_A = 8;
++    private static final int KEY_LOOK = 9;
+ 
+     private static final float CENTER = 100f;
+     private static final float RADIUS = 40f;
+@@ -49,6 +50,11 @@ public class VkRuntimeTest {
+             events.add("scroll " + vertical + "," + horizontal);
+         }
+ 
++        @Override
++        public void look(int dx, int dy) {
++            events.add("look " + dx + "," + dy);
++        }
++
+         void clear() {
+             events.clear();
+         }
+@@ -71,6 +77,7 @@ public class VkRuntimeTest {
+         keys.add(scroll(50));
+         keys.add(single("F"));
+         keys.add(single("A"));
++        keys.add(look(50, VkKey.LOOK_BUTTON_NONE));
+         runtime.setPlan(new VkPlan("测试", keys));
+         recorder.clear();
+     }
+@@ -94,6 +101,11 @@ public class VkRuntimeTest {
+                 10f, 45f, 18, true);
+     }
+ 
++    private static VkKey look(int sensitivity, int lookButton) {
++        return new VkKey(VkKey.TYPE_LOOK, "", "", "", false, false, sensitivity,
++                lookButton, 50f, 50f, 34, true);
++    }
++
+     private void downKey(int pointerId, int keyIndex) {
+         runtime.down(pointerId, keyIndex, CENTER, CENTER, RADIUS);
+     }
+@@ -106,6 +118,10 @@ public class VkRuntimeTest {
+         runtime.down(pointerId, KEY_SCROLL, 200f, 200f, 18f);
+     }
+ 
++    private void downLook(int pointerId) {
++        runtime.down(pointerId, KEY_LOOK, 200f, 200f, 34f);
++    }
++
+     @Test
+     public void singleKeyDownUpSendsMatchingKeyEvents() {
+         downKey(1, KEY_W);
+@@ -412,4 +428,146 @@ public class VkRuntimeTest {
+         runtime.up(1);
+         assertTrue(recorder.events.isEmpty());
+     }
++
++    // ---- 视角键（mouse_look）----
++
++    @Test
++    public void lookDownUpWithoutMouseButtonSendsNothing() {
++        downLook(1);
++        assertTrue(runtime.isPressed(KEY_LOOK));
++        assertTrue(recorder.events.isEmpty());
++        runtime.up(1);
++        assertTrue(recorder.events.isEmpty());
++        assertFalse(runtime.isPressed(KEY_LOOK));
++    }
++
++    @Test
++    public void lookMoveSendsScaledRelativeDelta() {
++        downLook(1);
++        // 起点 (200,200)；灵敏度 50 → 位移 1:1。dx=60, dy=-20。
++        runtime.move(1, 260f, 180f);
++        assertEquals(Arrays.asList("look 60,-20"), recorder.events);
++        // 第二次是相对上一次位置的增量（-10,+10），不是相对起点。
++        runtime.move(1, 250f, 190f);
++        assertEquals(Arrays.asList("look 60,-20", "look -10,10"), recorder.events);
++    }
++
++    @Test
++    public void lookMoveIgnoresZeroDelta() {
++        downLook(1);
++        runtime.move(1, 200f, 200f);
++        assertTrue(recorder.events.isEmpty());
++        runtime.move(1, 500f, 500f);
++        assertEquals(Arrays.asList("look 300,300"), recorder.events);
++    }
++
++    @Test
++    public void lookMoveSensitivity100DoublesDelta() {
++        runtime.setPlan(new VkPlan("高灵敏", Arrays.asList(look(100, VkKey.LOOK_BUTTON_NONE))));
++        recorder.clear();
++        runtime.down(1, 0, 200f, 200f, 34f);
++        runtime.move(1, 210f, 205f);
++        assertEquals(Arrays.asList("look 20,10"), recorder.events);
++    }
++
++    @Test
++    public void lookMoveAccumulatesFractionalRemainder() {
++        runtime.setPlan(new VkPlan("低灵敏", Arrays.asList(look(25, VkKey.LOOK_BUTTON_NONE))));
++        recorder.clear();
++        runtime.down(1, 0, 200f, 200f, 34f);
++        // 灵敏度 25 → 0.5 倍：每次 1px 只有 0.5px，余量攒够 1px 才发。
++        runtime.move(1, 201f, 200f);
++        assertTrue("0.5px 不发包", recorder.events.isEmpty());
++        runtime.move(1, 202f, 200f);
++        assertEquals(Arrays.asList("look 1,0"), recorder.events);
++        runtime.move(1, 203f, 200f);
++        assertEquals(Arrays.asList("look 1,0"), recorder.events);
++        runtime.move(1, 204f, 200f);
++        assertEquals(Arrays.asList("look 1,0", "look 1,0"), recorder.events);
++    }
++
++    @Test
++    public void lookMoveAccumulatesNegativeFractionalRemainder() {
++        runtime.setPlan(new VkPlan("低灵敏", Arrays.asList(look(25, VkKey.LOOK_BUTTON_NONE))));
++        recorder.clear();
++        runtime.down(1, 0, 200f, 200f, 34f);
++        runtime.move(1, 199f, 200f); // -0.5 → 取整 0
++        assertTrue(recorder.events.isEmpty());
++        runtime.move(1, 198f, 200f); // -1.0 → 发 -1
++        assertEquals(Arrays.asList("look -1,0"), recorder.events);
++        runtime.move(1, 197f, 200f); // -0.5 → 不发
++        assertEquals(Arrays.asList("look -1,0"), recorder.events);
++    }
++
++    @Test
++    public void lookDownWithLeftButtonPressesPrimaryAndUpReleases() {
++        runtime.setPlan(new VkPlan("左键视角", Arrays.asList(look(50, VkKey.LOOK_BUTTON_PRIMARY))));
++        recorder.clear();
++        runtime.down(1, 0, 200f, 200f, 34f);
++        assertEquals(Arrays.asList("mouse 1 down"), recorder.events);
++        runtime.move(1, 220f, 200f);
++        assertEquals(Arrays.asList("mouse 1 down", "look 20,0"), recorder.events);
++        runtime.up(1);
++        assertEquals(Arrays.asList("mouse 1 down", "look 20,0", "mouse 1 up"), recorder.events);
++        assertFalse(runtime.isPressed(0));
++    }
++
++    @Test
++    public void lookButtonMapsToSecondaryAndMiddleMouse() {
++        runtime.setPlan(new VkPlan("右键视角",
++                Arrays.asList(look(50, VkKey.LOOK_BUTTON_SECONDARY))));
++        recorder.clear();
++        runtime.down(1, 0, 200f, 200f, 34f);
++        assertEquals(Arrays.asList("mouse 2 down"), recorder.events);
++        runtime.up(1);
++        assertEquals(Arrays.asList("mouse 2 down", "mouse 2 up"), recorder.events);
++
++        runtime.setPlan(new VkPlan("中键视角",
++                Arrays.asList(look(50, VkKey.LOOK_BUTTON_MIDDLE))));
++        recorder.clear();
++        runtime.down(2, 0, 200f, 200f, 34f);
++        assertEquals(Arrays.asList("mouse 3 down"), recorder.events);
++        runtime.up(2);
++        assertEquals(Arrays.asList("mouse 3 down", "mouse 3 up"), recorder.events);
++    }
++
++    @Test
++    public void cancelAllReleasesLookMouseButtonInReverseOrder() {
++        runtime.setPlan(new VkPlan("组合", Arrays.asList(
++                single("W"), look(50, VkKey.LOOK_BUTTON_PRIMARY))));
++        recorder.clear();
++        runtime.down(1, 0, CENTER, CENTER, RADIUS);
++        runtime.down(2, 1, 200f, 200f, 34f);
++        assertEquals(Arrays.asList("key W down", "mouse 1 down"), recorder.events);
++        recorder.clear();
++        runtime.cancelAll();
++        assertEquals(Arrays.asList("mouse 1 up", "key W up"), recorder.events);
++        assertFalse(runtime.isPressed(0));
++        assertFalse(runtime.isPressed(1));
++        // cancelAll 幂等：第二次不再重复发 mouse up。
++        recorder.clear();
++        runtime.cancelAll();
++        assertTrue(recorder.events.isEmpty());
++    }
++
++    @Test
++    public void setPlanReleasesHeldLookMouseButton() {
++        runtime.setPlan(new VkPlan("左键视角", Arrays.asList(look(50, VkKey.LOOK_BUTTON_PRIMARY))));
++        recorder.clear();
++        runtime.down(1, 0, 200f, 200f, 34f);
++        recorder.clear();
++        runtime.setPlan(new VkPlan("空方案", new ArrayList<VkKey>()));
++        assertEquals(Arrays.asList("mouse 1 up"), recorder.events);
++        recorder.clear();
++        runtime.up(1);
++        assertTrue(recorder.events.isEmpty());
++    }
++
++    @Test
++    public void lookMoveWithoutDownIsIgnored() {
++        runtime.move(42, 260f, 180f);
++        runtime.move(1, 260f, 180f);
++        runtime.up(42);
++        assertTrue(recorder.events.isEmpty());
++    }
+ }
+diff --git a/app/src/test/java/com/limelight/poca/vk/VkVisualPreviewTest.java b/app/src/test/java/com/limelight/poca/vk/VkVisualPreviewTest.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..6548337721385d000ebeb86825f6ead8b53a3d34
+--- /dev/null
++++ b/app/src/test/java/com/limelight/poca/vk/VkVisualPreviewTest.java
+@@ -0,0 +1,295 @@
++package com.limelight.poca.vk;
++
++import android.app.Activity;
++import android.app.Application;
++import android.content.Context;
++import android.graphics.Bitmap;
++import android.graphics.BitmapFactory;
++import android.graphics.Canvas;
++import android.graphics.Paint;
++import android.view.MotionEvent;
++
++import org.junit.After;
++import org.junit.Before;
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.Robolectric;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.android.controller.ActivityController;
++import org.robolectric.annotation.Config;
++import org.robolectric.annotation.GraphicsMode;
++
++import java.io.File;
++import java.io.FileOutputStream;
++import java.io.IOException;
++import java.security.MessageDigest;
++import java.security.NoSuchAlgorithmException;
++import java.util.ArrayList;
++import java.util.List;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertNotNull;
++import static org.junit.Assert.assertNotEquals;
++import static org.junit.Assert.assertTrue;
++
++/**
++ * 视觉快照：把方向盘 / 视角盘 / 滚轮 / 单键各画一张「按下前 / 按下后」PNG 到
++ * {@code app/build/vk-previews/}，供 lead 用 read_image 目视新轮盘与视角键。
++ *
++ * <p>Robolectric 默认的 LEGACY graphics 下 Canvas 绘制是空操作（PNG 全透明），
++ * 所以本类必须显式开 {@link GraphicsMode.Mode#NATIVE}；每张图先铺深色会话底
++ * （{@code 0xFF202830}）再画 View，避免半透明键位落在透明画布上看不清。
++ *
++ * <p>同时生成 {@code sheet.png}（2 列 × 4 行拼图）与 {@code INDEX.txt} 方便一次看完。
++ * 断言：文件存在、非空、解码尺寸等于渲染尺寸、画面里确实有非背景像素、按下前后不是同一张图。
++ */
++@RunWith(RobolectricTestRunner.class)
++@Config(sdk = 28, application = Application.class)
++@GraphicsMode(GraphicsMode.Mode.NATIVE)
++public class VkVisualPreviewTest {
++    private static final int SIZE = 320;
++    private static final int GAP = 12;
++    private static final int LABEL_H = 24;
++    private static final int MARGIN = 10;
++    /** 会话画面底色：接近真实深色视频内容的深灰蓝，按钮半透明底才看得清。 */
++    private static final int BACKGROUND = 0xFF202830;
++
++    private ActivityController<Activity> owner;
++    private Context context;
++
++    @Before
++    public void setUp() {
++        owner = Robolectric.buildActivity(Activity.class).setup();
++        context = owner.get();
++    }
++
++    @After
++    public void tearDown() {
++        owner.pause().stop().destroy();
++    }
++
++    // ---- 渲染 ----
++
++    private static VkKey singleKey() {
++        return new VkKey(VkKey.TYPE_SINGLE, "CTRL+SHIFT+S", "", "", false, false,
++                VkKey.DEFAULT_SENSITIVITY, 0, 50f, 50f, 24, true);
++    }
++
++    private static VkKey directionKey() {
++        return new VkKey(VkKey.TYPE_DIRECTION, "W+A+S+D", "wasd", "", false, true,
++                VkKey.DEFAULT_SENSITIVITY, 0, 50f, 50f, 42, true);
++    }
++
++    private static VkKey scrollKey() {
++        return new VkKey(VkKey.TYPE_SCROLL, "", "", "", false, false,
++                VkKey.DEFAULT_SENSITIVITY, 0, 50f, 50f, 24, true);
++    }
++
++    private static VkKey lookKey() {
++        return new VkKey(VkKey.TYPE_LOOK, "", "", "", false, false,
++                VkKey.DEFAULT_SENSITIVITY, 2, 50f, 50f, 34, true);
++    }
++
++    private VkButtonView renderView(VkKey key) {
++        VkButtonView view = new VkButtonView(context, key);
++        view.layout(0, 0, SIZE, SIZE);
++        return view;
++    }
++
++    private void touch(VkButtonView view, int action, float x, float y) {
++        MotionEvent event = MotionEvent.obtain(1000, 1000, action, x, y, 0);
++        try {
++            view.dispatchTouchEvent(event);
++        } finally {
++            event.recycle();
++        }
++    }
++
++    /**
++     * 画一张快照：先铺深色底，再画 View。{@code pressed} 时同时置运行时按下高亮，
++     * {@code dragDx/dragDy} 非 0 时注入「按下 + 拖动」，让方向盘高亮扇区、视角盘显示
++     * 跟手圆钮 / 准星 / 细线。
++     */
++    private Bitmap render(VkKey key, boolean pressed, float dragDx, float dragDy) {
++        VkButtonView view = renderView(key);
++        if (pressed) view.setPressedState(true, false);
++        if (dragDx != 0f || dragDy != 0f) {
++            float center = SIZE / 2f;
++            touch(view, MotionEvent.ACTION_DOWN, center, center);
++            touch(view, MotionEvent.ACTION_MOVE, center + dragDx, center + dragDy);
++        }
++        Bitmap bitmap = Bitmap.createBitmap(SIZE, SIZE, Bitmap.Config.ARGB_8888);
++        Canvas canvas = new Canvas(bitmap);
++        canvas.drawColor(BACKGROUND);
++        view.draw(canvas);
++        return bitmap;
++    }
++
++    // ---- 落盘 ----
++
++    private static File previewDir() {
++        File cwd = new File(System.getProperty("user.dir", "."));
++        File appDir = cwd;
++        // Gradle 单测的工作目录通常是 app 模块；也兼容从仓库根跑的情况。
++        if (!new File(appDir, "src/main/AndroidManifest.xml").isFile()) {
++            File candidate = new File(cwd, "client-android/moonlight-android/app");
++            if (candidate.isDirectory()) appDir = candidate;
++        }
++        File dir = new File(appDir, "build/vk-previews");
++        if (!dir.isDirectory()) {
++            //noinspection ResultOfMethodCallIgnored
++            dir.mkdirs();
++        }
++        if (!dir.isDirectory()) {
++            dir = new File(contextCacheDir(), "vk-previews");
++            //noinspection ResultOfMethodCallIgnored
++            dir.mkdirs();
++        }
++        return dir;
++    }
++
++    private static File contextCacheDir() {
++        Context app = org.robolectric.RuntimeEnvironment.getApplication();
++        return app.getCacheDir();
++    }
++
++    private static File writePng(File dir, String name, Bitmap bitmap) throws IOException {
++        File file = new File(dir, name);
++        try (FileOutputStream out = new FileOutputStream(file)) {
++            assertTrue("PNG 编码失败: " + name, bitmap.compress(Bitmap.CompressFormat.PNG, 100, out));
++        }
++        return file;
++    }
++
++    private static String sha256(File file) throws IOException, NoSuchAlgorithmException {
++        MessageDigest digest = MessageDigest.getInstance("SHA-256");
++        byte[] data = java.nio.file.Files.readAllBytes(file.toPath());
++        byte[] hash = digest.digest(data);
++        StringBuilder out = new StringBuilder();
++        for (byte b : hash) out.append(String.format("%02x", b));
++        return out.toString();
++    }
++
++    /** 采样统计与深色底不同的像素：确认按钮轮廓/字母/高亮真的画出来了。 */
++    private static int paintedSamples(Bitmap bitmap) {
++        int count = 0;
++        for (int y = 0; y < bitmap.getHeight(); y += 4) {
++            for (int x = 0; x < bitmap.getWidth(); x += 4) {
++                if (bitmap.getPixel(x, y) != BACKGROUND) count++;
++            }
++        }
++        return count;
++    }
++
++    private void assertPreview(File file) {
++        assertTrue("preview 文件不存在: " + file, file.isFile());
++        assertTrue("preview 文件为空: " + file, file.length() > 0);
++        Bitmap decoded = BitmapFactory.decodeFile(file.getAbsolutePath());
++        assertNotNull("preview PNG 解码失败: " + file, decoded);
++        assertEquals(SIZE, decoded.getWidth());
++        assertEquals(SIZE, decoded.getHeight());
++        assertTrue("preview 几乎没有绘制内容（Robolectric 是否没开 NATIVE graphics？）: " + file,
++                paintedSamples(decoded) > 200);
++    }
++
++    @Test
++    public void writesDirectionLookScrollAndSinglePreviews() throws IOException, NoSuchAlgorithmException {
++        File dir = previewDir();
++        List<File> files = new ArrayList<>();
++
++        File directionNormal = writePng(dir, "direction-normal.png",
++                render(directionKey(), false, 0f, 0f));
++        File directionPressed = writePng(dir, "direction-pressed.png",
++                render(directionKey(), true, 92f, -66f)); // 右上拖动：高亮 W+D
++        File lookNormal = writePng(dir, "look-normal.png",
++                render(lookKey(), false, 0f, 0f));
++        File lookPressed = writePng(dir, "look-pressed.png",
++                render(lookKey(), true, 88f, 52f)); // 右下拖动：圆钮/准星/细线
++        File scrollNormal = writePng(dir, "scroll-normal.png",
++                render(scrollKey(), false, 0f, 0f));
++        File scrollPressed = writePng(dir, "scroll-pressed.png",
++                render(scrollKey(), true, 0f, 0f));
++        File singleNormal = writePng(dir, "single-normal.png",
++                render(singleKey(), false, 0f, 0f));
++        File singlePressed = writePng(dir, "single-pressed.png",
++                render(singleKey(), true, 0f, 0f));
++        files.add(directionNormal);
++        files.add(directionPressed);
++        files.add(lookNormal);
++        files.add(lookPressed);
++        files.add(scrollNormal);
++        files.add(scrollPressed);
++        files.add(singleNormal);
++        files.add(singlePressed);
++
++        for (File file : files) {
++            assertPreview(file);
++        }
++
++        // 按下前/后必须不是同一张图（方向盘高亮+圆钮、视角准星、滚轮/单键底色）。
++        assertNotEquals("方向盘按下前后应不同", sha256(directionNormal), sha256(directionPressed));
++        assertNotEquals("视角按下前后应不同", sha256(lookNormal), sha256(lookPressed));
++        assertNotEquals("滚轮按下前后应不同", sha256(scrollNormal), sha256(scrollPressed));
++        assertNotEquals("单键按下前后应不同", sha256(singleNormal), sha256(singlePressed));
++        // 四种类型之间也互不相同。
++        assertNotEquals(sha256(directionNormal), sha256(lookNormal));
++        assertNotEquals(sha256(directionNormal), sha256(scrollNormal));
++        assertNotEquals(sha256(directionNormal), sha256(singleNormal));
++
++        // 拼图 + 索引：lead 一次 read_image 就能看完 4 类按键的按下前后。
++        File sheet = writePng(dir, "sheet.png", buildSheet(dir));
++        assertTrue(sheet.isFile());
++        Bitmap decoded = BitmapFactory.decodeFile(sheet.getAbsolutePath());
++        assertNotNull(decoded);
++        assertEquals(2 * SIZE + 3 * MARGIN, decoded.getWidth());
++        assertEquals(4 * (SIZE + LABEL_H) + 5 * MARGIN, decoded.getHeight());
++
++        File index = new File(dir, "INDEX.txt");
++        StringBuilder text = new StringBuilder();
++        text.append("VK v2 视觉快照（Robolectric NATIVE graphics，").append(SIZE).append('x')
++                .append(SIZE).append("；sheet.png 为 2x4 拼图）\n");
++        for (File file : files) {
++            text.append(file.getAbsolutePath()).append("  sha256=")
++                    .append(sha256(file).substring(0, 16)).append('\n');
++        }
++        text.append(sheet.getAbsolutePath()).append('\n');
++        try (FileOutputStream out = new FileOutputStream(index)) {
++            out.write(text.toString().getBytes("UTF-8"));
++        }
++        assertTrue(index.isFile());
++        assertTrue(index.length() > 0);
++    }
++
++    /** 2 列（按下前/按下后）× 4 行（方向/视角/滚轮/单键）拼成一张预览图。 */
++    private Bitmap buildSheet(File dir) {
++        int width = 2 * SIZE + 3 * MARGIN;
++        int height = 4 * (SIZE + LABEL_H) + 5 * MARGIN;
++        Bitmap sheet = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
++        Canvas canvas = new Canvas(sheet);
++        canvas.drawColor(0xFF101F27); // 深色会话底色，便于看半透明键位
++        Paint label = new Paint(Paint.ANTI_ALIAS_FLAG);
++        label.setColor(0xFFF0FAFC);
++        label.setTextSize(18f);
++
++        String[][] names = {
++                {"direction-normal.png", "direction-pressed.png"},
++                {"look-normal.png", "look-pressed.png"},
++                {"scroll-normal.png", "scroll-pressed.png"},
++                {"single-normal.png", "single-pressed.png"},
++        };
++        String[] rowLabels = {"方向盘 · 常态 / 拖动高亮 W+D", "视角盘 · 常态 / 拖动跟手",
++                "滚轮 · 常态 / 按下", "单键（组合键）· 常态 / 按下"};
++        for (int row = 0; row < names.length; row++) {
++            int top = MARGIN + row * (SIZE + LABEL_H + MARGIN);
++            canvas.drawText(rowLabels[row], MARGIN, top + 18f, label);
++            for (int col = 0; col < 2; col++) {
++                Bitmap bitmap = BitmapFactory.decodeFile(
++                        new File(dir, names[row][col]).getAbsolutePath());
++                if (bitmap == null) continue;
++                int left = MARGIN + col * (SIZE + MARGIN);
++                canvas.drawBitmap(bitmap, left, top + LABEL_H, null);
++            }
++        }
++        return sheet;
++    }
++}

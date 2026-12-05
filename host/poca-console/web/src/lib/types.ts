@@ -364,6 +364,8 @@ export interface ConsoleSettings {
   binDir: string;
   consolePort: number;
   autoStart: boolean;
+  /** 串流时是否把系统默认播放设备切到虚拟声卡（关闭 = 保留本机扬声器）。 */
+  audioTakeover?: boolean;
   /** 驱动下载源；旧 daemon 缺省按 auto。 */
   driverSource?: DriverSourceMode;
   /** 自定义镜像前缀（http/https）；未配置为 null。 */

@@ -1,6 +1,6 @@
 # 控制台本地 API 契约（poca-console daemon）
 
-更新：2026-11-29。实现与消费方都必须以此文为准；字段只增不改，破坏性变更需升 `version`。虚拟屏驱动管理（下载/安装/启用/禁用）的完整流程与运维说明见 [host-console-driver.md](host-console-driver.md)；服务端管理（管理员登录与账号服务代理）见 [host-console-server-admin.md](host-console-server-admin.md)。
+更新：2026-12-04。实现与消费方都必须以此文为准；字段只增不改，破坏性变更需升 `version`。虚拟屏驱动管理（下载/安装/启用/禁用）的完整流程与运维说明见 [host-console-driver.md](host-console-driver.md)；服务端管理（管理员登录与账号服务代理）见 [host-console-server-admin.md](host-console-server-admin.md)。
 
 - 监听：`http://127.0.0.1:47800`（默认，可由 `console.json` / `--port` 覆盖），仅绑定回环。
 - 静态资源：`web/dist` 由 daemon 直接托管（SPA fallback 到 `index.html`）。
@@ -285,12 +285,13 @@ body `{"serviceUrl":"https://…","account":"用户名","password":"…","device
 
 ### `GET/PUT /api/settings`
 ```json
-{"serverUrl":"https://poca.example.org","deviceName":"DESKTOP-EXAMPLE","port":47989,"binDir":"C:\\Program Files\\PocaRemote\\bin","consolePort":47800,"autoStart":false,"autoStartActive":false,"driverSource":"auto","driverMirror":null}
+{"serverUrl":"https://poca.example.org","deviceName":"DESKTOP-EXAMPLE","port":47989,"binDir":"C:\\Program Files\\PocaRemote\\bin","consolePort":47800,"autoStart":false,"autoStartActive":false,"audioTakeover":true,"driverSource":"auto","driverMirror":null}
 ```
-`PUT` 校验：`serverUrl` 必须 https 且无 userinfo/query；`port` 1030..65514；`binDir` 必须存在 `sunshine.exe`。保存到 `%LOCALAPPDATA%\PocaRemote\Console\console.json`（0600 等效 ACL）。`PUT` 为**合并语义**：只校验并更新请求体里出现的字段，未出现的保持原值。
+`PUT` 校验：`serverUrl` 必须 https 且无 userinfo/query；`port` 1030..65514；`binDir` 必须存在 `sunshine.exe`；`audioTakeover` 必须是布尔值。保存到 `%LOCALAPPDATA%\PocaRemote\Console\console.json`（0600 等效 ACL）。`PUT` 为**合并语义**：只校验并更新请求体里出现的字段，未出现的保持原值。
 
 - `autoStart`：PUT 时真实注册/移除 HKCU Run 的 `PocaConsole`（指向 `start-console.ps1`（登录后打开窗口并常驻托盘）），daemon 启动时按设置对齐；失败返回 `500 autostart_failed`。
 - `autoStartActive`：注册表里当前是否真有该值（只读实测；`--dry-run` 恒为 false）。
+- `audioTakeover`：串流时是否把系统默认播放设备切到虚拟声卡，默认 `true`（上游行为）。`false` 时策略文件写 `0`，Sunshine 不再切默认设备，而是从当前默认输出回采，本机扬声器继续发声（采集声道格式需被本机默认设备支持）；值在每次新串流开始时读取，保存后不需要重启 Sunshine，当前会话要重连才生效。非法值 → `400 invalid_audio_takeover`；策略文件写入失败 → `500 audio_policy_failed`（设置不保存，避免界面与串流行为不一致）。
 - `driverSource`：`auto` / `direct` / `mirror`，默认 `auto`；非法值 → `400 invalid_driver_source`。只影响之后的下载/安装，不触发下载。
 - `driverMirror`：自定义镜像前缀，`null` 表示未配置。必须是 `http/https`、不能含 userinfo/query/hash，保存时规范化为带尾斜杠的前缀（如 `https://gh-proxy.com` → `https://gh-proxy.com/`）；非法值 → `400 invalid_driver_mirror`。`driverMirror` 只在 `driverSource=mirror` 或 `auto` 的回退链里优先尝试，`source:"mirror:<id>"` 的单次请求不使用它。
 
@@ -411,8 +412,8 @@ daemon 把以下端点转发到登录时的账号服务地址（与 `PUT /api/se
 
 | 路径 | 内容 |
 |---|---|
-| `%LOCALAPPDATA%\PocaRemote\AccountHost\` | 现有被控端状态目录（device.json / sunshine.conf / 证书 / 日志），控制台只读复用 |
-| `%LOCALAPPDATA%\PocaRemote\Console\console.json` | 控制台设置（含 `driverSource` / `driverMirror`） |
+| `%LOCALAPPDATA%\PocaRemote\AccountHost\` | 现有被控端状态目录（device.json / sunshine.conf / `host-audio` 音频接管策略 / 证书 / 日志），控制台只读复用（仅在登记、上线补齐配置与切换音频接管时按契约写入） |
+| `%LOCALAPPDATA%\PocaRemote\Console\console.json` | 控制台设置（含 `audioTakeover` / `driverSource` / `driverMirror`） |
 | `%LOCALAPPDATA%\PocaRemote\Console\events.jsonl` | 控制台事件（≤1MB 滚动） |
 | `%LOCALAPPDATA%\PocaRemote\Console\admin-session.json` | 可选：管理员「记住登录」令牌（DPAPI 密文，仅当前 Windows 用户可解密）；退出登录或令牌失效时删除 |
 | `%LOCALAPPDATA%\PocaRemote\Console\tray.log` / `tray.pid` | 托盘诊断日志（≤512KB 滚动）与托盘 PID；`tray.out.log` / `tray.err.log` 为宿主 stdout/stderr 重定向 |

@@ -1,0 +1,347 @@
+diff --git a/src/poca/host_audio.h b/src/poca/host_audio.h
+new file mode 100644
+index 0000000..33082e4
+--- /dev/null
++++ b/src/poca/host_audio.h
+@@ -0,0 +1,122 @@
++/**
++ * @file src/poca/host_audio.h
++ * @brief Host-local audio takeover policy for PocaRemote account sessions.
++ *
++ * The Windows host console owns a user-facing "take over audio output" switch. When the switch is
++ * off, a stream must keep the current default playback device and capture it, instead of moving the
++ * system default to the virtual sink. The console records the switch in a small policy file so a
++ * running Sunshine picks it up at the start of the next stream; the environment value is a fallback
++ * for launchers that do not write the file.
++ */
++
++#pragma once
++
++// standard includes
++#include <cctype>
++#include <cstdlib>
++#include <filesystem>
++#include <fstream>
++#include <iterator>
++#include <optional>
++#include <string>
++#include <string_view>
++
++namespace poca {
++  /// Environment variable naming the policy file written by the host console.
++  inline constexpr std::string_view AUDIO_POLICY_PATH_ENV {"POCAREMOTE_AUDIO_POLICY"};
++  /// Environment variable carrying the policy value when no policy file is available.
++  inline constexpr std::string_view AUDIO_TAKEOVER_ENV {"POCAREMOTE_AUDIO_TAKEOVER"};
++
++  /**
++   * @brief Decode an explicit audio-takeover policy value.
++   *
++   * Values are trimmed and compared case-insensitively. Unknown text is treated as absent so a
++   * damaged policy file cannot silently change the stream.
++   *
++   * @param text Raw policy text, such as `0`, `off`, or `enabled`.
++   * @return `true` to take over the default playback device, `false` to keep host playback, or
++   *         `std::nullopt` when the text does not name a known policy.
++   */
++  inline std::optional<bool> parse_audio_takeover(std::string_view text) {
++    const auto first = text.find_first_not_of(" \t\r\n");
++    if (first == std::string_view::npos) {
++      return std::nullopt;
++    }
++    const auto last = text.find_last_not_of(" \t\r\n");
++    text = text.substr(first, last - first + 1);
++
++    std::string normalized;
++    normalized.reserve(text.size());
++    for (const char character : text) {
++      normalized.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(character))));
++    }
++
++    if (normalized == "0" || normalized == "false" || normalized == "off" || normalized == "no" || normalized == "disabled") {
++      return false;
++    }
++    if (normalized == "1" || normalized == "true" || normalized == "on" || normalized == "yes" || normalized == "enabled") {
++      return true;
++    }
++    return std::nullopt;
++  }
++
++  /**
++   * @brief Read a policy file written by the host console.
++   *
++   * @param path Policy-file path. An empty path is treated as absent.
++   * @return Parsed policy, or `std::nullopt` when the file is missing, unreadable, or unparseable.
++   */
++  inline std::optional<bool> read_audio_takeover_policy(const std::filesystem::path &path) {
++    if (path.empty()) {
++      return std::nullopt;
++    }
++
++    std::ifstream file {path, std::ios::binary};
++    if (!file) {
++      return std::nullopt;
++    }
++
++    // The policy is a single short token; cap the read so a damaged file cannot allocate freely.
++    std::string text(64, '\0');
++    file.read(text.data(), static_cast<std::streamsize>(text.size()));
++    text.resize(static_cast<std::size_t>(file.gcount()));
++    return parse_audio_takeover(text);
++  }
++
++  /**
++   * @brief Resolve whether this stream may move the default playback device.
++   *
++   * The console policy file is authoritative and can change between streams without restarting
++   * Sunshine. If it is absent, the environment value is consulted; both are absent in builds that
++   * do not use the PocaRemote host console, which keeps upstream's takeover behavior.
++   *
++   * @return `true` when Sunshine may switch the default sink to the virtual device.
++   */
++  inline bool audio_takeover_enabled() {
++    if (const char *path = std::getenv(AUDIO_POLICY_PATH_ENV.data()); path && *path) {
++      if (const auto policy = read_audio_takeover_policy(path)) {
++        return *policy;
++      }
++    }
++    if (const char *value = std::getenv(AUDIO_TAKEOVER_ENV.data()); value && *value) {
++      if (const auto policy = parse_audio_takeover(value)) {
++        return *policy;
++      }
++    }
++    return true;
++  }
++
++  /**
++   * @brief Combine the client's host-playback request with the host console policy.
++   *
++   * Either the client asking for host playback or the console disabling takeover keeps the current
++   * playback device. Only when the client did not ask and the console permits takeover does
++   * Sunshine move the default sink to its virtual device.
++   *
++   * @param client_requested Whether the client requested local playback while streaming.
++   * @return `true` when the host's default playback device must stay in place.
++   */
++  inline bool host_playback_active(bool client_requested) {
++    return client_requested || !audio_takeover_enabled();
++  }
++}  // namespace poca
+diff --git a/src/rtsp.cpp b/src/rtsp.cpp
+index 7990189..6ea678d 100644
+--- a/src/rtsp.cpp
++++ b/src/rtsp.cpp
+@@ -28,6 +28,7 @@ extern "C" {
+ #include "input.h"
+ #include "logging.h"
+ #include "network.h"
++#include "poca/host_audio.h"
+ #include "rtsp.h"
+ #include "stream.h"
+ #include "sync.h"
+@@ -1094,7 +1095,11 @@ namespace rtsp_stream {
+     config.monitor.poca_display = session.poca_display;
+ 
+     std::int64_t configuredBitrateKbps;
+-    config.audio.flags[audio::config_t::HOST_AUDIO] = session.host_audio;
++
++    // A host-console policy can keep the local speakers active for multi-screen use. That policy has
++    // the same effect on sink selection as the client requesting host playback, so reuse the tested
++    // HOST_AUDIO path instead of duplicating audio routing logic.
++    config.audio.flags[audio::config_t::HOST_AUDIO] = poca::host_playback_active(session.host_audio);
+     try {
+       config.audio.channels = (int) util::from_view(args.at("x-nv-audio.surround.numChannels"sv));
+       config.audio.mask = (int) util::from_view(args.at("x-nv-audio.surround.channelMask"sv));
+diff --git a/tests/unit/test_poca_host_audio.cpp b/tests/unit/test_poca_host_audio.cpp
+new file mode 100644
+index 0000000..a5ce77d
+--- /dev/null
++++ b/tests/unit/test_poca_host_audio.cpp
+@@ -0,0 +1,188 @@
++/**
++ * @file tests/unit/test_poca_host_audio.cpp
++ * @brief Test src/poca/host_audio.h.
++ */
++
++// test includes
++#include "../tests_common.h"
++
++// standard includes
++#include <cstdlib>
++#include <filesystem>
++#include <fstream>
++#include <optional>
++#include <string>
++
++// local includes
++#include <src/poca/host_audio.h>
++
++namespace {
++  /**
++   * @brief Directory holding policy files for this test suite.
++   *
++   * @return Stable scratch directory shared by the cases below.
++   */
++  const std::filesystem::path &
++    test_dir() {
++    static const std::filesystem::path dir = [] {
++      auto dir = std::filesystem::temp_directory_path() / "poca-host-audio-tests";
++      std::filesystem::create_directories(dir);
++      return dir;
++    }();
++    return dir;
++  }
++
++  /**
++   * @brief Write raw policy text to a scratch file.
++   *
++   * @param path Destination path.
++   * @param contents Raw text written without translation.
++   */
++  void
++    write_policy(const std::filesystem::path &path, const std::string &contents) {
++    std::ofstream file {path, std::ios::trunc | std::ios::binary};
++    file << contents;
++  }
++
++  /**
++   * @brief Set or clear one environment variable.
++   *
++   * @param name Variable name.
++   * @param value Value to set, or `nullptr` to clear the variable.
++   */
++  void
++    set_env(const char *name, const char *value) {
++#ifdef _WIN32
++    _putenv_s(name, value ? value : "");
++#else
++    if (value) {
++      setenv(name, value, 1);
++    } else {
++      unsetenv(name);
++    }
++#endif
++  }
++
++  /**
++   * @brief Restore an environment variable after the test case ends.
++   */
++  class scoped_env {
++  public:
++    /**
++     * @brief Record the previous value and install a new one.
++     *
++     * @param name Variable name.
++     * @param value Value to set for the test, or `nullptr` to clear it.
++     */
++    scoped_env(const char *name, const char *value):
++        name_ {name} {
++      if (const char *previous = std::getenv(name)) {
++        previous_ = previous;
++      }
++      set_env(name, value);
++    }
++
++    /// Restore the original value or clear the variable.
++    ~scoped_env() {
++      set_env(name_.c_str(), previous_ ? previous_->c_str() : nullptr);
++    }
++
++  private:
++    std::string name_;  ///< Variable restored by the destructor.
++    std::optional<std::string> previous_;  ///< Original value, absent when the variable was unset.
++  };
++}  // namespace
++
++struct PocaHostAudioTest: BaseTest {};
++
++TEST_F(PocaHostAudioTest, ParsesKnownPolicyValues) {
++  EXPECT_EQ(poca::parse_audio_takeover("0"), std::optional<bool> {false});
++  EXPECT_EQ(poca::parse_audio_takeover("false"), std::optional<bool> {false});
++  EXPECT_EQ(poca::parse_audio_takeover(" OFF \n"), std::optional<bool> {false});
++  EXPECT_EQ(poca::parse_audio_takeover("no"), std::optional<bool> {false});
++  EXPECT_EQ(poca::parse_audio_takeover("disabled"), std::optional<bool> {false});
++
++  EXPECT_EQ(poca::parse_audio_takeover("1"), std::optional<bool> {true});
++  EXPECT_EQ(poca::parse_audio_takeover("true"), std::optional<bool> {true});
++  EXPECT_EQ(poca::parse_audio_takeover("\tEnabled\r\n"), std::optional<bool> {true});
++  EXPECT_EQ(poca::parse_audio_takeover("yes"), std::optional<bool> {true});
++  EXPECT_EQ(poca::parse_audio_takeover("on"), std::optional<bool> {true});
++}
++
++TEST_F(PocaHostAudioTest, IgnoresEmptyOrUnknownPolicyValues) {
++  EXPECT_FALSE(poca::parse_audio_takeover("").has_value());
++  EXPECT_FALSE(poca::parse_audio_takeover(" \t\r\n").has_value());
++  EXPECT_FALSE(poca::parse_audio_takeover("loud").has_value());
++  EXPECT_FALSE(poca::parse_audio_takeover("2").has_value());
++}
++
++TEST_F(PocaHostAudioTest, ReadsPolicyFile) {
++  const auto disabled = test_dir() / "disabled";
++  write_policy(disabled, "0\n");
++  EXPECT_EQ(poca::read_audio_takeover_policy(disabled), std::optional<bool> {false});
++  std::filesystem::remove(disabled);
++
++  const auto enabled = test_dir() / "enabled";
++  write_policy(enabled, "enabled");
++  EXPECT_EQ(poca::read_audio_takeover_policy(enabled), std::optional<bool> {true});
++  std::filesystem::remove(enabled);
++
++  const auto damaged = test_dir() / "damaged";
++  write_policy(damaged, "nonsense");
++  EXPECT_FALSE(poca::read_audio_takeover_policy(damaged).has_value());
++  std::filesystem::remove(damaged);
++
++  EXPECT_FALSE(poca::read_audio_takeover_policy(test_dir() / "missing").has_value());
++  EXPECT_FALSE(poca::read_audio_takeover_policy({}).has_value());
++}
++
++TEST_F(PocaHostAudioTest, DefaultsToTakeoverWithoutPolicy) {
++  scoped_env policy_path {"POCAREMOTE_AUDIO_POLICY", nullptr};
++  scoped_env takeover {"POCAREMOTE_AUDIO_TAKEOVER", nullptr};
++
++  EXPECT_TRUE(poca::audio_takeover_enabled());
++}
++
++TEST_F(PocaHostAudioTest, CombinesClientRequestWithHostPolicy) {
++  scoped_env policy_path {"POCAREMOTE_AUDIO_POLICY", nullptr};
++  scoped_env takeover {"POCAREMOTE_AUDIO_TAKEOVER", nullptr};
++
++  // Upstream behavior: only the client can keep host playback when the console allows takeover.
++  EXPECT_FALSE(poca::host_playback_active(false));
++  EXPECT_TRUE(poca::host_playback_active(true));
++
++  // The host console can disable takeover for local multi-screen use.
++  set_env("POCAREMOTE_AUDIO_TAKEOVER", "0");
++  EXPECT_TRUE(poca::host_playback_active(false));
++  EXPECT_TRUE(poca::host_playback_active(true));
++}
++
++TEST_F(PocaHostAudioTest, HonorsEnvironmentFallback) {
++  scoped_env policy_path {"POCAREMOTE_AUDIO_POLICY", nullptr};
++  scoped_env takeover {"POCAREMOTE_AUDIO_TAKEOVER", "0"};
++
++  EXPECT_FALSE(poca::audio_takeover_enabled());
++
++  set_env("POCAREMOTE_AUDIO_TAKEOVER", "1");
++  EXPECT_TRUE(poca::audio_takeover_enabled());
++
++  set_env("POCAREMOTE_AUDIO_TAKEOVER", "nonsense");
++  EXPECT_TRUE(poca::audio_takeover_enabled());
++}
++
++TEST_F(PocaHostAudioTest, PolicyFileOverridesEnvironment) {
++  scoped_env policy_path {"POCAREMOTE_AUDIO_POLICY", nullptr};
++  scoped_env takeover {"POCAREMOTE_AUDIO_TAKEOVER", "0"};
++
++  const auto enabled = test_dir() / "file-overrides-env";
++  write_policy(enabled, "1");
++  set_env("POCAREMOTE_AUDIO_POLICY", enabled.string().c_str());
++  EXPECT_TRUE(poca::audio_takeover_enabled());
++
++  // A file that cannot be parsed must not mask the environment fallback.
++  write_policy(enabled, "nonsense");
++  EXPECT_FALSE(poca::audio_takeover_enabled());
++
++  std::filesystem::remove(enabled);
++  EXPECT_FALSE(poca::audio_takeover_enabled());
++}

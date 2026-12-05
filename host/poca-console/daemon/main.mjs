@@ -6,6 +6,7 @@ import { EventStore } from './lib/events.mjs';
 import { AdminSession } from './lib/admin.mjs';
 import { DryRunController } from './lib/dry.mjs';
 import { HostController } from './lib/controller.mjs';
+import { writeAudioTakeoverPolicy } from './lib/bootstrap.mjs';
 import { DriverManager } from './lib/driver.mjs';
 import { StateCollector } from './lib/state.mjs';
 import { createConsoleServer } from './lib/server.mjs';
@@ -159,6 +160,13 @@ async function main() {
     }
   } catch {
     /* 自启是可选能力，失败不阻塞控制台启动 */
+  }
+
+  // 让状态目录里的音频策略与 console.json 对齐；上线前 controller 会再写一次。
+  try {
+    await writeAudioTakeoverPolicy(paths.audioPolicyFile, settings.audioTakeover !== false);
+  } catch (error) {
+    process.stderr.write(`[console] 写入音频接管策略失败：${errorText(error)}\n`);
   }
 
   const events = new EventStore({ file: paths.eventsFile });

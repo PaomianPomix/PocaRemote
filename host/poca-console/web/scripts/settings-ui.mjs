@@ -69,6 +69,22 @@ await step("保存设置后自启标签反映注册表事实（dry-run 不注册
   return { autoStart: settings.autoStart, autoStartActive: settings.autoStartActive, tag: body.includes("已注册") };
 });
 
+await step("音频接管开关保存为 false 并显示保留本机", async () => {
+  const toggle = page.getByRole("switch", { name: "音频接管" });
+  const before = await toggle.getAttribute("aria-checked");
+  await toggle.click();
+  await page.getByRole("button", { name: "保存", exact: true }).click();
+  await page.waitForTimeout(1200);
+  const settings = await (await page.request.get(`${base}/api/settings`)).json();
+  const body = await page.locator("main").innerText();
+  return {
+    before,
+    audioTakeover: settings.audioTakeover,
+    keepHostTag: body.includes("保留本机"),
+    hint: body.includes("下次串流生效"),
+  };
+});
+
 console.log(JSON.stringify({ steps, errors }, null, 2));
 await browser.close();
 process.exitCode = steps.some((s) => !s.ok) ? 1 : 0;

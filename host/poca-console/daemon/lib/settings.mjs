@@ -84,6 +84,8 @@ export function makePaths({ stateDir, dataDir, distDir, binDir } = {}) {
     streamCert: path.join(state, 'stream-cert.pem'),
     streamKey: path.join(state, 'stream-key.pem'),
     grantFile: path.join(state, 'poca-session.json'),
+    // Sunshine reads this policy at the start of each new stream (POCAREMOTE_AUDIO_POLICY).
+    audioPolicyFile: path.join(state, 'host-audio'),
     sunshineLog: path.join(state, 'sunshine.log'),
     agentLog: path.join(state, 'agent.log'),
     guardLog: path.join(state, 'guard.log'),
@@ -168,6 +170,8 @@ export async function defaultSettings(paths, binDirOverride = null) {
     binDir: binDirOverride ? path.resolve(binDirOverride) : resolveDefaultBinDir(),
     consolePort: DEFAULT_CONSOLE_PORT,
     autoStart: false,
+    // 默认沿用上游行为：串流时把系统默认播放设备切到虚拟声卡。
+    audioTakeover: true,
     driverSource: 'auto',
     driverMirror: null,
   };
@@ -193,6 +197,7 @@ function sanitizeLoadedSettings(raw, defaults) {
     merged.consolePort = raw.consolePort;
   }
   if (typeof raw.autoStart === 'boolean') merged.autoStart = raw.autoStart;
+  if (typeof raw.audioTakeover === 'boolean') merged.audioTakeover = raw.audioTakeover;
   if (DRIVER_SOURCE_MODES.includes(raw.driverSource)) merged.driverSource = raw.driverSource;
   if (typeof raw.driverMirror === 'string' && raw.driverMirror.trim()) {
     try {
@@ -251,6 +256,7 @@ export function settingsForApi(settings) {
     binDir: settings.binDir ?? null,
     consolePort: settings.consolePort ?? DEFAULT_CONSOLE_PORT,
     autoStart: Boolean(settings.autoStart),
+    audioTakeover: settings.audioTakeover !== false,
     driverSource: DRIVER_SOURCE_MODES.includes(settings.driverSource) ? settings.driverSource : 'auto',
     driverMirror: settings.driverMirror ?? null,
   };
@@ -275,6 +281,12 @@ export function applySettingsPatch(current, patch) {
       throw new HttpError(400, 'invalid_auto_start', 'autoStart 必须是布尔值');
     }
     next.autoStart = patch.autoStart;
+  }
+  if (Object.hasOwn(patch, 'audioTakeover')) {
+    if (typeof patch.audioTakeover !== 'boolean') {
+      throw new HttpError(400, 'invalid_audio_takeover', 'audioTakeover 必须是布尔值');
+    }
+    next.audioTakeover = patch.audioTakeover;
   }
   if (Object.hasOwn(patch, 'driverSource')) {
     if (!DRIVER_SOURCE_MODES.includes(patch.driverSource)) {
