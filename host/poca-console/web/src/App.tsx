@@ -1,4 +1,5 @@
-import { Sidebar } from "./components/Sidebar";
+import { useEffect, useRef } from "react";
+import { Sidebar, LogoMark } from "./components/Sidebar";
 import { Topbar } from "./components/Topbar";
 import { useConsole } from "./lib/store";
 import { useRoute } from "./lib/router";
@@ -10,22 +11,21 @@ import { NetworkPage } from "./pages/Network";
 import { LogsPage } from "./pages/Logs";
 import { AdminPage } from "./pages/Admin";
 import { SettingsPage } from "./pages/Settings";
-import { LogoMark } from "./components/Sidebar";
 import { Button, Tag } from "./components/ui";
 
 function BootScreen() {
   const { source, refresh } = useConsole();
   return (
-    <div className="flex h-full items-center justify-center">
-      <div className="flex w-64 flex-col items-center gap-4">
-        <div className="flex items-center gap-2.5">
-          <LogoMark />
-          <span className="text-[13px] font-semibold tracking-tight text-ink">
-            PocaRemote
-          </span>
+    <div className="flex h-full flex-col items-center justify-center gap-6 px-6">
+      <div className="flex items-center gap-3">
+        <LogoMark className="size-9" />
+        <div>
+          <div className="text-[15px] font-semibold text-ink">PocaRemote</div>
+          <div className="text-[11px] text-muted">被控端控制台</div>
         </div>
-        <div className="w-full border-t border-dashed border-line2" />
-        <div className="flex items-center gap-2">
+      </div>
+      <div className="w-full max-w-[320px]">
+        <div className="empty">
           <Tag tone={source === "offline" ? "danger" : "idle"}>
             {source === "offline" ? "未连接" : "连接中"}
           </Tag>
@@ -41,25 +41,28 @@ function BootScreen() {
 export default function App() {
   const { state } = useConsole();
   const { route } = useRoute();
+  const contentRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    contentRef.current?.scrollTo({ top: 0 });
+  }, [route]);
 
   if (!state) return <BootScreen />;
 
   return (
     <AdminProvider>
-      <div className="flex h-full">
+      <div className="shell">
         <Sidebar />
-        <div className="flex min-w-0 flex-1 flex-col">
+        <div className="main">
           <Topbar />
-          <main className="flex-1 overflow-y-auto">
-            <div className="mx-auto w-full max-w-[1120px] px-6 py-4">
-              {route === "overview" ? <OverviewPage /> : null}
-              {route === "session" ? <SessionPage /> : null}
-              {route === "display" ? <DisplayPage /> : null}
-              {route === "network" ? <NetworkPage /> : null}
-              {route === "logs" ? <LogsPage /> : null}
-              {route === "admin" ? <AdminPage /> : null}
-              {route === "settings" ? <SettingsPage /> : null}
-            </div>
+          <main ref={contentRef} className="content">
+            {route === "overview" ? <OverviewPage /> : null}
+            {route === "session" ? <SessionPage /> : null}
+            {route === "display" ? <DisplayPage /> : null}
+            {route === "network" ? <NetworkPage /> : null}
+            {route === "logs" ? <LogsPage /> : null}
+            {route === "admin" ? <AdminPage /> : null}
+            {route === "settings" ? <SettingsPage /> : null}
           </main>
         </div>
       </div>

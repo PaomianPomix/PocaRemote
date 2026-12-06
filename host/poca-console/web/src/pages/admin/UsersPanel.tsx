@@ -1,24 +1,41 @@
-// 服务管理 · 用户：列表 / 新建 / 改角色 / 改分组 / 改密码 / 禁用 / 删除。
-import { useCallback, useEffect, useState } from "react";
-import { Plus } from "iconoir-react";
-import type { AdminGroup, AdminRole, AdminUser } from "../../lib/types";
+// 服务管理 · 用户：列表（含设备/在线计数）/ 创建 / 改角色 / 改分组 / 改密 / 禁用 / 删除。
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Plus, Refresh } from "iconoir-react";
+import type { AdminDevice, AdminGroup, AdminRole, AdminUser } from "../../lib/types";
 import { adminErrorMessage, useAdmin } from "../../lib/admin";
-import { Button, Card, CardHead, Field, INPUT_CLASS, Segmented, Tag } from "../../components/ui";
+import {
+  Button,
+  Card,
+  CardHead,
+  Field,
+  IconButton,
+  INPUT_CLASS,
+  Segmented,
+  StatusDot,
+  TONE,
+  type Tone,
+} from "../../components/ui";
 import {
   Dialog,
   InlineError,
   RoleTag,
   SmallSelect,
-  TD_CLASS,
-  TH_CLASS,
   TableEmptyRow,
   TwoStepButton,
+  fmtDate,
 } from "./parts";
+
+interface UserStats {
+  devices: number;
+  online: number;
+}
 
 export function UsersPanel() {
   const { api } = useAdmin();
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [groups, setGroups] = useState<AdminGroup[]>([]);
+  const [devices, setDevices] = useState<AdminDevice[]>([]);
+  const [deviceStats, setDeviceStats] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
@@ -33,9 +50,22 @@ export function UsersPanel() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [nextUsers, nextGroups] = await Promise.all([api.listUsers(), api.listGroups()]);
-      setUsers(nextUsers);
-      setGroups(nextGroups);
+      const [userResult, groupResult, deviceResult] = await Promise.allSettled([
+        api.listUsers(),
+        api.listGroups(),
+        api.listDevices(),
+      ]);
+      if (userResult.status === "rejected") throw userResult.reason;
+      if (groupResult.status === "rejected") throw groupResult.reason;
+      setUsers(userResult.value);
+      setGroups(groupResult.value);
+      if (deviceResult.status === "fulfilled") {
+        setDevices(deviceResult.value);
+        setDeviceStats(true);
+      } else {
+        setDevices([]);
+        setDeviceStats(false);
+      }
       setError(null);
     } catch (loadError) {
       setError(adminErrorMessage(loadError));
@@ -47,6 +77,18 @@ export function UsersPanel() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  const stats = useMemo(() => {
+    const map = new Map<number, UserStats>();
+    for (const device of devices) {
+      if (device.owner_user_id == null) continue;
+      const item = map.get(device.owner_user_id) ?? { devices: 0, online: 0 };
+      item.devices += 1;
+      if (device.online) item.online += 1;
+      map.set(device.owner_user_id, item);
+    }
+    return map;
+  }, [devices]);
 
   const run = async (id: number, action: () => Promise<void>) => {
     setBusyId(id);
@@ -104,50 +146,64 @@ export function UsersPanel() {
 
   return (
     <>
-      <Card>
+      <Card className="c12 rise d1">
         <CardHead
           title="用户"
-          meta={loading ? "加载中…" : `${users.length} 个账号`}
+          meta={loading ? "加载中…" : <span className="num">{users.length}</span>}
           extra={
             <>
-              <Button size="sm" icon={<Plus className="size-3.5" />} onClick={() => setCreating(true)}>
-                新建用户
+              <Button
+                size="sm"
+                variant="primary"
+                icon={<Plus className="size-3.5" />}
+                onClick={() => setCreating(true)}
+              >
+                创建用户
               </Button>
-              <Button size="sm" variant="secondary" onClick={() => void load()} disabled={loading}>
-                刷新
-              </Button>
+              <IconButton
+                label="刷新"
+                icon={<Refresh className="size-4" />}
+                disabled={loading}
+                onClick={() => void load()}
+              />
             </>
           }
         />
-        <div className="px-4 pb-3">
-          <InlineError message={error} />
-          <div className="mt-1 overflow-x-auto">
-            <table className="w-full min-w-[720px] border-collapse">
-              <thead>
-                <tr>
-                  <th className={TH_CLASS}>用户</th>
-                  <th className={TH_CLASS}>角色</th>
-                  <th className={TH_CLASS}>分组</th>
-                  <th className={TH_CLASS}>状态</th>
-                  <th className={TH_CLASS}>操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                {users.length === 0 ? (
-                  <TableEmptyRow colSpan={5} />
-                ) : (
-                  users.map((user) => (
-                    <tr key={user.id} className="transition-colors hover:bg-subtle">
-                      <td className={TD_CLASS}>
-                        <div className="flex items-baseline gap-1.5">
-                          <span className="font-medium text-ink">{user.name}</span>
+        <InlineError message={error} />
+        <div className="overflow-x-auto">
+          <table className="tbl">
+            <thead>
+              <tr>
+                <th>账号</th>
+                <th>角色</th>
+                <th>分组</th>
+                <th>设备</th>
+                <th>在线</th>
+                <th>创建</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {users.length === 0 ? (
+                <TableEmptyRow colSpan={7} />
+              ) : (
+                users.map((user) => {
+                  const item = stats.get(user.id);
+                  const online = item?.online ?? 0;
+                  const tone: Tone = user.disabled ? "danger" : online > 0 ? "ok" : "idle";
+                  return (
+                    <tr key={user.id} data-tone={tone}>
+                      <td>
+                        <span className="rowdot">
+                          <StatusDot tone={tone} pulse={online > 0} />
+                          <span className="lead">{user.name}</span>
                           <span className="num text-[10px] text-muted">#{user.id}</span>
-                        </div>
+                        </span>
                       </td>
-                      <td className={TD_CLASS}>
+                      <td>
                         <RoleTag role={user.role} />
                       </td>
-                      <td className={TD_CLASS}>
+                      <td>
                         <SmallSelect
                           ariaLabel={`${user.name} 的分组`}
                           value={user.group_id == null ? "" : String(user.group_id)}
@@ -162,14 +218,24 @@ export function UsersPanel() {
                           }
                         />
                       </td>
-                      <td className={TD_CLASS}>
-                        {user.disabled ? <Tag tone="danger">已禁用</Tag> : <Tag tone="ok">正常</Tag>}
+                      <td>
+                        <span className={`num ${item && item.devices > 0 ? "text-ink" : "text-muted"}`}>
+                          {deviceStats ? (item?.devices ?? 0) : "—"}
+                        </span>
                       </td>
-                      <td className={TD_CLASS}>
-                        <div className="flex flex-wrap items-center gap-1.5">
+                      <td>
+                        <span className={`num ${online > 0 ? TONE.ok.text : "text-muted"}`}>
+                          {deviceStats ? online : "—"}
+                        </span>
+                      </td>
+                      <td>
+                        <span className="mono num text-[12px] text-dim">{fmtDate(user.created_at)}</span>
+                      </td>
+                      <td>
+                        <div className="flex items-center justify-end gap-1.5">
                           <Button
                             size="sm"
-                            variant="secondary"
+                            variant="ghost"
                             disabled={busyId === user.id}
                             onClick={() =>
                               void run(user.id, () =>
@@ -183,7 +249,7 @@ export function UsersPanel() {
                           </Button>
                           <Button
                             size="sm"
-                            variant="secondary"
+                            variant="ghost"
                             disabled={busyId === user.id}
                             onClick={() => {
                               setResetTarget(user);
@@ -191,7 +257,7 @@ export function UsersPanel() {
                               setResetError(null);
                             }}
                           >
-                            改密码
+                            改密
                           </Button>
                           <TwoStepButton
                             label={user.disabled ? "启用" : "禁用"}
@@ -213,24 +279,24 @@ export function UsersPanel() {
                         </div>
                       </td>
                     </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
         </div>
       </Card>
 
       {creating ? (
         <Dialog
-          title="新建用户"
+          title="创建用户"
           onClose={() => setCreating(false)}
           footer={
             <>
               <Button variant="secondary" size="sm" onClick={() => setCreating(false)}>
                 取消
               </Button>
-              <Button size="sm" loading={saving} onClick={() => void submitCreate()}>
+              <Button size="sm" variant="primary" loading={saving} onClick={() => void submitCreate()}>
                 创建
               </Button>
             </>
@@ -269,7 +335,7 @@ export function UsersPanel() {
               value={form.group_id}
               options={groupOptions}
               onChange={(group_id) => setForm({ ...form, group_id })}
-              className="w-full"
+              className="w-full max-w-none"
             />
           </Field>
           <InlineError message={formError} />
@@ -287,6 +353,7 @@ export function UsersPanel() {
               </Button>
               <Button
                 size="sm"
+                variant="primary"
                 loading={saving}
                 disabled={resetPassword.length === 0}
                 onClick={() => void submitReset()}

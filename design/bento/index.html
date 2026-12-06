@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PocaRemote · Bento 重设计</title>
+<link rel="stylesheet" href="tokens.css">
+<script src="icons.js"></script>
+<style>
+  body { min-height: 100vh; padding: 48px 32px 64px; }
+  .wrap { max-width: 1120px; margin: 0 auto; display: flex; flex-direction: column; gap: 28px; }
+
+  .head { display: flex; align-items: flex-end; gap: 16px; }
+  .head .mark {
+    width: 44px; height: 44px; border-radius: 13px;
+    background: var(--inverse); color: var(--water-1);
+    display: grid; place-items: center; flex: none;
+  }
+  .head .mark svg { width: 22px; height: 22px; }
+  .head h1 { margin: 0; font-size: 26px; font-weight: 600; letter-spacing: -0.015em; }
+  .head p { margin: 2px 0 0; font-size: 13px; color: var(--dim); }
+  .head .spacer { flex: 1; }
+
+  .bento { grid-auto-rows: minmax(120px, auto); }
+
+  .entry {
+    display: flex; flex-direction: column; gap: 14px;
+    padding: var(--sp-5);
+    border-radius: var(--r-card);
+    background: var(--card);
+    box-shadow: var(--shadow-card);
+    transition: transform var(--t-base) var(--ease), box-shadow var(--t-base) var(--ease);
+    position: relative; overflow: hidden;
+  }
+  .entry:hover { transform: translateY(-2px); box-shadow: var(--shadow-raised); }
+  .entry .ic-wrap {
+    width: 38px; height: 38px; border-radius: 11px;
+    display: grid; place-items: center;
+    background: var(--info-bg); color: var(--water-3);
+  }
+  .entry .ic-wrap svg { width: 20px; height: 20px; }
+  .entry h2 { margin: 0; font-size: 16px; font-weight: 600; }
+  .entry .tags { display: flex; gap: 6px; flex-wrap: wrap; margin-top: auto; }
+
+  /* 缩略预览 */
+  .thumb {
+    border-radius: 10px; background: var(--subtle);
+    padding: 10px; display: flex; flex-direction: column; gap: 6px;
+    min-height: 92px; justify-content: center;
+  }
+  .thumb .bars { display: flex; gap: 3px; align-items: flex-end; height: 34px; }
+  .thumb .bars i { flex: 1; border-radius: 2px 2px 0 0; background: var(--water-1); }
+  .thumb .bars i.hi { background: var(--water-2); }
+  .thumb .line { height: 5px; border-radius: 3px; background: var(--sunken); }
+  .thumb .line.w60 { width: 60%; }
+  .thumb .line.w40 { width: 40%; }
+  .thumb .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+  .thumb .grid2 > div { height: 26px; border-radius: 6px; background: var(--sunken); }
+  .thumb .grid2 > div.on { background: var(--info-bg); }
+  .thumb .dots { display: flex; gap: 5px; align-items: center; }
+  .thumb .dots .dot { width: 6px; height: 6px; }
+
+  .palette { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+  .palette div { height: 46px; border-radius: 9px; display: flex; align-items: flex-end; padding: 5px 7px; font-size: 10px; font-family: var(--mono); }
+
+  .rules { display: flex; flex-direction: column; gap: 0; }
+  .rules .r { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 0 4px; }
+  .rules .r + .r { border-top: 1px solid var(--hairline); }
+  .rules .r .n { width: 20px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; flex: none; }
+  .rules .r .t { flex: 1; font-size: 13px; color: var(--ink); }
+  .rules .r .v { font-size: 12px; color: var(--dim); font-family: var(--mono); }
+
+  .motion-demo { display: flex; align-items: center; gap: 14px; }
+  .motion-demo .box {
+    width: 40px; height: 40px; border-radius: 11px; background: var(--info-bg);
+    display: grid; place-items: center; color: var(--water-3);
+    animation: rise 1.6s var(--ease) infinite;
+  }
+  .motion-demo .box.b { animation-delay: 120ms; }
+  .motion-demo .box.c { animation-delay: 240ms; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="head">
+    <div class="mark"><svg class="ic"><use href="#i-grid"/></svg></div>
+    <div>
+      <h1>PocaRemote · Bento 重设计</h1>
+      <p>被控端控制台 · 主控端登录与控制台 · 串流工具箱</p>
+    </div>
+    <span class="spacer"></span>
+    <span class="tag info">泳池水青</span>
+    <span class="tag">UI 即功能</span>
+  </div>
+
+  <div class="bento">
+
+    <a class="entry c8 r2 rise" href="host-console.html">
+      <div style="display:flex;align-items:center;gap:12px">
+        <div class="ic-wrap"><svg class="ic"><use href="#i-display"/></svg></div>
+        <h2>被控端控制台</h2>
+        <span class="spacer" style="flex:1"></span>
+        <svg class="ic muted"><use href="#i-chevR"/></svg>
+      </div>
+      <div class="thumb">
+        <div style="display:grid;grid-template-columns:2fr 1fr;gap:8px">
+          <div style="background:var(--inverse);border-radius:8px;height:54px"></div>
+          <div style="display:flex;flex-direction:column;gap:5px">
+            <div class="line"></div><div class="line w60"></div><div class="line w40"></div>
+          </div>
+        </div>
+        <div class="grid2"><div class="on"></div><div></div><div></div><div></div></div>
+        <div class="bars"><i style="height:40%"></i><i style="height:58%"></i><i class="hi" style="height:74%"></i><i style="height:50%"></i><i style="height:66%"></i><i class="hi" style="height:82%"></i><i style="height:60%"></i><i style="height:70%"></i><i class="hi" style="height:88%"></i><i style="height:64%"></i><i style="height:72%"></i><i class="hi" style="height:80%"></i></div>
+      </div>
+      <div class="tags">
+        <span class="tag">概览</span><span class="tag">会话</span><span class="tag">显示</span><span class="tag">网络</span><span class="tag">日志</span><span class="tag">服务管理</span><span class="tag">设置</span>
+      </div>
+    </a>
+
+    <a class="entry c4 r2 rise d1" href="client-login.html">
+      <div style="display:flex;align-items:center;gap:12px">
+        <div class="ic-wrap"><svg class="ic"><use href="#i-login"/></svg></div>
+        <h2>主控端登录 · 控制台</h2>
+        <span class="spacer" style="flex:1"></span>
+        <svg class="ic muted"><use href="#i-chevR"/></svg>
+      </div>
+      <div class="thumb">
+        <div class="line w40"></div>
+        <div class="line"></div>
+        <div class="line"></div>
+        <div style="height:26px;border-radius:7px;background:var(--water-3)"></div>
+        <div class="dots" style="margin-top:2px"><span class="dot ok"></span><span class="dot ok"></span><span class="dot idle"></span></div>
+      </div>
+      <div class="tags">
+        <span class="tag">登录</span><span class="tag">设备列表</span><span class="tag">串流设置</span><span class="tag">桌面预览</span>
+      </div>
+    </a>
+
+        <a class="entry c4 r2 rise d3" href="stream-toolbox.html">
+      <div style="display:flex;align-items:center;gap:12px">
+        <div class="ic-wrap"><svg class="ic"><use href="#i-sliders"/></svg></div>
+        <h2>串流工具箱 · 横屏</h2>
+        <span class="spacer" style="flex:1"></span>
+        <svg class="ic muted"><use href="#i-chevR"/></svg>
+      </div>
+      <div class="thumb" style="background:#14252c">
+        <div style="display:flex;gap:6px">
+          <div style="flex:1;height:30px;border-radius:7px;background:rgba(255,255,255,0.08)"></div>
+          <div style="flex:1;height:30px;border-radius:7px;background:rgba(124,198,212,0.3)"></div>
+        </div>
+        <div class="grid2"><div style="background:rgba(255,255,255,0.08)"></div><div style="background:rgba(124,198,212,0.3)"></div><div style="background:rgba(255,255,255,0.08)"></div><div style="background:rgba(255,255,255,0.08)"></div></div>
+        <div style="height:18px;border-radius:6px;background:rgba(124,198,212,0.22)"></div>
+      </div>
+      <div class="tags">
+        <span class="tag">液态玻璃</span><span class="tag">Dock</span><span class="tag">抽屉</span><span class="tag">画质热切</span>
+      </div>
+    </a>
+
+    <div class="card c4 r2 rise d2">
+      <div class="card-head"><span class="card-title">色板</span><span class="spacer"></span><span class="caption muted mono">h184→202</span></div>
+      <div class="palette" style="grid-template-columns:repeat(7,1fr)">
+        <div style="background:#f3f8f9;color:#576970">184</div>
+        <div style="background:#e0eef0;color:#576970">187</div>
+        <div style="background:#c0dce2;color:#3e6d84">190</div>
+        <div style="background:#98c5d2;color:#203137">193</div>
+        <div style="background:#6ca6bc;color:#f3f8f9">196</div>
+        <div style="background:#4c819a;color:#f3f8f9">199</div>
+        <div style="background:#3a5b6e;color:#e0eef0">202</div>
+      </div>
+      <div class="palette" style="margin-top:2px">
+        <div style="background:#f0fafc;color:#576970">BG</div>
+        <div style="background:#e8f3f7;color:#576970">SUNK</div>
+        <div style="background:#e6f2ee;color:#2b7365">OK</div>
+        <div style="background:#f8f0df;color:#7c561d">WARN</div>
+        <div style="background:#f9eae8;color:#993833">ERR</div>
+      </div>
+    </div>
+
+    <div class="card c8 r2 rise d3">
+      <div class="card-head"><span class="card-title">规则</span><span class="spacer"></span><span class="caption muted">6</span></div>
+      <div class="rules">
+        <div class="r"><span class="n">1</span><span class="t">面积即层级：唯一反白卡承载主状态</span><span class="v">inverse</span></div>
+        <div class="r"><span class="n">2</span><span class="t">状态用形状：3px 状态条 / 6px 色点 / 行首条</span><span class="v">data-tone</span></div>
+        <div class="r"><span class="n">3</span><span class="t">空态是一条虚线，不写字</span><span class="v">.empty</span></div>
+        <div class="r"><span class="n">4</span><span class="t">确认条只写操作后果</span><span class="v">.confirm</span></div>
+        <div class="r"><span class="n">5</span><span class="t">动效：透明度 + ≤6px 位移，错峰 ≤60ms</span><span class="v">180ms</span></div>
+        <div class="r"><span class="n">6</span><span class="t">窄屏重排而非等比缩小</span><span class="v">720px</span></div>
+      </div>
+    </div>
+
+    <div class="card c12 rise d3">
+      <div class="card-head"><span class="card-title">动效</span><span class="spacer"></span><span class="caption muted mono">cubic-bezier(.2,.7,.3,1)</span></div>
+      <div class="motion-demo">
+        <div class="box"><svg class="ic"><use href="#i-grid"/></svg></div>
+        <div class="box b"><svg class="ic"><use href="#i-session"/></svg></div>
+        <div class="box c"><svg class="ic"><use href="#i-display"/></svg></div>
+        <span class="caption muted" style="margin-left:8px">入场错峰 40ms · 状态呼吸 1.6s · 无弹跳</span>
+        <span class="spacer" style="flex:1"></span>
+        <span class="tag ok"><span class="dot ok live"></span>在线</span>
+        <span class="tag warn"><span class="dot warn"></span>中继</span>
+        <span class="tag"><span class="dot idle"></span>离线</span>
+        <span class="tag busy"><span class="dot busy live"></span>启动中</span>
+      </div>
+    </div>
+
+  </div>
+</div>
+</body>
+</html>

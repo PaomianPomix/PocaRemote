@@ -76,6 +76,8 @@ host/poca-console/web/dist/
 host/poca-console/web/scripts/shots/
 host/poca-console/daemon/node_modules/
 .work/
+# 本地代理/助手的工作区记录，不发布
+.workbuddy/
 
 # heavyweight downloaded toolchains/artifacts (regenerable via scripts)
 tools/android-sdk/

@@ -1,0 +1,540 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PocaRemote · 串流工具箱（横屏）</title>
+<link rel="stylesheet" href="tokens.css">
+<script src="icons.js"></script>
+<style>
+  body {
+    display: flex; flex-direction: column; align-items: center; gap: 28px;
+    padding: 36px 32px 56px; background: #eceae4;
+  }
+  .stage { display: flex; flex-direction: column; gap: 10px; align-items: center; }
+  .stage > .cap { font-size: 12px; color: var(--muted); letter-spacing: 0.04em; }
+
+  /* 横屏手机 */
+  .phone {
+    width: 852px; height: 392px;
+    border-radius: 38px;
+    background: #0b1418;
+    box-shadow: 0 0 0 9px #1b2b31, 0 0 0 10px #2f444b, var(--shadow-overlay);
+    overflow: hidden; position: relative;
+  }
+  .video {
+    position: absolute; inset: 0;
+    background:
+      radial-gradient(90% 120% at 18% 12%, #35565f 0%, transparent 55%),
+      radial-gradient(80% 100% at 88% 85%, #3d5d68 0%, transparent 60%),
+      linear-gradient(160deg, #18292f, #0e191e 58%, #1c2f37);
+  }
+  .video::after {
+    content: ""; position: absolute; inset: 0;
+    background-image:
+      linear-gradient(rgba(255,255,255,0.028) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255,255,255,0.028) 1px, transparent 1px);
+    background-size: 30px 30px;
+  }
+
+  /* ---------------------------------------------------------------
+     液态玻璃
+     三层：折射底（模糊+饱和）· 高光边（内发光）· 镜面高光（伪元素）
+  ---------------------------------------------------------------- */
+  .glass {
+    position: relative;
+    background:
+      linear-gradient(135deg, rgba(255,255,255,0.22) 0%, rgba(255,255,255,0.08) 48%, rgba(255,255,255,0.14) 100%);
+    backdrop-filter: blur(26px) saturate(190%);
+    -webkit-backdrop-filter: blur(26px) saturate(190%);
+    border: 1px solid rgba(255,255,255,0.30);
+    box-shadow:
+      inset 0 1px 0 rgba(255,255,255,0.50),
+      inset 0 -1px 0 rgba(255,255,255,0.10),
+      inset 1px 0 0 rgba(255,255,255,0.16),
+      0 18px 46px rgba(0,0,0,0.34);
+  }
+  /* 镜面高光：左上角一道弧形亮带 */
+  .glass::before {
+    content: ""; position: absolute; inset: 0; border-radius: inherit;
+    background: linear-gradient(160deg, rgba(255,255,255,0.30) 0%, rgba(255,255,255,0.04) 32%, transparent 56%);
+    pointer-events: none;
+  }
+
+  /* ---------- 收起态：小圆钮，无文字，低透明 ---------- */
+  .handle {
+    position: absolute; z-index: 6;
+    width: 38px; height: 38px;
+    border-radius: 50%;
+    display: grid; place-items: center;
+    color: rgba(255,255,255,0.92);
+    cursor: grab; user-select: none; touch-action: none;
+    opacity: 0.34;
+    transition: opacity var(--t-base) var(--ease), transform var(--t-fast) var(--ease);
+  }
+  .handle:hover, .handle.active { opacity: 0.86; }
+  .handle:active { cursor: grabbing; transform: scale(0.92); }
+  .handle svg { width: 18px; height: 18px; position: relative; }
+
+  /* ---------- 性能浮层 ---------- */
+  .perf {
+    position: absolute; left: 16px; top: 14px; z-index: 4;
+    display: flex; flex-direction: column; gap: 3px;
+    padding: 9px 12px; border-radius: 14px;
+    font-family: var(--mono); font-size: 11px; color: rgba(255,255,255,0.86);
+    min-width: 128px;
+  }
+  .perf .ln { display: flex; justify-content: space-between; gap: 14px; position: relative; }
+  .perf .ln .k { color: rgba(255,255,255,0.52); }
+  .perf .ln .v { font-variant-numeric: tabular-nums; }
+  .perf .ln .v.ok { color: #7fe0c4; }
+  .perf .ln .v.warn { color: #f0c069; }
+
+  /* ---------- 底部 Dock：图标 + 文字 ---------- */
+  .dock {
+    position: absolute; left: 50%; bottom: 14px; z-index: 6;
+    transform: translateX(-50%);
+    display: flex; align-items: stretch; gap: 2px;
+    padding: 6px;
+    border-radius: 22px;
+    transition: transform var(--t-slow) var(--ease), opacity var(--t-base) var(--ease);
+  }
+  .dock.hidden-dock { transform: translate(-50%, 130%); opacity: 0; }
+  .dock-btn {
+    position: relative;
+    min-width: 62px; height: 52px; padding: 0 11px;
+    border-radius: 16px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+    font-size: 11px; font-weight: 500; color: rgba(255,255,255,0.80);
+    white-space: nowrap;
+    transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease),
+                transform var(--t-fast) var(--ease);
+  }
+  .dock-btn svg { width: 19px; height: 19px; position: relative; }
+  .dock-btn:hover { background: rgba(255,255,255,0.14); color: #fff; }
+  .dock-btn:active { transform: scale(0.95); }
+  .dock-btn[aria-pressed="true"] {
+    background: rgba(255,255,255,0.90);
+    color: #2b4a55;
+    box-shadow: 0 2px 10px rgba(0,0,0,0.18);
+  }
+  .dock-btn[aria-pressed="true"] svg { color: #2f6f86; }
+  .dock-btn.danger { color: #ffb3ab; }
+  .dock-btn.danger:hover { background: rgba(220, 88, 78, 0.28); color: #ffd9d5; }
+  .dock-btn[disabled] { opacity: 0.34; pointer-events: none; }
+  .dock .divider { width: 1px; margin: 10px 5px; background: rgba(255,255,255,0.18); flex: none; }
+
+  /* ---------- 右侧抽屉 ---------- */
+  .drawer {
+    position: absolute; top: 12px; right: 12px; bottom: 12px; z-index: 7;
+    width: 348px;
+    border-radius: 24px;
+    display: flex; flex-direction: column;
+    transform: translateX(calc(100% + 20px));
+    transition: transform var(--t-slow) var(--ease);
+    overflow: hidden;
+  }
+  .drawer.open { transform: none; }
+  .drawer-head {
+    display: flex; align-items: center; gap: 9px;
+    padding: 12px 14px 10px; flex: none;
+    border-bottom: 1px solid rgba(255,255,255,0.14);
+    position: relative;
+  }
+  .drawer-head .t { font-size: 14px; font-weight: 600; color: #fff; flex: 1; }
+  .drawer-head .x {
+    width: 28px; height: 28px; border-radius: 9px;
+    display: grid; place-items: center; color: rgba(255,255,255,0.72);
+    transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
+  }
+  .drawer-head .x:hover { background: rgba(255,255,255,0.16); color: #fff; }
+  .drawer-body {
+    flex: 1; min-height: 0; overflow: auto;
+    padding: 12px 14px 14px;
+    display: flex; flex-direction: column; gap: 10px;
+    position: relative;
+  }
+  .drawer-body::-webkit-scrollbar { width: 5px; }
+  .drawer-body::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.22); border-radius: 3px; }
+
+  /* 抽屉内的玻璃小卡 */
+  .gcard {
+    border-radius: 15px; padding: 11px 12px;
+    background: rgba(255,255,255,0.11);
+    border: 1px solid rgba(255,255,255,0.15);
+    display: flex; flex-direction: column; gap: 8px;
+    position: relative;
+  }
+  .gcard .gt {
+    font-size: 11.5px; font-weight: 500; color: rgba(255,255,255,0.62);
+    display: flex; align-items: center; gap: 8px;
+  }
+  .gcard .gt .sp { flex: 1; }
+  .gcard .gt .gv { color: rgba(255,255,255,0.86); font-variant-numeric: tabular-nums; }
+
+  .ggrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+
+  /* 开关磁贴 */
+  .gtile {
+    display: flex; align-items: center; gap: 9px;
+    padding: 9px 10px; border-radius: 12px;
+    background: rgba(255,255,255,0.09);
+    border: 1px solid rgba(255,255,255,0.12);
+    text-align: left; width: 100%;
+    transition: background var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease),
+                transform var(--t-fast) var(--ease);
+    position: relative;
+  }
+  .gtile:active { transform: scale(0.975); }
+  .gtile .g {
+    width: 28px; height: 28px; border-radius: 9px; flex: none;
+    display: grid; place-items: center;
+    background: rgba(255,255,255,0.12); color: rgba(255,255,255,0.80);
+    transition: background var(--t-base) var(--ease), color var(--t-base) var(--ease);
+  }
+  .gtile .g svg { width: 15px; height: 15px; position: relative; }
+  .gtile .m { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+  .gtile .n { font-size: 12.5px; font-weight: 500; color: rgba(255,255,255,0.92); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .gtile .s { font-size: 10.5px; color: rgba(255,255,255,0.52); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .gtile[aria-pressed="true"] {
+    background: rgba(255,255,255,0.88);
+    border-color: rgba(255,255,255,0.95);
+  }
+  .gtile[aria-pressed="true"] .g { background: #4c819a; color: #fff; }
+  .gtile[aria-pressed="true"] .n { color: #203137; }
+  .gtile[aria-pressed="true"] .s { color: #4c819a; }
+  .gtile[aria-pressed="true"]::after {
+    content: ""; width: 6px; height: 6px; border-radius: 50%; background: #4c819a; flex: none;
+  }
+
+  /* 档位 chips */
+  .gchips { display: flex; gap: 5px; }
+  .gchips button {
+    flex: 1; height: 31px; border-radius: 9px;
+    font-size: 12px; color: rgba(255,255,255,0.74);
+    background: rgba(255,255,255,0.09);
+    border: 1px solid rgba(255,255,255,0.12);
+    transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
+  }
+  .gchips button:hover { background: rgba(255,255,255,0.17); color: #fff; }
+  .gchips button[aria-pressed="true"] {
+    background: rgba(255,255,255,0.92); color: #2b4a55; font-weight: 500; border-color: transparent;
+  }
+
+  /* 小动作按钮 */
+  .gbtn {
+    height: 34px; border-radius: 10px; padding: 0 12px;
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    font-size: 12px; font-weight: 500;
+    color: rgba(255,255,255,0.86);
+    background: rgba(255,255,255,0.10);
+    border: 1px solid rgba(255,255,255,0.14);
+    transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease), transform var(--t-fast) var(--ease);
+  }
+  .gbtn:hover { background: rgba(255,255,255,0.20); color: #fff; }
+  .gbtn:active { transform: scale(0.97); }
+  .gbtn svg { width: 14px; height: 14px; position: relative; }
+  .gbtn.solid { background: rgba(255,255,255,0.92); color: #2b4a55; border-color: transparent; }
+  .gbtn.solid:hover { background: #fff; }
+  .gbtn[disabled] { opacity: 0.36; pointer-events: none; }
+
+  /* 状态条 */
+  .gstat {
+    display: flex; align-items: center; gap: 7px;
+    font-size: 11.5px; color: rgba(255,255,255,0.66);
+    padding: 7px 10px; border-radius: 10px;
+    background: rgba(255,255,255,0.07);
+  }
+  .gstat.ok { color: #8fe3cb; background: rgba(120, 220, 190, 0.13); }
+  .gstat.warn { color: #f2c878; background: rgba(240, 190, 100, 0.14); }
+  .gstat .sp { flex: 1; }
+
+  /* 滑杆 */
+  .grange { display: flex; align-items: center; gap: 9px; }
+  .grange .lbl { font-size: 11.5px; color: rgba(255,255,255,0.62); width: 32px; flex: none; }
+  .grange input { flex: 1; accent-color: #c0dce2; height: 4px; }
+  .grange .val { font-size: 11.5px; font-family: var(--mono); width: 58px; text-align: right; color: #fff; font-variant-numeric: tabular-nums; }
+
+  /* 进度条（玻璃内） */
+  .gbar { height: 3px; border-radius: 2px; background: rgba(255,255,255,0.16); overflow: hidden; }
+  .gbar > i { display: block; height: 100%; border-radius: 2px; background: #98c5d2; transition: width var(--t-slow) var(--ease); }
+  .gbar.warn > i { background: #f0c069; }
+
+  /* 屏幕拓扑（玻璃内） */
+  .gmons { display: flex; gap: 7px; }
+  .gmon {
+    flex: 1; min-width: 0; padding: 7px; border-radius: 11px;
+    background: rgba(255,255,255,0.08);
+    border: 1px solid rgba(255,255,255,0.12);
+    display: flex; flex-direction: column; gap: 5px;
+    transition: background var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease);
+  }
+  .gmon .scr { height: 38px; border-radius: 6px; background: rgba(255,255,255,0.10); }
+  .gmon .nm { font-size: 11px; font-weight: 500; color: rgba(255,255,255,0.86); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .gmon .sp2 { font-size: 10px; color: rgba(255,255,255,0.48); font-variant-numeric: tabular-nums; }
+  .gmon[data-active="true"] { background: rgba(255,255,255,0.86); border-color: transparent; }
+  .gmon[data-active="true"] .scr { background: linear-gradient(135deg, #98c5d2, #c0dce2); }
+  .gmon[data-active="true"] .nm { color: #203137; }
+  .gmon[data-active="true"] .sp2 { color: #4c819a; }
+  .gmon[data-slot="virtual"] .scr { border: 1px dashed rgba(255,255,255,0.30); background: transparent; }
+
+  .scrim {
+    position: absolute; inset: 0; z-index: 5;
+    background: rgba(6, 14, 18, 0.26);
+    opacity: 0; pointer-events: none;
+    transition: opacity var(--t-slow) var(--ease);
+  }
+  .scrim.on { opacity: 1; pointer-events: auto; }
+</style>
+</head>
+<body>
+
+<!-- ================= 收起态 ================= -->
+<div class="stage">
+  <div class="phone" id="ph1">
+    <div class="video"></div>
+
+    <div class="perf glass">
+      <div class="ln"><span class="k">会话</span><span class="v">#86</span></div>
+      <div class="ln"><span class="k">路径</span><span class="v warn">中继</span></div>
+      <div class="ln"><span class="k">码率</span><span class="v">6.8 Mbps</span></div>
+      <div class="ln"><span class="k">延迟</span><span class="v ok">35 ms</span></div>
+      <div class="ln"><span class="k">帧率</span><span class="v">60 fps</span></div>
+    </div>
+
+    <!-- 小圆钮：无文字、低透明、可拖动 -->
+    <button class="handle glass" id="h1" style="left:16px;top:180px" aria-label="会话工具">
+      <svg class="ic"><use href="#i-sliders"/></svg>
+    </button>
+  </div>
+  <div class="cap">收起 · 38px 玻璃圆钮 · 0.34 透明度 · 可拖动</div>
+</div>
+
+<!-- ================= 展开态：Dock ================= -->
+<div class="stage">
+  <div class="phone" id="ph2">
+    <div class="video"></div>
+    <div class="scrim" id="scrim2"></div>
+
+    <div class="perf glass">
+      <div class="ln"><span class="k">会话</span><span class="v">#86</span></div>
+      <div class="ln"><span class="k">路径</span><span class="v warn">中继</span></div>
+      <div class="ln"><span class="k">码率</span><span class="v">6.8 Mbps</span></div>
+      <div class="ln"><span class="k">延迟</span><span class="v ok">35 ms</span></div>
+      <div class="ln"><span class="k">帧率</span><span class="v">60 fps</span></div>
+    </div>
+
+    <div class="dock glass" id="dock2">
+      <button class="dock-btn" aria-pressed="true" onclick="press(this)"><svg class="ic"><use href="#i-hand"/></svg>触控板</button>
+      <button class="dock-btn" aria-pressed="true" onclick="press(this)"><svg class="ic"><use href="#i-mouse"/></svg>键鼠直通</button>
+      <button class="dock-btn" onclick="press(this)"><svg class="ic"><use href="#i-keyboard"/></svg>键盘</button>
+      <button class="dock-btn" aria-pressed="false" onclick="press(this)"><svg class="ic"><use href="#i-volume"/></svg>静音</button>
+      <button class="dock-btn" aria-pressed="true" onclick="press(this)"><svg class="ic"><use href="#i-gauge"/></svg>性能</button>
+      <button class="dock-btn" onclick="press(this)"><svg class="ic"><use href="#i-camera"/></svg>截图</button>
+      <span class="divider"></span>
+      <button class="dock-btn danger" onclick="press(this)"><svg class="ic"><use href="#i-logout"/></svg>结束</button>
+      <button class="dock-btn" onclick="openDrawer('ph2')" aria-label="更多"><svg class="ic"><use href="#i-more"/></svg>更多</button>
+    </div>
+  </div>
+  <div class="cap">展开 · 液态玻璃 Dock · 图标 + 文字</div>
+</div>
+
+<!-- ================= 展开态：Dock + 抽屉 ================= -->
+<div class="stage">
+  <div class="phone" id="ph3">
+    <div class="video"></div>
+    <div class="scrim on" onclick="closeDrawer('ph3')"></div>
+
+    <div class="perf glass">
+      <div class="ln"><span class="k">会话</span><span class="v">#86</span></div>
+      <div class="ln"><span class="k">路径</span><span class="v warn">中继</span></div>
+      <div class="ln"><span class="k">码率</span><span class="v">6.8 Mbps</span></div>
+      <div class="ln"><span class="k">延迟</span><span class="v ok">35 ms</span></div>
+      <div class="ln"><span class="k">帧率</span><span class="v">60 fps</span></div>
+    </div>
+
+    <div class="dock glass hidden-dock">
+      <button class="dock-btn" aria-pressed="true"><svg class="ic"><use href="#i-hand"/></svg>触控板</button>
+      <button class="dock-btn" aria-pressed="true"><svg class="ic"><use href="#i-mouse"/></svg>键鼠直通</button>
+      <button class="dock-btn"><svg class="ic"><use href="#i-keyboard"/></svg>键盘</button>
+      <button class="dock-btn"><svg class="ic"><use href="#i-volume"/></svg>静音</button>
+      <span class="divider"></span>
+      <button class="dock-btn danger"><svg class="ic"><use href="#i-logout"/></svg>结束</button>
+    </div>
+
+    <aside class="drawer glass open">
+      <div class="drawer-head">
+        <span class="t">会话工具</span>
+        <span class="tag" style="background:rgba(240,190,100,0.22);color:#f2c878">中继</span>
+        <span class="mono" style="font-size:11px;color:rgba(255,255,255,0.62)">35 ms</span>
+        <button class="x" onclick="closeDrawer('ph3')" aria-label="收起"><svg class="ic sm"><use href="#i-x"/></svg></button>
+      </div>
+
+      <div class="drawer-body">
+
+        <!-- 状态 -->
+        <div class="gcard">
+          <div style="display:flex;align-items:center;gap:11px;flex-wrap:wrap">
+            <span style="display:flex;align-items:center;gap:5px;font-size:12px;color:rgba(255,255,255,0.9)"><span class="dot ok live"></span><span class="num">6.8</span><span style="color:rgba(255,255,255,0.52)">Mbps</span></span>
+            <span style="display:flex;align-items:center;gap:5px;font-size:12px;color:rgba(255,255,255,0.9)"><span class="dot ok"></span><span class="num">35</span><span style="color:rgba(255,255,255,0.52)">ms</span></span>
+            <span style="display:flex;align-items:center;gap:5px;font-size:12px;color:rgba(255,255,255,0.9)"><span class="dot ok"></span><span class="num">60</span><span style="color:rgba(255,255,255,0.52)">fps</span></span>
+            <span style="flex:1"></span>
+            <span class="mono num" style="font-size:11px;color:#f2c878">04:12</span>
+          </div>
+          <div class="gbar warn"><i style="width:84%"></i></div>
+        </div>
+
+        <!-- 输入 -->
+        <div class="gcard">
+          <div class="gt">输入<span class="sp"></span><span class="gv">2 鼠标 · 1 键盘</span></div>
+          <div class="ggrid">
+            <button class="gtile" aria-pressed="true" onclick="press(this)">
+              <span class="g"><svg class="ic"><use href="#i-mouse"/></svg></span>
+              <span class="m"><span class="n">键鼠直通</span><span class="s">开</span></span>
+            </button>
+            <button class="gtile" aria-pressed="false" onclick="press(this)">
+              <span class="g"><svg class="ic"><use href="#i-keyboard"/></svg></span>
+              <span class="m"><span class="n">全键盘</span><span class="s">关</span></span>
+            </button>
+            <button class="gtile" aria-pressed="true" onclick="press(this)">
+              <span class="g"><svg class="ic"><use href="#i-hand"/></svg></span>
+              <span class="m"><span class="n">触控板</span><span class="s">标准</span></span>
+            </button>
+            <button class="gtile" aria-pressed="true" onclick="press(this)">
+              <span class="g"><svg class="ic"><use href="#i-target"/></svg></span>
+              <span class="m"><span class="n">原生触摸</span><span class="s">Windows</span></span>
+            </button>
+          </div>
+        </div>
+
+        <!-- 触控板 -->
+        <div class="gcard">
+          <div class="gt">触控板<span class="sp"></span><span class="gv" id="tp-lv">标准</span></div>
+          <div class="gchips">
+            <button aria-pressed="false" onclick="chip(this,'慢','tp-lv')">慢</button>
+            <button aria-pressed="true" onclick="chip(this,'标准','tp-lv')">标准</button>
+            <button aria-pressed="false" onclick="chip(this,'快','tp-lv')">快</button>
+          </div>
+          <div style="display:flex;gap:6px">
+            <button class="gbtn" style="flex:1" onclick="press(this)"><svg class="ic"><use href="#i-target"/></svg>指针居中</button>
+            <button class="gbtn" style="flex:1" onclick="press(this)"><svg class="ic"><use href="#i-refresh"/></svg>复位位置</button>
+          </div>
+        </div>
+
+        <!-- 虚拟键位 / 视角 -->
+        <div class="gcard">
+          <div class="gt">键位与视角</div>
+          <div class="ggrid">
+            <button class="gtile" aria-pressed="true" onclick="press(this)">
+              <span class="g"><svg class="ic"><use href="#i-puzzle"/></svg></span>
+              <span class="m"><span class="n">虚拟键位</span><span class="s">3 方案 · 行走</span></span>
+            </button>
+            <button class="gtile" aria-pressed="false" onclick="press(this)">
+              <span class="g"><svg class="ic"><use href="#i-move"/></svg></span>
+              <span class="m"><span class="n">视角移动</span><span class="s">关</span></span>
+            </button>
+          </div>
+          <div class="gchips">
+            <button aria-pressed="false" onclick="chip(this)">慢</button>
+            <button aria-pressed="true" onclick="chip(this)">标准</button>
+            <button aria-pressed="false" onclick="chip(this)">快</button>
+          </div>
+          <div class="gchips">
+            <button aria-pressed="false" onclick="chip(this)">无</button>
+            <button aria-pressed="true" onclick="chip(this)">左</button>
+            <button aria-pressed="false" onclick="chip(this)">右</button>
+            <button aria-pressed="false" onclick="chip(this)">中</button>
+          </div>
+        </div>
+
+        <!-- 屏幕 -->
+        <div class="gcard">
+          <div class="gt">屏幕<span class="sp"></span><span class="gv">物理 · 主屏</span></div>
+          <div class="gmons">
+            <div class="gmon" data-active="true"><div class="scr"></div><span class="nm">显示器 1</span><span class="sp2">2560×1440</span></div>
+            <div class="gmon" data-slot="virtual"><div class="scr"></div><span class="nm">虚拟槽位</span><span class="sp2">1080p</span></div>
+            <div class="gmon" data-slot="virtual"><div class="scr"></div><span class="nm">隐私屏</span><span class="sp2">1080p</span></div>
+          </div>
+        </div>
+
+        <!-- 画质 -->
+        <div class="gcard">
+          <div class="gt">画质<span class="sp"></span><span class="gv" style="color:#8fe3cb">热切可用</span></div>
+          <div class="grange">
+            <span class="lbl">码率</span>
+            <input type="range" min="1" max="50" value="20" oninput="this.nextElementSibling.textContent=this.value+' Mbps';markDirty()">
+            <span class="val">20 Mbps</span>
+          </div>
+          <div class="grange">
+            <span class="lbl">帧率</span>
+            <input type="range" min="30" max="120" step="15" value="60" oninput="this.nextElementSibling.textContent=this.value+' fps';markDirty()">
+            <span class="val">60 fps</span>
+          </div>
+          <div class="gstat" id="lq"><span class="dot idle"></span><span>1080p · 60 fps · 20 Mbps</span></div>
+          <div style="display:flex;gap:6px">
+            <button class="gbtn solid" id="apply-live" disabled style="flex:1"><svg class="ic"><use href="#i-bolt"/></svg>应用 · 不重连</button>
+            <button class="gbtn" id="apply-recon" disabled style="flex:1"><svg class="ic"><use href="#i-refresh"/></svg>短暂重连</button>
+          </div>
+        </div>
+
+      </div>
+    </aside>
+  </div>
+  <div class="cap">抽屉 · 348px 液态玻璃 · Dock 让位</div>
+</div>
+
+<script>
+/* 手柄拖动 */
+(function () {
+  var h = document.getElementById('h1');
+  var ph = document.getElementById('ph1');
+  var drag = false, ox = 0, oy = 0;
+  h.addEventListener('pointerdown', function (e) {
+    drag = true; h.setPointerCapture(e.pointerId);
+    ox = e.clientX - h.offsetLeft; oy = e.clientY - h.offsetTop;
+    h.classList.add('active');
+  });
+  h.addEventListener('pointermove', function (e) {
+    if (!drag) return;
+    var maxX = ph.clientWidth - h.offsetWidth - 12;
+    var maxY = ph.clientHeight - h.offsetHeight - 12;
+    h.style.left = Math.max(12, Math.min(maxX, e.clientX - ox)) + 'px';
+    h.style.top = Math.max(12, Math.min(maxY, e.clientY - oy)) + 'px';
+  });
+  h.addEventListener('pointerup', function () { drag = false; h.classList.remove('active'); });
+})();
+
+function openDrawer(id) {
+  var ph = document.getElementById(id);
+  ph.querySelector('.drawer').classList.add('open');
+  ph.querySelector('.scrim').classList.add('on');
+  var dock = ph.querySelector('.dock');
+  if (dock) dock.classList.add('hidden-dock');
+}
+function closeDrawer(id) {
+  var ph = document.getElementById(id);
+  ph.querySelector('.drawer').classList.remove('open');
+  ph.querySelector('.scrim').classList.remove('on');
+  var dock = ph.querySelector('.dock');
+  if (dock) dock.classList.remove('hidden-dock');
+}
+function press(el) {
+  var on = el.getAttribute('aria-pressed') === 'true';
+  el.setAttribute('aria-pressed', on ? 'false' : 'true');
+  var s = el.querySelector('.s');
+  if (s && /^(开|关)$/.test(s.textContent)) s.textContent = on ? '关' : '开';
+}
+function chip(btn, label, id) {
+  btn.parentElement.querySelectorAll('button').forEach(function (b) { b.setAttribute('aria-pressed', b === btn); });
+  if (label && id) document.getElementById(id).textContent = label;
+}
+function markDirty() {
+  document.getElementById('apply-live').disabled = false;
+  document.getElementById('apply-recon').disabled = false;
+  var lq = document.getElementById('lq');
+  lq.className = 'gstat warn';
+  lq.innerHTML = '<span class="dot warn"></span><span>未应用</span>';
+}
+</script>
+</body>
+</html>

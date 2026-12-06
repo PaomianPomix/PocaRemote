@@ -7,7 +7,7 @@ import {
   VideoCamera,
 } from "iconoir-react";
 import { useConsole, useTick } from "../lib/store";
-import type { DisplayMode, Phase, SessionPath } from "../lib/types";
+import type { DisplayMode, Phase } from "../lib/types";
 import {
   elapsedSec,
   fmtClock,
@@ -23,20 +23,22 @@ import {
   Button,
   Card,
   CardHead,
+  Metric,
   phaseLabel,
   phaseTone,
   pathTone,
   Segmented,
-  Stat,
   StatusDot,
   Tag,
   TONE,
+  type Tone,
 } from "../components/ui";
 import { EventFeed } from "../components/EventFeed";
 import { ComponentsCard } from "../components/ComponentTable";
-import { Fact } from "../components/PageParts";
 import { TrendChart, type TrendMetric } from "../components/TrendChart";
+import { Fact } from "../components/PageParts";
 
+/* 阶段轨：离线 / 启动 / 在线 / 停止，按 phase 映射 done / active。 */
 const PHASE_STEPS: { id: Phase; label: string }[] = [
   { id: "idle", label: "离线" },
   { id: "starting", label: "启动" },
@@ -44,130 +46,106 @@ const PHASE_STEPS: { id: Phase; label: string }[] = [
   { id: "stopping", label: "停止" },
 ];
 
+function phaseStates(phase: Phase): Array<"done" | "active" | undefined> {
+  switch (phase) {
+    case "online":
+      return ["done", "done", "active", undefined];
+    case "starting":
+      return ["done", "active", undefined, undefined];
+    case "stopping":
+      return ["done", "done", "done", "active"];
+    default:
+      return ["active", undefined, undefined, undefined];
+  }
+}
+
 function PhaseRail({ phase }: { phase: Phase }) {
-  const tone = phaseTone(phase);
-  const activeIndex = PHASE_STEPS.findIndex((step) => step.id === phase);
+  const states = phaseStates(phase);
   return (
-    <div className="flex items-start gap-1.5">
-      {PHASE_STEPS.map((step, index) => {
-        const active = index === activeIndex;
-        const passed = activeIndex >= 0 && index < activeIndex;
-        return (
-          <div key={step.id} className="flex-1">
-            <div
-              className={`h-[3px] rounded-[1px] transition-colors duration-200 ${
-                active
-                  ? TONE[tone].bar
-                  : passed
-                    ? "bg-water-1"
-                    : "bg-sunken"
-              }`}
-            />
-            <div
-              className={`mt-1.5 text-[10px] leading-none ${
-                active ? TONE[tone].text : "text-muted"
-              }`}
-            >
-              {step.label}
-            </div>
-          </div>
-        );
-      })}
+    <div className="phases">
+      {PHASE_STEPS.map((step, index) => (
+        <div key={step.id} className="phase" data-state={states[index] ?? ""}>
+          <div className="track" />
+          <span className="name">{step.label}</span>
+        </div>
+      ))}
     </div>
   );
 }
 
+/* 主状态卡：唯一主状态载体（.card.inverse .c8 .r2；状态词 34px + 阶段轨 + 元信息）。 */
 function HeroCard() {
   const { state, source } = useConsole();
   const phase = state?.host.phase ?? "idle";
-  const tone = phaseTone(phase);
   const busy = phase === "starting" || phase === "stopping";
   const service = state?.host.service;
+  const session = state?.session;
 
   return (
-    <Card className="col-span-12 xl:col-span-8">
+    <Card variant="inverse" className="c8 r2 rise">
       <CardHead
         title="被控端"
-        meta={state?.host.enrolled?.name ?? state?.host.name}
+        meta={
+          <span className="mono">{state?.host.enrolled?.name ?? state?.host.name ?? "—"}</span>
+        }
         extra={
-          <span className="flex items-center gap-1.5">
-            <StatusDot tone={service?.reachable ? "ok" : "danger"} />
-            <span className="font-mono text-[11px] text-dim">
+          <>
+            <StatusDot
+              tone={phaseTone(phase)}
+              pulse={phase === "online" || busy}
+            />
+            <span className="caption muted mono">
               {service?.url?.replace(/^https?:\/\//, "") ?? "—"}
+              {service?.version ? ` ${service.version}` : ""}
             </span>
-            {service?.version ? (
-              <span className="num text-[10px] text-muted">{service.version}</span>
-            ) : null}
-          </span>
+          </>
         }
       />
-      <div className="px-4 pb-4">
-        <div className="flex items-end justify-between gap-4">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2.5">
-              <span
-                className={`size-2.5 rounded-full ${TONE[tone].dot} ${
-                  busy ? "pulse-dot" : ""
-                }`}
-              />
-              <span
-                className={`text-[26px] font-semibold leading-none tracking-tight ${
-                  tone === "idle" ? "text-ink" : TONE[tone].text
-                }`}
-              >
-                {phaseLabel(phase)}
-              </span>
-            </div>
-            <div className="mt-2.5 flex min-w-0 items-center gap-2 text-[12px] text-dim">
-              <span className="truncate font-mono text-[11px] text-body">
-                {state?.host.name ?? "—"}
-              </span>
-              <span className="text-line2">/</span>
-              <span className="num">端口 {state?.host.port ?? "—"}</span>
-              {source === "offline" ? (
-                <Tag tone="danger">未连接</Tag>
-              ) : state?.session.active ? (
-                <Tag tone={pathTone(state.session.path)}>
-                  会话 {state.session.id}
-                </Tag>
-              ) : null}
-            </div>
-          </div>
-          <div className="hidden text-right sm:block">
-            <div className="text-[10px] leading-3 text-muted">服务延迟</div>
-            <div className="mt-1 flex items-baseline justify-end gap-1">
-              <span className="num text-[16px] font-semibold leading-none text-ink">
-                {fmtLatency(service?.latencyMs)}
-              </span>
-              <span className="text-[10px] text-muted">ms</span>
-            </div>
+
+      <div className="status-main">
+        <div className="state">
+          <div className="display">{phaseLabel(phase)}</div>
+          <div className="small muted" style={{ marginTop: 6 }}>
+            <span className="mono">{state?.host.name ?? "—"}</span>
+            <span> / 端口 </span>
+            <span className="num">{state?.host.port ?? "—"}</span>
+            {session?.active ? (
+              <>
+                <span> · </span>
+                <span className={`mono ${TONE[pathTone(session.path)].text}`}>
+                  会话 {session.id}
+                </span>
+              </>
+            ) : null}
+            {source === "offline" ? (
+              <Tag tone="danger" className="ml-2">
+                未连接
+              </Tag>
+            ) : null}
           </div>
         </div>
 
-        <div className="mt-4">
-          <PhaseRail phase={phase} />
+        <div className="latency">
+          <div className="caption muted">服务端延迟</div>
+          <div className="v num">
+            {fmtLatency(service?.latencyMs)}
+            {service?.latencyMs != null ? <span className="unit">ms</span> : null}
+          </div>
         </div>
+      </div>
 
-        <div className="mt-3 grid grid-cols-3 gap-3 border-t border-hairline/80 pt-2.5">
-          <Fact
-            label="设备 ID"
-            value={shortId(state?.host.enrolled?.deviceId)}
-            mono
-          />
-          <Fact
-            label="服务端版本"
-            value={service?.version ?? "—"}
-          />
-          <Fact
-            label="刷新时间"
-            value={state ? fmtClock(state.updatedAt) : "—"}
-          />
-        </div>
+      <PhaseRail phase={phase} />
+
+      <div className="meta-strip">
+        <Fact label="设备 ID" value={shortId(state?.host.enrolled?.deviceId)} mono />
+        <Fact label="服务端版本" value={service?.version ?? "—"} mono />
+        <Fact label="刷新时间" value={state ? fmtClock(state.updatedAt) : "—"} />
       </div>
     </Card>
   );
 }
 
+/* 虚拟屏：探测 + 显示模式分段 + 确认条 + 分辨率/刷新率。 */
 function DisplayCard() {
   const { state, act, pending } = useConsole();
   const display = state?.display;
@@ -176,6 +154,7 @@ function DisplayCard() {
   const [confirmMode, setConfirmMode] = useState<DisplayMode | null>(null);
   const [modeError, setModeError] = useState<string | null>(null);
   const primary = display?.monitors.find((m) => m.primary) ?? display?.monitors[0];
+  const ready = display?.guardReady === true;
 
   const onMode = async (mode: DisplayMode) => {
     const current = display?.mode ?? "physical";
@@ -199,7 +178,7 @@ function DisplayCard() {
   };
 
   return (
-    <Card className="col-span-12 xl:col-span-4">
+    <Card className="c4 r2 rise d1" tone={ready ? "ok" : "warn"}>
       <CardHead
         title="虚拟屏"
         extra={
@@ -207,84 +186,69 @@ function DisplayCard() {
             size="sm"
             variant="ghost"
             loading={pending === "guard/probe"}
-            icon={<Refresh className="size-3" />}
+            icon={<Refresh className="size-4" />}
             onClick={() => void act("guard/probe")}
           >
             探测
           </Button>
         }
       />
-      <div className="px-4 pb-4">
-        <div className="flex items-center gap-2">
-          <StatusDot tone={display?.guardReady ? "ok" : "warn"} />
-          <span className="text-[13px] font-medium text-ink">
-            {display?.guardReady ? "就绪" : "未就绪"}
-          </span>
-          <span className="flex items-center gap-1.5">
-            {!online && (display?.mode ?? "physical") !== "physical" ? (
-              <Tag tone="busy">待启动</Tag>
-            ) : null}
-            <span className="num text-[10px] text-muted">显示器 {display?.monitors.length ?? 0}</span>
-          </span>
-        </div>
-        <div
-          className="mt-1.5 line-clamp-2 font-mono text-[10px] leading-4 text-muted"
-          title={guard?.detail ?? undefined}
-        >
-          {guard?.detail ?? "—"}
-        </div>
 
-        <div className="mt-3">
-          <Segmented<DisplayMode>
-            stretch
-            value={display?.mode ?? "physical"}
-            onChange={(mode) => void onMode(mode)}
-            options={[
-              { value: "physical", label: "物理" },
-              { value: "virtual", label: "虚拟" },
-              { value: "privacy", label: "隐私" },
-            ]}
-          />
-          {confirmMode ? (
-            <div className="mt-2 flex items-center gap-2 rounded-control bg-warn-bg px-2 py-1.5">
-              <span className="flex-1 text-[11px] leading-4 text-warn">
-                {confirmMode === "privacy" ? "物理屏停止输出" : "切换会短暂断流"}
-              </span>
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => void onMode(confirmMode)}
-              >
-                确认
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() => setConfirmMode(null)}
-              >
-                取消
-              </Button>
-            </div>
-          ) : null}
-          {modeError ? (
-            <div className="mt-1 text-[11px] text-danger">{modeError}</div>
-          ) : null}
-        </div>
+      <div className="flex items-center gap-2">
+        <StatusDot tone={ready ? "ok" : "warn"} />
+        <span className="heading">{ready ? "就绪" : "未就绪"}</span>
+        <span className="caption muted">
+          显示器 <span className="num">{display?.monitors.length ?? 0}</span>
+        </span>
+        {!online && (display?.mode ?? "physical") !== "physical" ? (
+          <Tag tone="busy">待启动</Tag>
+        ) : null}
+      </div>
 
-        <div className="mt-3 grid grid-cols-2 gap-2">
-          <div className="rounded-control bg-subtle px-2.5 py-2">
-            <div className="text-[10px] leading-3 text-muted">分辨率</div>
-            <div className="num mt-1 text-[12px] leading-4 text-body">
+      <div className="probe" title={guard?.detail ?? undefined}>
+        {guard?.detail ?? "—"}
+      </div>
+
+      <div className="mt-auto flex flex-col gap-2">
+        <Segmented<DisplayMode>
+          stretch
+          value={display?.mode ?? "physical"}
+          onChange={(mode) => void onMode(mode)}
+          options={[
+            { value: "physical", label: "物理" },
+            { value: "virtual", label: "虚拟" },
+            { value: "privacy", label: "隐私" },
+          ]}
+        />
+
+        {confirmMode ? (
+          <div className="confirm">
+            <span className="msg">
+              {confirmMode === "privacy" ? "物理屏停止输出" : "切换会短暂断流"}
+            </span>
+            <Button size="sm" onClick={() => void onMode(confirmMode)}>
+              确认
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => setConfirmMode(null)}>
+              取消
+            </Button>
+          </div>
+        ) : null}
+
+        {modeError ? <div className="inline-err">{modeError}</div> : null}
+
+        <div className="spec-grid">
+          <div className="spec">
+            <span className="k">分辨率</span>
+            <span className="v num">
               {primary?.width && primary?.height
                 ? `${primary.width}×${primary.height}`
                 : "—"}
-            </div>
+            </span>
           </div>
-          <div className="rounded-control bg-subtle px-2.5 py-2">
-            <div className="text-[10px] leading-3 text-muted">刷新率</div>
-            <div className="num mt-1 text-[12px] leading-4 text-body">
-              {primary?.hz ? `${primary.hz} Hz` : "—"}
-            </div>
+          <div className="spec">
+            <span className="k">刷新率</span>
+            <span className="v num">{primary?.hz ? `${primary.hz} Hz` : "—"}</span>
           </div>
         </div>
       </div>
@@ -292,75 +256,87 @@ function DisplayCard() {
   );
 }
 
-function StatsRow() {
+/* 四个数据块：会话 / 传输路径 / 上行码率 / 延迟。 */
+function MetricsRow() {
   const { state } = useConsole();
   useTick();
   const session = state?.session;
   const active = session?.active ?? false;
   const rtt = session?.metrics.rttMs ?? null;
-  const rttTone = rtt == null ? "idle" : rtt < 60 ? "ok" : rtt < 120 ? "warn" : "danger";
+  const rttTone: Tone =
+    rtt == null ? "idle" : rtt < 60 ? "ok" : rtt < 120 ? "warn" : "danger";
   const elapsed = active ? elapsedSec(session?.since) : null;
 
   return (
-    <div className="col-span-12 grid grid-cols-2 gap-3 xl:grid-cols-4">
-      <Stat
+    <>
+      <Metric
         label="会话"
-        value={active ? `#${session?.id}` : "—"}
+        value={active && session?.id != null ? `#${session.id}` : "—"}
         tone={active ? "ok" : "idle"}
-        caption={active ? (session?.client ?? "已连接") : "无会话"}
-        hint={active ? fmtDuration(elapsed) : undefined}
-        icon={<VideoCamera className="size-3.5" />}
+        caption={active ? (session?.client ?? "已连接") : "—"}
+        hint={active && elapsed != null ? fmtDuration(elapsed) : undefined}
+        icon={<VideoCamera className="size-4" />}
+        className="c3 rise d1"
       />
-      <Stat
+      <Metric
         label="传输路径"
-        value={active ? pathLabel(session?.path as SessionPath) : "—"}
+        value={active ? pathLabel(session?.path ?? null) : "—"}
         tone={active ? pathTone(session?.path ?? null) : "idle"}
+        valueTone={active ? pathTone(session?.path ?? null) : undefined}
+        valueSize={22}
         caption={active ? "已建立" : "—"}
-        hint={state?.network.nat?.class ?? undefined}
-        icon={<DataTransferBoth className="size-3.5" />}
+        hint={active ? (state?.network.nat?.class ?? undefined) : undefined}
+        icon={<DataTransferBoth className="size-4" />}
+        className="c3 rise d2"
       />
-      <Stat
+      <Metric
         label="上行码率"
         value={active ? fmtMbps(session?.metrics.bitrateKbps) : "—"}
         unit={active ? fmtMbpsUnit(session?.metrics.bitrateKbps) : undefined}
         tone={active ? "busy" : "idle"}
+        valueTone={active ? "busy" : undefined}
         caption={active ? "编码输出" : "—"}
         hint={active ? `${fmtFps(session?.metrics.fps)} fps` : undefined}
-        icon={<Activity className="size-3.5" />}
+        icon={<Activity className="size-4" />}
+        className="c3 rise d2"
       />
-      <Stat
+      <Metric
         label="延迟"
         value={fmtLatency(rtt)}
         unit={rtt == null ? undefined : "ms"}
         tone={rttTone}
+        valueTone={rtt == null ? undefined : rttTone}
         caption={rtt == null ? "—" : rtt < 60 ? "正常" : rtt < 120 ? "偏高" : "异常"}
-        icon={<Timer className="size-3.5" />}
+        icon={<Timer className="size-4" />}
+        className="c3 rise d3"
       />
-    </div>
+    </>
   );
 }
 
+/* 链路趋势：码率 / 延迟分段 + 当前值 + 图表。 */
 function LinkCard() {
   const { state } = useConsole();
   const [metric, setMetric] = useState<TrendMetric>("bitrate");
   const session = state?.session;
-  const value = metric === "bitrate" ? session?.metrics.bitrateKbps : session?.metrics.rttMs;
+  const value =
+    metric === "bitrate" ? session?.metrics.bitrateKbps : session?.metrics.rttMs;
 
   return (
-    <Card className="col-span-12 flex flex-col xl:col-span-8">
+    <Card className="c8 r2 rise d2">
       <CardHead
         title="链路"
         meta={session?.active ? `会话 ${session.id}` : undefined}
         extra={
           <>
-            <span className="num text-[13px] font-semibold text-ink">
+            <span className="mono small num text-ink">
               {metric === "bitrate" ? fmtMbps(value) : fmtLatency(value)}
-            </span>
-            <span className="text-[10px] text-muted">
-              {metric === "bitrate" ? fmtMbpsUnit(value) : "ms"}
+              <span className="muted">
+                {" "}
+                {metric === "bitrate" ? fmtMbpsUnit(value) : "ms"}
+              </span>
             </span>
             <Segmented<TrendMetric>
-              className="ml-1.5"
               value={metric}
               onChange={setMetric}
               options={[
@@ -371,23 +347,28 @@ function LinkCard() {
           </>
         }
       />
-      <div className="min-h-0 flex-1 px-4 pb-3">
-        <TrendChart points={session?.metricsHistory ?? []} metric={metric} height={120} />
+      <div className="flex min-h-0 flex-1 flex-col">
+        <TrendChart
+          points={session?.metricsHistory ?? []}
+          metric={metric}
+          height={88}
+        />
       </div>
     </Card>
   );
 }
 
+/* 事件流。 */
 function EventsCard() {
   const { state } = useConsole();
   return (
-    <Card className="col-span-12 flex flex-col xl:col-span-4">
+    <Card className="c4 r2 rise d3">
       <CardHead
         title="事件"
-        meta={state ? `${state.events.length}` : undefined}
+        meta={state ? <span className="num">{state.events.length}</span> : undefined}
       />
-      <div className="min-h-0 flex-1 overflow-hidden">
-        <EventFeed events={state?.events ?? []} limit={7} />
+      <div className="min-h-0 flex-1 overflow-auto" style={{ maxHeight: 124 }}>
+        <EventFeed events={state?.events ?? []} limit={8} />
       </div>
     </Card>
   );
@@ -395,13 +376,13 @@ function EventsCard() {
 
 export function OverviewPage() {
   return (
-    <div className="grid grid-cols-12 gap-3">
+    <div className="bento">
       <HeroCard />
       <DisplayCard />
-      <StatsRow />
+      <MetricsRow />
       <LinkCard />
       <EventsCard />
-      <ComponentsCard className="col-span-12" />
+      <ComponentsCard className="c12 rise d3" />
     </div>
   );
 }

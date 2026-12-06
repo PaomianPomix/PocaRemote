@@ -14,11 +14,11 @@
 |---|---|---|---|---|---|
 | `host/` | [LizardByte/Sunshine](https://github.com/LizardByte/Sunshine) | `00a29943a3a38b4c8f0e6c35806d12111b142cd0`（tag `v2026.1120.12055`，2026-11-19） | GPL-3.0-only（上游 `CMakeLists.txt` 的 `PROJECT_LICENSE`、`package.json`、`pyproject.toml` 均为 GPL-3.0-only；附 GPLv3 全文与 `NOTICE`） | 会话能力门控、账号主机、显示选择、虚拟屏/隐私屏、编码器探测、UDP 日志节流、HDR→SDR 映射、会话内画质热切、本机音频保留 | `poca-patches/0001`、`0005`、`0013`、`0015`、`0017`、`0018`、`0026`、`0028`、`0030`、`0040` |
 | `common/` | [moonlight-stream/moonlight-common-c](https://github.com/moonlight-stream/moonlight-common-c) | `94c65fd364d17b223f00a8763c9a5d94a66cb8dd`（2026-11-13） | GPL-3.0（`LICENSE.txt` 为 GPLv3 全文，另含 GPL-3.0 §7 的"应用商店分发"附加许可） | 会话内画质参数结果回调 | `poca-patches/0031` |
-| `client-android/` | [moonlight-stream/moonlight-android](https://github.com/moonlight-stream/moonlight-android) | `b48494cb96bff23d8886c4775cc4f39a1075495d`（tag `v12.2`，2026-09-12） | GPL-3.0（`LICENSE.txt` 为 GPLv3 全文） | 账号登录、设备列表、原生管理面板、直连 P2P、会话工具栏与键盘、输入直通、虚拟鼠标、触控板模式、Windows 原生触摸、画质热切、会话虚拟键位映射（行走摇杆、全屏视角移动、鼠标键拖动转视角）、UI 规范、启动图标 | `poca-patches/0002`–`0004`、`0006`–`0012`、`0014`、`0016`、`0019`–`0025`、`0027`、`0029`、`0032`–`0039`、`0041`–`0045` |
+| `client-android/` | [moonlight-stream/moonlight-android](https://github.com/moonlight-stream/moonlight-android) | `b48494cb96bff23d8886c4775cc4f39a1075495d`（tag `v12.2`，2026-09-12） | GPL-3.0（`LICENSE.txt` 为 GPLv3 全文） | 账号登录、设备列表、原生管理面板、直连 P2P、会话工具栏与键盘、输入直通、虚拟鼠标、触控板模式、Windows 原生触摸、画质热切、会话虚拟键位映射（行走摇杆、全屏视角移动、鼠标键拖动转视角）、UI 规范、Bento UI 重实现、启动图标 | `poca-patches/0002`–`0004`、`0006`–`0012`、`0014`、`0016`、`0019`–`0025`、`0027`、`0029`、`0032`–`0039`、`0041`–`0046` |
 
 说明：
 
-- 本项目对上游的修改以增量补丁（`poca-patches/*.patch`，共 45 个）形式提供，修改发生时间自 2026-11-20 起（见 `poca-patches/0001` 的补丁头日期及本仓库提交记录）。补丁文件是"修改"的显著标注；每个补丁只包含相对上游基线 commit 的差异。补丁链的上游仓库、基线 commit 与补丁清单以 [`tools/upstream-pins.json`](tools/upstream-pins.json) 为准。
+- 本项目对上游的修改以增量补丁（`poca-patches/*.patch`，共 46 个）形式提供，修改发生时间自 2026-11-20 起（见 `poca-patches/0001` 的补丁头日期及本仓库提交记录）。补丁文件是"修改"的显著标注；每个补丁只包含相对上游基线 commit 的差异。补丁链的上游仓库、基线 commit 与补丁清单以 [`tools/upstream-pins.json`](tools/upstream-pins.json) 为准。
 - 品牌图标（`assets/branding/`）是本项目自制资产，不从上游继承；Android 启动图标通过 `poca-patches/0039` 替换上游默认图标。
 - 上游的版权声明与许可证全文仍归各自上游项目所有，见对应上游仓库的 `LICENSE` / `LICENSE.txt` / `NOTICE`（Sunshine 的 `NOTICE` 含 Valve 商标声明；moonlight-common-c 的附加许可原文在其 `LICENSE.txt` 末尾）。
 - 构建 Android 端时使用的 moonlight-common-c 副本位于上游仓库 `app/src/main/jni/moonlight-core/` 下，同步方式见 `tools/sync-common-c.ps1`。

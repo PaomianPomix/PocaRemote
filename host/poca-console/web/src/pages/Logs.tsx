@@ -5,7 +5,7 @@ import { useRoute } from "../lib/router";
 import { fmtClock } from "../lib/format";
 import { groupRepeatingLogs } from "../lib/logs";
 import type { Level, LogEntry } from "../lib/types";
-import { Button, Segmented, Toggle } from "../components/ui";
+import { Button, Card, Segmented, Toggle } from "../components/ui";
 
 type SourceId = "sunshine" | "agent" | "guard" | "console";
 type LevelFilter = "all" | Level;
@@ -23,19 +23,6 @@ const LEVELS: { value: LevelFilter; label: string }[] = [
   { value: "warn", label: "警告" },
   { value: "error", label: "错误" },
 ];
-
-// 深色日志面板专用色：面板不参与亮色令牌体系（设计规范 §5 反白面板）。
-const LEVEL_TEXT: Record<Level, string> = {
-  info: "#CFE3EA",
-  warn: "#E6C079",
-  error: "#E89A93",
-};
-
-const LEVEL_TAG: Record<Level, string> = {
-  info: "bg-[#cfe3ea]/10 text-[#cfe3ea]",
-  warn: "bg-[#e6c079]/12 text-[#e6c079]",
-  error: "bg-[#e89a93]/12 text-[#e89a93]",
-};
 
 const LEVEL_CODE: Record<Level, string> = {
   info: "INFO",
@@ -56,32 +43,20 @@ function isSourceId(value: string | null): value is SourceId {
   );
 }
 
+/** 深色终端行：时间 + 级别 + 正文；重复折叠组标 ×N。 */
 function LogRow({ entry, count = 1 }: { entry: LogEntry; count?: number }) {
   return (
-    <div
-      data-log-row
-      className="flex h-5 items-center gap-2 px-3 transition-colors duration-150 hover:bg-[#123945]"
-    >
-      <span className="num w-[58px] shrink-0 text-[#6f8c97]">
-        {fmtClock(entry.ts)}
-      </span>
-      <span
-        className={`inline-flex h-3.5 w-9 shrink-0 items-center justify-center rounded-chip text-[11px] font-medium leading-none ${LEVEL_TAG[entry.level]}`}
-      >
-        {LEVEL_CODE[entry.level]}
-      </span>
-      <span
-        className="min-w-0 flex-1 truncate"
-        style={{ color: LEVEL_TEXT[entry.level] }}
-        title={entry.text}
-      >
+    <div data-log-row className="ln">
+      <span className="t">{fmtClock(entry.ts)}</span>
+      <span className={`lv lv-${entry.level}`}>{LEVEL_CODE[entry.level]}</span>
+      <span className="m min-w-0 flex-1 truncate" title={entry.text}>
         {entry.text}
       </span>
       {count > 1 ? (
         <span
           data-log-repeat={count}
           title={`连续重复 ${count} 次`}
-          className="num shrink-0 rounded-chip bg-white/10 px-1.5 text-[10px] leading-4 text-[#9db4bd]"
+          className="num shrink-0 self-center rounded-chip bg-white/10 px-1.5 text-[10px] leading-4 text-[#9db4bd]"
         >
           ×{count}
         </span>
@@ -186,29 +161,27 @@ export function LogsPage() {
 
   return (
     <div
-      className="flex min-h-[380px] flex-col gap-3"
-      style={{ height: "calc(100dvh - 88px)" }}
+      className="bento"
+      style={{
+        height: "calc(100dvh - 88px)",
+        minHeight: 420,
+        gridTemplateRows: "auto minmax(0, 1fr)",
+      }}
     >
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-hairline pb-2.5">
-        <Segmented<SourceId>
-          value={source}
-          onChange={changeSource}
-          options={SOURCES}
-        />
-        <Segmented<LevelFilter>
-          value={level}
-          onChange={changeLevel}
-          options={LEVELS}
-        />
-        <div className="ml-auto flex items-center gap-3">
-          <div className="flex items-center gap-2">
+      <Card className="c12 rise">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+          <Segmented<SourceId> value={source} onChange={changeSource} options={SOURCES} />
+          <Segmented<LevelFilter> value={level} onChange={changeLevel} options={LEVELS} />
+          <div className="flex items-center gap-1.5">
             <Toggle checked={fold} onChange={setFold} label="折叠重复" />
             <span className="text-[12px] text-dim">折叠重复</span>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
             <Toggle checked={auto} onChange={changeAuto} label="自动刷新" />
             <span className="text-[12px] text-dim">自动刷新</span>
           </div>
+          <span className="spacer flex-1" />
+          <span className="caption muted num mono">{visible.length} 行</span>
           <Button
             size="sm"
             variant="secondary"
@@ -224,28 +197,30 @@ export function LogsPage() {
             {paused ? "继续" : "暂停"}
           </Button>
         </div>
-      </div>
+      </Card>
 
-      <div
-        ref={panelRef}
-        onScroll={onScroll}
-        data-log-panel
-        className="min-h-0 flex-1 overflow-y-auto overscroll-contain rounded-card bg-[#0E2F39] font-mono text-[11.5px] leading-5"
-      >
-        {filtered.length === 0 ? (
-          <div className="flex h-full items-center justify-center">
-            <div className="w-40 border-t border-dashed border-white/20" />
-          </div>
-        ) : (
-          visible.map((group, index) => (
-            <LogRow
-              key={`${group.entry.ts}-${index}`}
-              entry={group.entry}
-              count={group.count}
-            />
-          ))
-        )}
-      </div>
+      <Card className="c12 flex min-h-0 flex-col">
+        <div
+          ref={panelRef}
+          onScroll={onScroll}
+          data-log-panel
+          className="term"
+        >
+          {filtered.length === 0 ? (
+            <div className="flex h-full items-center justify-center">
+              <div className="w-40 border-t border-dashed border-white/20" />
+            </div>
+          ) : (
+            visible.map((group, index) => (
+              <LogRow
+                key={`${group.entry.ts}-${index}`}
+                entry={group.entry}
+                count={group.count}
+              />
+            ))
+          )}
+        </div>
+      </Card>
     </div>
   );
 }

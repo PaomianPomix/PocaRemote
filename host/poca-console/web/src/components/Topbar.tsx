@@ -13,11 +13,13 @@ import {
   Tag,
 } from "./ui";
 
+/** 顶栏 52px：路由标题 + 状态点/短词；右侧状态标签与唯一主动作（上线 / 下线）。 */
 export function Topbar() {
   const { state, source, pending, act, refresh } = useConsole();
   const { route } = useRoute();
   const phase = state?.host.phase ?? "idle";
   const session = state?.session;
+  const service = state?.host.service;
   const [confirmStop, setConfirmStop] = useState(false);
   const confirmTimer = useRef(0);
 
@@ -61,74 +63,66 @@ export function Topbar() {
           : "下线";
 
   return (
-    <header className="flex h-14 shrink-0 items-center gap-4 border-b border-hairline bg-canvas/85 px-6 backdrop-blur">
-      <div className="flex min-w-0 items-center gap-2.5">
-        <h1 className="text-[15px] font-semibold tracking-tight text-ink">
-          {ROUTE_TITLES[route]}
-        </h1>
-        <span className="flex items-center gap-1.5 border-l border-hairline pl-2.5">
-          <StatusDot tone={phaseTone(phase)} pulse={busy} />
-          <span className="text-[12px] text-dim">{phaseLabel(phase)}</span>
-        </span>
+    <header className="top">
+      <div className="crumb">
+        <h1>{ROUTE_TITLES[route]}</h1>
+        <StatusDot tone={phaseTone(phase)} pulse={busy || phase === "online"} />
+        <span className="small muted">{phaseLabel(phase)}</span>
       </div>
 
-      <div className="ml-auto flex items-center gap-2">
-        {source === "demo" ? <Tag tone="idle">演示</Tag> : null}
+      <span className="spacer" />
 
-        {source === "offline" ? (
-          <span className="flex items-center gap-1.5">
-            <Tag tone="danger">未连接</Tag>
-            <IconButton
-              label="重试"
-              icon={<Refresh className="size-3.5" />}
-              onClick={refresh}
-            />
-          </span>
-        ) : null}
+      {service?.reachable ? (
+        <Tag tone="ok" className="hide-narrow">
+          <StatusDot tone="ok" />
+          <span className="num">{service.latencyMs ?? "—"}</span>
+          <span>ms</span>
+        </Tag>
+      ) : null}
 
-        {state?.host.service.reachable ? (
-          <div
-            className="hidden h-7 items-center gap-1.5 rounded-control border border-hairline bg-card px-2 shadow-card lg:flex"
-            title={state?.host.service.url}
-          >
-            <StatusDot tone="ok" />
-            <span className="num text-[12px] font-medium text-body">
-              {state?.host.service.latencyMs ?? "—"}
-            </span>
-            <span className="text-[11px] text-muted">ms</span>
-          </div>
-        ) : null}
+      {source === "demo" ? <Tag tone="idle">演示</Tag> : null}
 
-        {session?.active ? (
-          <button
-            type="button"
-            onClick={() => navigate("session")}
-            className="flex h-7 items-center gap-1.5 rounded-control border border-hairline bg-card px-2 shadow-card transition-colors hover:border-line2"
-          >
-            <StatusDot tone={pathTone(session.path)} />
-            <span className="num text-[12px] font-medium text-body">会话 {session.id}</span>
-            <span className="text-[11px] text-dim">{pathLabel(session.path)}</span>
-          </button>
-        ) : null}
+      {source === "offline" ? (
+        <>
+          <Tag tone="danger">未连接</Tag>
+          <IconButton
+            label="重试"
+            icon={<Refresh className="size-4" />}
+            onClick={refresh}
+          />
+        </>
+      ) : null}
 
-        <Button
-          variant={phase === "online" ? "danger" : "primary"}
-          onClick={onPrimary}
-          disabled={disabled}
-          loading={busy || actionPending}
-          icon={
-            !busy && !actionPending ? (
-              phase === "online" ? (
-                <Pause className="size-3.5" />
-              ) : (
-                <Play className="size-3.5" />
-              )
-            ) : undefined
-          }
+      {session?.active ? (
+        <button
+          type="button"
+          onClick={() => navigate("session")}
+          className={`tag ${pathTone(session.path)} interactive hide-narrow`}
+          title={`会话 ${session.id} · ${pathLabel(session.path)}`}
         >
-          {label}
-        </Button>
-      </div>
+          <StatusDot tone={pathTone(session.path)} />
+          <span className="num">会话 {session.id}</span>
+          <span>{pathLabel(session.path)}</span>
+        </button>
+      ) : null}
+
+      <Button
+        variant={phase === "online" ? "danger" : "primary"}
+        onClick={onPrimary}
+        disabled={disabled}
+        loading={busy || actionPending}
+        icon={
+          !busy && !actionPending ? (
+            phase === "online" ? (
+              <Pause className="size-4" />
+            ) : (
+              <Play className="size-4" />
+            )
+          ) : undefined
+        }
+      >
+        {label}
+      </Button>
     </header>
   );
 }

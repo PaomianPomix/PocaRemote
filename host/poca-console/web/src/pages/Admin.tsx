@@ -1,43 +1,70 @@
-// 服务管理页：管理员登录卡 + 用户/设备/分组/能力权限/审计/活跃会话六个页签。
+// 服务管理页：未登录只有一张登录卡；已登录是页头卡（管理员/服务/令牌到期/退出）+ 六个页签。
 // 令牌由 daemon 保管，本页只通过 /api/admin/* 代理访问账号服务；密码只在登录请求里出现。
 import { useEffect, useState } from "react";
-import type { FormEvent } from "react";
-import { LogIn, LogOut, Refresh, Shield } from "iconoir-react";
+import type { ComponentType, FormEvent } from "react";
+import {
+  Computer,
+  Group,
+  Key,
+  List,
+  LogOut,
+  Refresh,
+  User,
+  VideoCamera,
+} from "iconoir-react";
 import { useConsole } from "../lib/store";
 import { useAdmin } from "../lib/admin";
-import { Button, Card, Field, INPUT_CLASS, Segmented, Tag, Toggle } from "../components/ui";
+import {
+  Button,
+  Card,
+  CardHead,
+  Field,
+  IconButton,
+  INPUT_CLASS,
+  Toggle,
+} from "../components/ui";
 import type { AdminSessionInfo } from "../lib/types";
 import { UsersPanel } from "./admin/UsersPanel";
 import { DevicesPanel } from "./admin/DevicesPanel";
 import { GroupsPanel } from "./admin/GroupsPanel";
 import { CapsPanel } from "./admin/CapsPanel";
-import { AuditPanel } from "./admin/AuditPanel";
 import { SessionsPanel } from "./admin/SessionsPanel";
+import { AuditPanel } from "./admin/AuditPanel";
 import { InlineError } from "./admin/parts";
 
-type TabId = "users" | "devices" | "groups" | "capabilities" | "audit" | "sessions";
+type TabId = "users" | "devices" | "groups" | "capabilities" | "sessions" | "audit";
 
-const TABS: { value: TabId; label: string }[] = [
-  { value: "users", label: "用户" },
-  { value: "devices", label: "设备" },
-  { value: "groups", label: "分组" },
-  { value: "capabilities", label: "能力权限" },
-  { value: "audit", label: "审计" },
-  { value: "sessions", label: "活跃会话" },
+interface TabDef {
+  id: TabId;
+  label: string;
+  icon: ComponentType<{ className?: string; strokeWidth?: number }>;
+}
+
+const TABS: TabDef[] = [
+  { id: "users", label: "用户", icon: User },
+  { id: "devices", label: "设备", icon: Computer },
+  { id: "groups", label: "分组", icon: Group },
+  { id: "capabilities", label: "能力权限", icon: Key },
+  { id: "sessions", label: "活跃会话", icon: VideoCamera },
+  { id: "audit", label: "审计", icon: List },
 ];
+
+const EXPIRY_FORMAT = new Intl.DateTimeFormat("zh-CN", {
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+});
 
 function fmtSessionExpiry(value: string | null): string {
   if (!value) return "—";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "—";
-  return new Intl.DateTimeFormat("zh-CN", {
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  }).format(date);
+  return EXPIRY_FORMAT.format(date);
 }
+
+/* ---------- 未登录：单卡（max-width 400、居中） ---------- */
 
 function LoginCard({
   prefillServer,
@@ -55,6 +82,11 @@ function LoginCard({
   const remembered = session?.remember === true && !session?.loggedIn;
   const rememberError = remembered ? session?.error : null;
 
+  // 设置里的服务地址可能在会话读取完成后才有值；仅在输入框为空时补上。
+  useEffect(() => {
+    setServerUrl((current) => (current || prefillServer));
+  }, [prefillServer]);
+
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     setError(null);
@@ -65,21 +97,17 @@ function LoginCard({
   };
 
   return (
-    <div className="mx-auto flex w-full max-w-[440px] flex-col gap-3 pt-6">
-      <Card>
-        <div className="flex items-center gap-2.5 border-b border-hairline px-4 py-3">
-          <span className="flex size-7 items-center justify-center rounded-[7px] bg-info-bg text-water-3">
-            <Shield className="size-4" strokeWidth={1.6} />
-          </span>
-          <h2 className="min-w-0 truncate text-[13px] font-semibold text-ink">管理员登录</h2>
-        </div>
-        <form className="space-y-3 px-4 py-4" onSubmit={(event) => void submit(event)}>
-          <Field label="服务端地址" hint="https">
+    <div className="mx-auto mt-10 w-full max-w-[400px]">
+      <Card className="rise">
+        <CardHead title="管理员登录" />
+        <form className="flex flex-col gap-3" onSubmit={(event) => void submit(event)}>
+          <Field label="服务端地址">
             <input
               className={INPUT_CLASS}
               value={serverUrl}
               placeholder="https://account.example.com"
               autoComplete="url"
+              spellCheck={false}
               onChange={(event) => setServerUrl(event.target.value)}
             />
           </Field>
@@ -88,6 +116,7 @@ function LoginCard({
               className={INPUT_CLASS}
               value={name}
               autoComplete="username"
+              spellCheck={false}
               onChange={(event) => setName(event.target.value)}
             />
           </Field>
@@ -100,30 +129,25 @@ function LoginCard({
               onChange={(event) => setPassword(event.target.value)}
             />
           </Field>
-          <div className="flex items-center gap-2">
+          <div className="switch-row">
+            <span className="name">记住登录</span>
             <Toggle checked={remember} onChange={setRemember} label="记住登录" />
-            <span className="text-[12px] text-dim">记住登录</span>
           </div>
           {rememberError ? (
-            <div className="space-y-2 rounded-control border border-warn/35 bg-warn-bg px-3 py-2">
-              <p className="text-[12px] text-warn">{rememberError}</p>
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => void refreshSession({ retry: true })}
-              >
+            <div className="flex flex-col items-start gap-2 rounded-control bg-warn-bg px-3 py-2 text-[12px] text-warn">
+              <span>{rememberError}</span>
+              <Button size="sm" onClick={() => void refreshSession({ retry: true })}>
                 重试恢复登录
               </Button>
             </div>
           ) : null}
-          <InlineError message={error} />
-          {!error ? <InlineError message={sessionError} /> : null}
+          <InlineError message={error ?? sessionError} />
           <Button
             type="submit"
             variant="primary"
+            size="lg"
             loading={busy}
             disabled={!name.trim() || !password || !serverUrl.trim()}
-            icon={<LogIn className="size-3.5" />}
             className="w-full"
           >
             登录
@@ -133,6 +157,8 @@ function LoginCard({
     </div>
   );
 }
+
+/* ---------- 页面 ---------- */
 
 export function AdminPage() {
   const { state } = useConsole();
@@ -146,59 +172,111 @@ export function AdminPage() {
 
   if (!loaded || loading) {
     return (
-      <div className="flex items-center gap-2 py-8 text-[12px] text-muted">
-        <span className="size-3 animate-spin rounded-full border-[1.5px] border-current border-t-transparent" />
-        读取中
+      <div className="mx-auto mt-10 w-full max-w-[400px]">
+        <Card className="rise">
+          <CardHead title="管理员登录" />
+          <div className="flex items-center gap-2 text-[12px] text-muted">
+            <span className="size-3 animate-spin rounded-full border-[1.5px] border-current border-t-transparent" />
+            读取中
+          </div>
+        </Card>
       </div>
     );
   }
 
   if (!session?.loggedIn) {
     return (
-      <LoginCard prefillServer={state?.host.service.url ?? session?.service ?? ""} session={session} />
+      <LoginCard
+        prefillServer={state?.host.service.url ?? session?.service ?? ""}
+        session={session}
+      />
     );
   }
 
+  const serviceHost = session.service?.replace(/^https?:\/\//, "") ?? "—";
+
   return (
-    <div className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-hairline pb-2.5">
-        <div className="flex min-w-0 items-center gap-2">
-          <Shield className="size-4 text-water-3" strokeWidth={1.6} />
-          <span className="text-[13px] font-semibold text-ink">{session.name ?? "管理员"}</span>
-          <Tag tone="busy">管理员</Tag>
-          {session.remember ? <Tag tone="idle">已记住登录</Tag> : null}
-        </div>
-        <span className="min-w-0 truncate font-mono text-[11px] text-muted">
-          {session.service?.replace(/^https?:\/\//, "") ?? "—"}
-        </span>
-        <span className="num text-[11px] text-muted">令牌到期 {fmtSessionExpiry(session.expiresAt)}</span>
-        <div className="ml-auto flex items-center gap-2">
+    <div className="bento">
+      <Card className="c12 rise">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2.5">
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="grid size-[30px] shrink-0 place-items-center rounded-[9px] bg-info-bg text-accent">
+              <User className="size-4" />
+            </span>
+            <div className="min-w-0">
+              <div className="truncate text-[15px] font-semibold leading-tight text-ink">
+                {session.name ?? "—"}
+              </div>
+              <div className="text-[12px] leading-tight text-muted">
+                {session.role === "member" ? "成员" : "管理员"}
+              </div>
+            </div>
+          </div>
+
+          <span className="kv min-w-0">
+            <span className="k">服务</span>
+            <span className="v mono">{serviceHost}</span>
+          </span>
+          <span className="kv">
+            <span className="k">令牌到期</span>
+            <span className="v mono num">{fmtSessionExpiry(session.expiresAt)}</span>
+          </span>
+
+          <span className="flex-1" />
+
           {busy ? <span className="text-[11px] text-muted">处理中…</span> : null}
+          <IconButton
+            label="刷新会话"
+            icon={<Refresh className="size-4" />}
+            disabled={busy}
+            onClick={() => void refreshSession()}
+          />
           <Button
             size="sm"
-            variant="secondary"
-            icon={<Refresh className="size-3.5" />}
-            onClick={() => void refreshSession()}
+            icon={<LogOut className="size-3.5" />}
+            loading={busy}
+            onClick={() => void logout()}
           >
-            刷新会话
-          </Button>
-          <Button size="sm" variant="secondary" icon={<LogOut className="size-3.5" />} onClick={() => void logout()}>
             退出登录
           </Button>
         </div>
-      </div>
-      {sessionError ? <InlineError message={sessionError} /> : null}
 
-      <div className="flex flex-wrap items-center gap-2">
-        <Segmented<TabId> value={tab} onChange={setTab} options={TABS} />
-      </div>
+        {sessionError ? <InlineError message={sessionError} /> : null}
+
+        <div
+          className="flex flex-wrap items-center gap-[2px] self-start rounded-control bg-sunken p-[3px]"
+          role="group"
+          aria-label="服务管理页签"
+        >
+          {TABS.map((item) => {
+            const Icon = item.icon;
+            const active = tab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                aria-pressed={active}
+                onClick={() => setTab(item.id)}
+                className={`inline-flex h-[30px] items-center gap-1.5 rounded-[7px] px-3.5 text-[13px] transition-colors ${
+                  active
+                    ? "bg-card font-medium text-water-6 shadow-[0_1px_2px_rgba(32,49,55,0.07)]"
+                    : "text-dim hover:text-ink"
+                }`}
+              >
+                <Icon className="size-3.5" />
+                {item.label}
+              </button>
+            );
+          })}
+        </div>
+      </Card>
 
       {tab === "users" ? <UsersPanel /> : null}
       {tab === "devices" ? <DevicesPanel /> : null}
       {tab === "groups" ? <GroupsPanel /> : null}
       {tab === "capabilities" ? <CapsPanel /> : null}
-      {tab === "audit" ? <AuditPanel /> : null}
       {tab === "sessions" ? <SessionsPanel /> : null}
+      {tab === "audit" ? <AuditPanel /> : null}
     </div>
   );
 }

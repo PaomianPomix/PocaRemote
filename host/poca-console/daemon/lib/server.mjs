@@ -167,13 +167,13 @@ function placeholderPage() {
 <style>
   :root { color-scheme: light; }
   body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #F0FAFC;
-         color: #0F3743; font: 14px/1.7 "Inter","Segoe UI Variable","Microsoft YaHei UI",sans-serif; }
-  main { max-width: 560px; padding: 32px; background: #FFFFFF; border: 1px solid #DEEBF1; border-radius: 10px; }
-  h1 { margin: 0 0 8px; font-size: 20px; color: #144D5C; }
-  p { margin: 8px 0; color: #3D6471; }
+         color: #203137; font: 14px/1.7 "Inter","Segoe UI Variable","Microsoft YaHei UI",sans-serif; }
+  main { max-width: 560px; padding: 32px; background: #FFFFFF; border: 1px solid #DEEBF1; border-radius: 14px; }
+  h1 { margin: 0 0 8px; font-size: 20px; color: #3A5B6E; }
+  p { margin: 8px 0; color: #495D65; }
   code, pre { font-family: "Cascadia Code",Consolas,monospace; background: #E8F3F7; border-radius: 3px; }
   pre { padding: 10px 12px; overflow: auto; }
-  a { color: #357F91; }
+  a { color: #3E6D84; }
 </style>
 </head>
 <body>

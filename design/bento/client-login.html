@@ -1,0 +1,734 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PocaRemote · 主控端登录</title>
+<link rel="stylesheet" href="tokens.css">
+<script src="icons.js"></script>
+<style>
+  body {
+    display: flex; flex-direction: column; align-items: center;
+    padding: 36px 32px 56px; gap: 44px;
+  }
+  .phones { display: flex; align-items: flex-start; justify-content: center; gap: 40px; flex-wrap: wrap; }
+  .stage { display: flex; flex-direction: column; gap: 12px; align-items: center; }
+  .stage > .cap { font-size: 12px; color: var(--muted); letter-spacing: 0.04em; }
+
+  /* 手机外框 */
+  .phone {
+    width: 392px; height: 852px;
+    border-radius: 44px;
+    background: var(--canvas);
+    box-shadow: 0 0 0 10px #1b2b31, 0 0 0 11px #2f444b, var(--shadow-overlay);
+    overflow: hidden;
+    position: relative;
+    display: flex; flex-direction: column;
+  }
+  .statusbar {
+    height: 44px; flex: none;
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 26px;
+    font-size: 13px; font-weight: 600; color: var(--ink);
+  }
+  .statusbar .r { display: flex; align-items: center; gap: 6px; }
+  .screen { flex: 1; min-height: 0; overflow: auto; padding: 8px 16px 20px; display: flex; flex-direction: column; gap: 12px; }
+  .screen::-webkit-scrollbar { display: none; }
+
+  .bento-m { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .bento-m > .card { padding: 14px; gap: 8px; border-radius: var(--r-card); }
+  .bento-m .full { grid-column: span 2; }
+
+  /* Hero：产品图本身即标题，不另设图标 / 标题 / 副标题。
+     整体宽度取视口的 0.618；字标在上、吉祥物在下。 */
+  .hero {
+    width: 61.8%; margin: 0 auto;
+    display: flex; flex-direction: column; align-items: center; gap: 12px;
+    padding: 14px 0 6px;
+  }
+  .hero img { width: 100%; height: auto; display: block; }
+
+  .btn.block { width: 100%; height: 46px; border-radius: 12px; font-size: 15px; font-weight: 600; }
+
+  .quick { display: flex; gap: 8px; }
+  .quick .btn { flex: 1; height: 40px; border-radius: 11px; }
+
+  /* 设备卡 */
+  .dev {
+    display: flex; align-items: center; gap: 12px;
+    padding: 12px 14px;
+    border-radius: var(--r-card);
+    background: var(--card);
+    box-shadow: var(--shadow-card);
+    transition: transform var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease);
+    cursor: pointer;
+    position: relative;
+  }
+  .dev:active { transform: scale(0.985); }
+  .dev[data-off="true"] { cursor: default; opacity: 0.62; }
+  .dev .glyph {
+    width: 40px; height: 40px; border-radius: 11px; flex: none;
+    display: grid; place-items: center;
+    background: var(--sunken); color: var(--water-3);
+  }
+  .dev[data-tone="ok"] .glyph { background: var(--ok-bg); color: var(--ok); }
+  .dev[data-tone="warn"] .glyph { background: var(--warn-bg); color: var(--warn); }
+  .dev[data-tone="danger"] .glyph { background: var(--danger-bg); color: var(--danger); }
+  .dev .meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .dev .nm { font-size: 14px; font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dev .st { font-size: 12px; display: flex; align-items: center; gap: 6px; }
+  .dev .go { flex: none; color: var(--muted); }
+  .dev[data-off="true"] .go { display: none; }
+  .dev + .dev { margin-top: 8px; }
+
+  /* 底部动作条 */
+  .dock {
+    flex: none;
+    display: flex; gap: 6px;
+    padding: 10px 12px 22px;
+    border-top: 1px solid var(--hairline);
+    background: var(--canvas);
+  }
+  .dock button {
+    flex: 1; height: 44px; border-radius: 12px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+    font-size: 11px; color: var(--dim);
+    transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
+  }
+  .dock button:hover { background: var(--sunken); color: var(--ink); }
+  .dock button[aria-current="true"] { background: var(--card); color: var(--water-4); box-shadow: var(--shadow-card); }
+  .dock svg { width: 18px; height: 18px; }
+
+  .statebar {
+    display: flex; align-items: center; gap: 8px;
+    padding: 9px 12px; border-radius: 11px;
+    background: var(--subtle);
+    font-size: 12px; color: var(--dim);
+  }
+  .statebar.ok { background: var(--ok-bg); color: var(--ok); }
+  .statebar.warn { background: var(--warn-bg); color: var(--warn); }
+  .statebar.danger { background: var(--danger-bg); color: var(--danger); }
+
+  .pw-toggle { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); width: 28px; height: 28px; border-radius: 8px; color: var(--muted); display: grid; place-items: center; }
+  .pw-toggle:hover { background: var(--sunken); color: var(--ink); }
+  .field.rel { position: relative; }
+  .field.rel .input { padding-right: 38px; }
+
+  .switcher { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; }
+
+  /* ---------- 桌面预览：主控画面 ---------- */
+  .desk { width: 100%; max-width: 1180px; }
+  .desk-top {
+    height: 52px; display: flex; align-items: center; gap: 12px;
+    padding: 0 20px; border-bottom: 1px solid var(--hairline);
+  }
+  .desk-top .brand img { height: 22px; width: auto; display: block; }
+  .desk-top .crumb { font-size: 14px; font-weight: 600; margin-left: 10px; padding-left: 12px; border-left: 1px solid var(--hairline); }
+  .desk-top .sp { flex: 1; }
+  .desk-top .who { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--body); }
+  .desk-body { padding: 18px 20px 22px; }
+  .desk .bento { grid-auto-rows: minmax(88px, auto); }
+
+  .tabs { display: flex; gap: 2px; padding: 3px; background: var(--sunken); border-radius: var(--r-control); }
+  .tabs button {
+    height: 30px; padding: 0 13px; border-radius: 7px; font-size: 13px; color: var(--dim);
+    display: inline-flex; align-items: center; gap: 6px;
+    transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
+  }
+  .tabs button:hover { color: var(--ink); }
+  .tabs button[aria-pressed="true"] { background: var(--card); color: var(--water-6); font-weight: 500; box-shadow: 0 1px 2px rgba(32,49,55,0.07); }
+
+  /* 设备卡：整卡即动作 */
+  .dev {
+    display: flex; align-items: center; gap: 13px;
+    padding: 13px 15px; border-radius: var(--r-card);
+    background: var(--card); box-shadow: var(--shadow-card);
+    cursor: pointer; position: relative;
+    transition: transform var(--t-fast) var(--ease), box-shadow var(--t-base) var(--ease);
+  }
+  .dev:hover { box-shadow: var(--shadow-raised); }
+  .dev:active { transform: scale(0.99); }
+  .dev[data-off="true"] { cursor: default; opacity: 0.6; }
+  .dev[data-off="true"]:hover { box-shadow: var(--shadow-card); }
+  .dev .glyph { width: 42px; height: 42px; border-radius: 12px; flex: none; display: grid; place-items: center; background: var(--sunken); color: var(--dim); }
+  .dev[data-tone="ok"] .glyph { background: var(--ok-bg); color: var(--ok); }
+  .dev[data-tone="warn"] .glyph { background: var(--warn-bg); color: var(--warn); }
+  .dev[data-tone="danger"] .glyph { background: var(--danger-bg); color: var(--danger); }
+  .dev .meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .dev .nm { font-size: 14px; font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dev .st { font-size: 12px; display: flex; align-items: center; gap: 6px; }
+  .dev .go { flex: none; color: var(--muted); }
+  .dev[data-off="true"] .go { display: none; }
+  .dev + .dev { margin-top: 8px; }
+
+  /* 被控端画面预览窗 */
+  .preview {
+    border-radius: var(--r-card); background: #142329;
+    position: relative; overflow: hidden; min-height: 196px;
+    display: flex; flex-direction: column; justify-content: flex-end;
+  }
+  .preview .scene {
+    position: absolute; inset: 0;
+    background:
+      radial-gradient(90% 120% at 20% 15%, #3d6470 0%, transparent 55%),
+      radial-gradient(80% 100% at 85% 85%, #44707e 0%, transparent 60%),
+      linear-gradient(160deg, #1d3239, #122126 60%, #1b2f37);
+  }
+  .preview .scene::after {
+    content: ""; position: absolute; inset: 0;
+    background-image:
+      linear-gradient(rgba(255,255,255,0.03) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255,255,255,0.03) 1px, transparent 1px);
+    background-size: 26px 26px;
+  }
+  .preview .bar {
+    position: relative; z-index: 2;
+    display: flex; align-items: center; gap: 10px; padding: 10px 12px;
+    background: linear-gradient(to top, rgba(8,16,20,0.72), rgba(8,16,20,0));
+    color: #fff;
+  }
+  .preview .bar .t { font-size: 13px; font-weight: 500; }
+  .preview .bar .sp { flex: 1; }
+  .preview .chip {
+    height: 26px; padding: 0 10px; border-radius: 8px;
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 12px; color: rgba(255,255,255,0.88);
+    background: rgba(255,255,255,0.14); backdrop-filter: blur(12px);
+    transition: background var(--t-fast) var(--ease);
+  }
+  .preview .chip:hover { background: rgba(255,255,255,0.24); }
+  .preview .chip.solid { background: rgba(255,255,255,0.92); color: #2b4a55; font-weight: 500; }
+
+  .spec-grid { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 8px; }
+  .spec { background: var(--subtle); border-radius: var(--r-control); padding: 8px 10px; display: flex; flex-direction: column; gap: 1px; }
+  .spec .k { font-size: 11px; color: var(--muted); }
+  .spec .v { font-size: 13px; font-weight: 500; color: var(--ink); font-variant-numeric: tabular-nums; }
+
+  .tri { display: inline-flex; padding: 2px; background: var(--sunken); border-radius: 8px; }
+  .tri button { height: 24px; padding: 0 9px; border-radius: 6px; font-size: 12px; color: var(--muted); }
+  .tri button[aria-pressed="true"] { background: var(--card); color: var(--water-6); font-weight: 500; box-shadow: 0 1px 2px rgba(32,49,55,0.07); }
+  .tri button[data-v="deny"][aria-pressed="true"] { color: var(--danger); }
+  .tri button[data-v="allow"][aria-pressed="true"] { color: var(--ok); }
+
+  .admin-head { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+  .admin-head .id { display: flex; align-items: center; gap: 9px; }
+  .admin-head .id .avatar { width: 30px; height: 30px; border-radius: 9px; background: var(--info-bg); color: var(--accent); display: grid; place-items: center; }
+</style>
+</head>
+<body>
+
+<div class="phones">
+
+<!-- ================= 状态 A：登录 ================= -->
+<div class="stage">
+  <div class="phone" id="p1">
+    <div class="statusbar"><span>21:25</span><span class="r"><svg class="ic sm"><use href="#i-wifi"/></svg><svg class="ic sm"><use href="#i-wave"/></svg></span></div>
+    <div class="screen">
+      <div class="hero rise">
+        <img class="wordmark" src="assets/wordmark.png" alt="PocaRemote">
+        <img class="mascot" src="assets/mascot.png" alt="">
+      </div>
+
+      <div class="card rise d1" style="gap:12px">
+        <div class="field">
+          <label>服务地址</label>
+          <input class="input" value="https://poca.example.org" spellcheck="false">
+        </div>
+        <div class="field">
+          <label>账号</label>
+          <input class="input" value="pomix" spellcheck="false" autocomplete="username">
+        </div>
+        <div class="field rel">
+          <label>密码</label>
+          <input class="input" type="password" value="••••••••••" autocomplete="current-password">
+          <button class="pw-toggle" aria-label="显示密码" onclick="var i=this.previousElementSibling;i.type=i.type==='password'?'text':'password'"><svg class="ic sm"><use href="#i-eye"/></svg></button>
+        </div>
+        <button class="btn primary block" style="margin-top:2px" onclick="BentoUI.route(document.getElementById('p1'),'devices')">登录</button>
+      </div>
+
+      <div class="quick rise d2">
+        <button class="btn"><svg class="ic sm"><use href="#i-globe"/></svg>公网 IPv4</button>
+        <button class="btn" onclick="probe(this)"><svg class="ic sm"><use href="#i-bolt"/></svg>测试服务</button>
+      </div>
+
+      <div class="statebar rise d3" id="probe-out">
+        <span class="dot idle"></span><span>—</span>
+      </div>
+
+      <div class="bento-m rise d4" style="margin-top:auto">
+        <div class="card sunken" style="gap:6px">
+          <div class="caption muted">直连</div>
+          <div class="heading num">LAN</div>
+          <div class="spark"><i style="height:40%"></i><i style="height:55%"></i><i class="hi" style="height:70%"></i><i style="height:48%"></i><i style="height:62%"></i><i class="hi" style="height:80%"></i><i style="height:58%"></i><i style="height:44%"></i></div>
+        </div>
+        <div class="card sunken" style="gap:6px">
+          <div class="caption muted">中继</div>
+          <div class="heading" style="color:var(--muted)">TURN</div>
+          <div class="bar"><i style="width:0%"></i></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="cap">登录</div>
+</div>
+
+<!-- ================= 状态 B：设备列表 ================= -->
+<div class="stage">
+  <div class="phone" id="p2">
+    <div class="statusbar"><span>21:25</span><span class="r"><svg class="ic sm"><use href="#i-wifi"/></svg><svg class="ic sm"><use href="#i-wave"/></svg></span></div>
+    <div class="screen">
+      <div style="display:flex;align-items:center;gap:10px;padding:8px 4px 2px">
+        <div class="heading" style="flex:1">pomix</div>
+        <span class="tag ok"><span class="dot ok live"></span>2 / 3 在线</span>
+      </div>
+
+      <!-- 主控：服务状态 -->
+      <div class="card rise" data-tone="ok" style="gap:10px">
+        <div class="card-head">
+          <span class="card-title">服务</span>
+          <span class="spacer"></span>
+          <span class="mono caption muted">v1.0.0</span>
+        </div>
+        <div style="display:flex;gap:14px;align-items:flex-end">
+          <div class="metric" style="flex:1">
+            <span class="value num">38<span class="unit">ms</span></span>
+            <span class="foot">poca.example.org</span>
+          </div>
+          <div class="topo" style="flex:1.5">
+            <div class="node on"><span class="n">主控</span><span class="s">Pixel 8 Pro</span></div>
+            <div class="link" data-state="direct"><span class="wire"></span><span>LAN</span></div>
+            <div class="node"><span class="n">被控</span><span class="s">2 台</span></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 设备卡：整卡即动作 -->
+      <div class="rise d1">
+        <div class="dev" data-tone="ok" onclick="launch(this)">
+          <div class="glyph"><svg class="ic lg"><use href="#i-display"/></svg></div>
+          <div class="meta">
+            <span class="nm">DESKTOP-EXAMPLE</span>
+            <span class="st tone-ok"><span class="dot ok live"></span>在线 · 192.168.1.20</span>
+          </div>
+          <svg class="ic go"><use href="#i-chevR"/></svg>
+        </div>
+        <div class="dev" data-tone="ok" onclick="launch(this)">
+          <div class="glyph"><svg class="ic lg"><use href="#i-display"/></svg></div>
+          <div class="meta">
+            <span class="nm">STUDIO-RTX</span>
+            <span class="st tone-ok"><span class="dot ok live"></span>在线 · 中继</span>
+          </div>
+          <svg class="ic go"><use href="#i-chevR"/></svg>
+        </div>
+        <div class="dev" data-tone="idle" data-off="true">
+          <div class="glyph"><svg class="ic lg"><use href="#i-display"/></svg></div>
+          <div class="meta">
+            <span class="nm">OFFICE-PC</span>
+            <span class="st tone-idle"><span class="dot idle"></span>离线</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 画质预设 -->
+      <div class="card rise d2" style="gap:10px">
+        <div class="card-head"><span class="card-title">画质</span><span class="spacer"></span><span class="tag info">1080p · 60</span></div>
+        <div class="seg full">
+          <button aria-pressed="false" onclick="BentoUI.seg(this)">540p</button>
+          <button aria-pressed="false" onclick="BentoUI.seg(this)">720p</button>
+          <button aria-pressed="true" onclick="BentoUI.seg(this)">1080p</button>
+          <button aria-pressed="false" onclick="BentoUI.seg(this)">1440p</button>
+        </div>
+        <div style="display:flex;align-items:center;gap:10px">
+          <span class="caption muted" style="width:44px">码率</span>
+          <input type="range" min="1" max="50" value="20" style="flex:1;accent-color:var(--water-3)" oninput="this.nextElementSibling.textContent=this.value+' Mbps'">
+          <span class="mono small" style="width:64px;text-align:right">20 Mbps</span>
+        </div>
+      </div>
+
+      <div class="card sunken rise d3" data-tone="warn" style="gap:6px">
+        <div class="card-head"><span class="card-title">管理身份</span><span class="spacer"></span><span class="dot warn"></span></div>
+        <div class="small tone-warn">未确认</div>
+      </div>
+    </div>
+
+    <div class="dock">
+      <button aria-current="true"><svg class="ic"><use href="#i-devices"/></svg>设备</button>
+      <button onclick="BentoUI.route(document.getElementById('p2'),'settings')"><svg class="ic"><use href="#i-sliders"/></svg>串流</button>
+      <button><svg class="ic"><use href="#i-shield"/></svg>管理</button>
+      <button><svg class="ic"><use href="#i-user"/></svg>账号</button>
+    </div>
+  </div>
+  <div class="cap">设备列表</div>
+</div>
+
+<!-- ================= 状态 C：串流设置 ================= -->
+<div class="stage">
+  <div class="phone" id="p3">
+    <div class="statusbar"><span>21:25</span><span class="r"><svg class="ic sm"><use href="#i-wifi"/></svg><svg class="ic sm"><use href="#i-wave"/></svg></span></div>
+    <div class="screen" data-route="settings">
+      <div style="display:flex;align-items:center;gap:8px;padding:8px 4px 2px">
+        <div class="heading" style="flex:1">串流</div>
+        <span class="tag info">H.265</span>
+      </div>
+
+      <div class="bento-m">
+        <div class="card full rise" style="gap:10px">
+          <div class="card-head"><span class="card-title">分辨率</span><span class="spacer"></span><span class="mono caption muted">2560×1440</span></div>
+          <div class="seg full">
+            <button aria-pressed="false" onclick="BentoUI.seg(this)">540p</button>
+            <button aria-pressed="false" onclick="BentoUI.seg(this)">720p</button>
+            <button aria-pressed="true" onclick="BentoUI.seg(this)">1080p</button>
+            <button aria-pressed="false" onclick="BentoUI.seg(this)">1440p</button>
+          </div>
+          <div class="card-head" style="margin-top:4px"><span class="card-title">帧率</span><span class="spacer"></span><span class="mono caption muted">60 fps</span></div>
+          <div class="seg full">
+            <button aria-pressed="false" onclick="BentoUI.seg(this)">30</button>
+            <button aria-pressed="false" onclick="BentoUI.seg(this)">45</button>
+            <button aria-pressed="true" onclick="BentoUI.seg(this)">60</button>
+            <button aria-pressed="false" onclick="BentoUI.seg(this)">90</button>
+            <button aria-pressed="false" onclick="BentoUI.seg(this)">120</button>
+          </div>
+        </div>
+
+        <div class="card rise d1" style="gap:8px">
+          <div class="card-head"><span class="card-title">码率</span></div>
+          <div class="metric">
+            <span class="value num" style="font-size:22px">20<span class="unit">Mbps</span></span>
+          </div>
+          <input type="range" min="1" max="50" value="20" style="width:100%;accent-color:var(--water-3)">
+        </div>
+
+        <div class="card rise d1" style="gap:8px">
+          <div class="card-head"><span class="card-title">延迟</span></div>
+          <div class="metric">
+            <span class="value num" style="font-size:22px">35<span class="unit">ms</span></span>
+          </div>
+          <div class="spark"><i style="height:60%"></i><i style="height:52%"></i><i class="hi" style="height:74%"></i><i style="height:48%"></i><i style="height:44%"></i><i style="height:58%"></i><i class="hi" style="height:38%"></i><i style="height:50%"></i></div>
+        </div>
+
+        <div class="card full rise d2" style="gap:2px">
+          <div class="switch-row"><span class="name">HDR</span><button class="switch" role="switch" aria-checked="false" onclick="BentoUI.toggle(this)"></button></div>
+          <div class="switch-row"><span class="name">全屏拉伸</span><button class="switch" role="switch" aria-checked="true" onclick="BentoUI.toggle(this)"></button></div>
+          <div class="switch-row"><span class="name">环绕声 5.1</span><button class="switch" role="switch" aria-checked="false" onclick="BentoUI.toggle(this)"></button></div>
+          <div class="switch-row"><span class="name">帧率优先</span><button class="switch" role="switch" aria-checked="true" onclick="BentoUI.toggle(this)"></button></div>
+        </div>
+
+        <div class="card full rise d3" style="gap:2px">
+          <div class="card-head"><span class="card-title">输入</span></div>
+          <div class="switch-row"><span class="name">Windows 原生触摸</span><button class="switch" role="switch" aria-checked="true" onclick="BentoUI.toggle(this)"></button></div>
+          <div class="switch-row"><span class="name">触控板模式</span><button class="switch" role="switch" aria-checked="false" onclick="BentoUI.toggle(this)"></button></div>
+          <div class="switch-row"><span class="name">键鼠直通</span><button class="switch" role="switch" aria-checked="false" onclick="BentoUI.toggle(this)"></button></div>
+          <div class="switch-row"><span class="name">虚拟键位</span><button class="switch" role="switch" aria-checked="true" onclick="BentoUI.toggle(this)"></button></div>
+          <div class="switch-row"><span class="name">视角移动</span><button class="switch" role="switch" aria-checked="false" onclick="BentoUI.toggle(this)"></button></div>
+        </div>
+
+        <div class="card full rise d4" style="gap:8px">
+          <div class="card-head"><span class="card-title">手柄</span><span class="spacer"></span><span class="tag ok">已连接</span></div>
+          <div class="seg full">
+            <button aria-pressed="false" onclick="BentoUI.seg(this)">Xbox</button>
+            <button aria-pressed="true" onclick="BentoUI.seg(this)">DualSense</button>
+            <button aria-pressed="false" onclick="BentoUI.seg(this)">Switch</button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="dock">
+      <button onclick="BentoUI.route(document.getElementById('p3'),'devices')"><svg class="ic"><use href="#i-devices"/></svg>设备</button>
+      <button aria-current="true"><svg class="ic"><use href="#i-sliders"/></svg>串流</button>
+      <button><svg class="ic"><use href="#i-shield"/></svg>管理</button>
+      <button><svg class="ic"><use href="#i-user"/></svg>账号</button>
+    </div>
+  </div>
+  <div class="cap">串流设置</div>
+</div>
+
+</div><!-- /.phones -->
+
+<!-- ================= 桌面预览：主控画面 ================= -->
+<div class="desk">
+  <div class="cap" style="margin-bottom:12px">桌面预览 · 主控画面</div>
+  <div class="card" style="padding:0;gap:0;overflow:hidden">
+    <div class="desk-top">
+      <div class="brand"><img src="assets/wordmark.png" alt="PocaRemote"></div>
+      <span class="crumb">主控端控制台</span>
+      <span class="sp"></span>
+      <div class="tabs">
+        <button aria-pressed="true" data-tab="devices" onclick="BentoUI.tabs(document.getElementById('desk'),'main',this)"><svg class="ic sm"><use href="#i-devices"/></svg>设备</button>
+        <button aria-pressed="false" data-tab="stream" onclick="BentoUI.tabs(document.getElementById('desk'),'main',this)"><svg class="ic sm"><use href="#i-sliders"/></svg>串流</button>
+        <button aria-pressed="false" data-tab="admin" onclick="BentoUI.tabs(document.getElementById('desk'),'main',this)"><svg class="ic sm"><use href="#i-shield"/></svg>服务管理</button>
+      </div>
+      <span class="who"><span class="dot ok live"></span>pomix</span>
+      <button class="btn ghost sm" aria-label="退出"><svg class="ic sm"><use href="#i-logout"/></svg></button>
+    </div>
+
+    <div class="desk-body" id="desk">
+
+      <!-- 设备 -->
+      <section data-tab-group="main" data-tab="devices">
+        <div class="bento">
+          <div class="card inverse c5 r2 rise" data-tone="ok">
+            <div class="card-head">
+              <span class="card-title">账号服务</span><span class="spacer"></span>
+              <span class="mono caption muted">poca.example.org · v1.0.0</span>
+            </div>
+            <div style="display:flex;align-items:flex-end;gap:16px">
+              <div class="metric" style="flex:1">
+                <span class="value num" style="color:var(--ok)">38<span class="unit">ms</span></span>
+                <span class="foot"><span class="dot ok live"></span>2 / 3 在线</span>
+              </div>
+              <div class="topo" style="flex:1.6">
+                <div class="node on"><span class="n">主控</span><span class="s">Pixel 8 Pro</span></div>
+                <div class="link" data-state="direct"><span class="wire"></span><span>LAN</span></div>
+                <div class="node"><span class="n">被控</span><span class="s">2 台</span></div>
+              </div>
+            </div>
+            <div class="card-foot">
+              <span class="caption muted">TURN</span><span class="tag">关</span>
+              <span class="spacer" style="flex:1"></span>
+              <button class="btn ghost sm" onclick="flash(this)"><svg class="ic sm"><use href="#i-refresh"/></svg>刷新</button>
+            </div>
+          </div>
+
+          <div class="card c7 r2 rise d1">
+            <div class="card-head"><span class="card-title">设备</span><span class="count num">3</span><span class="spacer"></span>
+              <div class="seg"><button aria-pressed="true" onclick="BentoUI.seg(this)">全部</button><button aria-pressed="false" onclick="BentoUI.seg(this)">在线</button></div>
+            </div>
+            <div>
+              <div class="dev" data-tone="ok" onclick="launch(this)">
+                <div class="glyph"><svg class="ic lg"><use href="#i-display"/></svg></div>
+                <div class="meta">
+                  <span class="nm">DESKTOP-EXAMPLE</span>
+                  <span class="st tone-ok"><span class="dot ok live"></span>在线 · 192.168.1.20 · LAN</span>
+                </div>
+                <span class="tag ok">1080p · 60</span>
+                <svg class="ic go"><use href="#i-chevR"/></svg>
+              </div>
+              <div class="dev" data-tone="ok" onclick="launch(this)">
+                <div class="glyph"><svg class="ic lg"><use href="#i-display"/></svg></div>
+                <div class="meta">
+                  <span class="nm">STUDIO-RTX</span>
+                  <span class="st tone-ok"><span class="dot ok live"></span>在线 · 中继 · 41 ms</span>
+                </div>
+                <span class="tag warn">中继</span>
+                <svg class="ic go"><use href="#i-chevR"/></svg>
+              </div>
+              <div class="dev" data-tone="idle" data-off="true">
+                <div class="glyph"><svg class="ic lg"><use href="#i-display"/></svg></div>
+                <div class="meta">
+                  <span class="nm">OFFICE-PC</span>
+                  <span class="st tone-idle"><span class="dot idle"></span>离线</span>
+                </div>
+                <span class="tag">—</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="card c8 rise d2" style="padding:10px;gap:10px">
+            <div class="preview">
+              <div class="scene"></div>
+              <div class="bar">
+                <span class="dot ok live"></span>
+                <span class="t">DESKTOP-EXAMPLE</span>
+                <span class="sp"></span>
+                <span class="chip"><svg class="ic sm"><use href="#i-hand"/></svg>触控板</span>
+                <span class="chip"><svg class="ic sm"><use href="#i-mouse"/></svg>键鼠直通</span>
+                <span class="chip solid"><svg class="ic sm"><use href="#i-play"/></svg>连接</span>
+              </div>
+            </div>
+            <div class="spec-grid" style="grid-template-columns:repeat(4,minmax(0,1fr))">
+              <div class="spec"><span class="k">分辨率</span><span class="v">2560×1440</span></div>
+              <div class="spec"><span class="k">刷新率</span><span class="v">165 Hz</span></div>
+              <div class="spec"><span class="k">编码</span><span class="v">H.265</span></div>
+              <div class="spec"><span class="k">路径</span><span class="v tone-ok">LAN</span></div>
+            </div>
+          </div>
+
+          <div class="card c4 rise d3">
+            <div class="card-head"><span class="card-title">画质</span><span class="spacer"></span><span class="tag info">1080p · 60</span></div>
+            <div class="seg full">
+              <button aria-pressed="false" onclick="BentoUI.seg(this)">540p</button>
+              <button aria-pressed="false" onclick="BentoUI.seg(this)">720p</button>
+              <button aria-pressed="true" onclick="BentoUI.seg(this)">1080p</button>
+              <button aria-pressed="false" onclick="BentoUI.seg(this)">1440p</button>
+            </div>
+            <div style="display:flex;align-items:center;gap:10px">
+              <span class="caption muted" style="width:36px">码率</span>
+              <input type="range" min="1" max="50" value="20" style="flex:1;accent-color:var(--accent)" oninput="this.nextElementSibling.textContent=this.value+' Mbps'">
+              <span class="mono small" style="width:62px;text-align:right">20 Mbps</span>
+            </div>
+            <div class="switch-row"><span class="name">HDR</span><button class="switch" role="switch" aria-checked="false" onclick="BentoUI.toggle(this)"></button></div>
+            <div class="switch-row"><span class="name">帧率优先</span><button class="switch" role="switch" aria-checked="true" onclick="BentoUI.toggle(this)"></button></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 串流 -->
+      <section data-tab-group="main" data-tab="stream" hidden>
+        <div class="bento">
+          <div class="card c6 rise">
+            <div class="card-head"><span class="card-title">分辨率</span><span class="spacer"></span><span class="mono caption muted">2560×1440</span></div>
+            <div class="seg full">
+              <button aria-pressed="false" onclick="BentoUI.seg(this)">540p</button>
+              <button aria-pressed="false" onclick="BentoUI.seg(this)">720p</button>
+              <button aria-pressed="true" onclick="BentoUI.seg(this)">1080p</button>
+              <button aria-pressed="false" onclick="BentoUI.seg(this)">1440p</button>
+            </div>
+            <div class="card-head" style="margin-top:6px"><span class="card-title">帧率</span><span class="spacer"></span><span class="mono caption muted">60 fps</span></div>
+            <div class="seg full">
+              <button aria-pressed="false" onclick="BentoUI.seg(this)">30</button>
+              <button aria-pressed="false" onclick="BentoUI.seg(this)">45</button>
+              <button aria-pressed="true" onclick="BentoUI.seg(this)">60</button>
+              <button aria-pressed="false" onclick="BentoUI.seg(this)">90</button>
+              <button aria-pressed="false" onclick="BentoUI.seg(this)">120</button>
+            </div>
+          </div>
+          <div class="card c3 rise d1">
+            <div class="card-head"><span class="card-title">码率</span></div>
+            <div class="metric"><span class="value num" style="font-size:22px">20<span class="unit">Mbps</span></span></div>
+            <input type="range" min="1" max="50" value="20" style="width:100%;accent-color:var(--accent)">
+          </div>
+          <div class="card c3 rise d1">
+            <div class="card-head"><span class="card-title">延迟</span></div>
+            <div class="metric"><span class="value num" style="font-size:22px">35<span class="unit">ms</span></span></div>
+            <div class="spark"><i style="height:60%"></i><i style="height:52%"></i><i class="hi" style="height:74%"></i><i style="height:48%"></i><i style="height:44%"></i><i style="height:58%"></i><i class="hi" style="height:38%"></i><i style="height:50%"></i></div>
+          </div>
+          <div class="card c4 rise d2">
+            <div class="card-head"><span class="card-title">画面与音频</span></div>
+            <div class="switch-row"><span class="name">HDR</span><button class="switch" role="switch" aria-checked="false" onclick="BentoUI.toggle(this)"></button></div>
+            <div class="switch-row"><span class="name">全屏拉伸</span><button class="switch" role="switch" aria-checked="true" onclick="BentoUI.toggle(this)"></button></div>
+            <div class="switch-row"><span class="name">环绕声 5.1</span><button class="switch" role="switch" aria-checked="false" onclick="BentoUI.toggle(this)"></button></div>
+            <div class="switch-row"><span class="name">帧率优先</span><button class="switch" role="switch" aria-checked="true" onclick="BentoUI.toggle(this)"></button></div>
+          </div>
+          <div class="card c4 rise d3">
+            <div class="card-head"><span class="card-title">输入</span></div>
+            <div class="switch-row"><span class="name">Windows 原生触摸</span><button class="switch" role="switch" aria-checked="true" onclick="BentoUI.toggle(this)"></button></div>
+            <div class="switch-row"><span class="name">触控板模式</span><button class="switch" role="switch" aria-checked="false" onclick="BentoUI.toggle(this)"></button></div>
+            <div class="switch-row"><span class="name">键鼠直通</span><button class="switch" role="switch" aria-checked="false" onclick="BentoUI.toggle(this)"></button></div>
+            <div class="switch-row"><span class="name">虚拟键位</span><button class="switch" role="switch" aria-checked="true" onclick="BentoUI.toggle(this)"></button></div>
+            <div class="switch-row"><span class="name">视角移动</span><button class="switch" role="switch" aria-checked="false" onclick="BentoUI.toggle(this)"></button></div>
+          </div>
+          <div class="card c4 rise d4">
+            <div class="card-head"><span class="card-title">手柄</span><span class="spacer"></span><span class="tag ok">已连接</span></div>
+            <div class="seg full">
+              <button aria-pressed="false" onclick="BentoUI.seg(this)">Xbox</button>
+              <button aria-pressed="true" onclick="BentoUI.seg(this)">DualSense</button>
+              <button aria-pressed="false" onclick="BentoUI.seg(this)">Switch</button>
+            </div>
+            <div class="switch-row"><span class="name">通过手柄模拟鼠标</span><button class="switch" role="switch" aria-checked="false" onclick="BentoUI.toggle(this)"></button></div>
+            <div class="switch-row"><span class="name">震动</span><button class="switch" role="switch" aria-checked="true" onclick="BentoUI.toggle(this)"></button></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 服务管理 -->
+      <section data-tab-group="main" data-tab="admin" hidden>
+        <div class="bento">
+          <div class="card c12 rise">
+            <div class="admin-head">
+              <div class="id">
+                <div class="avatar"><svg class="ic sm"><use href="#i-user"/></svg></div>
+                <div><div class="heading">admin</div><div class="caption muted">管理员</div></div>
+              </div>
+              <span class="kv"><span class="k">服务</span><span class="v mono">poca.example.org</span></span>
+              <span class="kv"><span class="k">在线设备</span><span class="v num">2</span></span>
+              <span class="kv"><span class="k">TURN</span><span class="v">关</span></span>
+              <span class="kv"><span class="k">令牌到期</span><span class="v mono num">23:41:07</span></span>
+              <span class="spacer" style="flex:1"></span>
+              <button class="btn ghost sm" onclick="flash(this)"><svg class="ic sm"><use href="#i-refresh"/></svg>刷新</button>
+            </div>
+          </div>
+
+          <div class="card c6 rise d1">
+            <div class="card-head"><span class="card-title">用户</span><span class="count num">3</span><span class="spacer"></span><button class="btn primary sm"><svg class="ic sm"><use href="#i-plus"/></svg>创建用户</button></div>
+            <table class="tbl">
+              <thead><tr><th>账号</th><th>角色</th><th>设备</th><th>在线</th><th>操作</th></tr></thead>
+              <tbody>
+                <tr data-tone="ok"><td><span class="rowdot"><span class="dot ok live"></span><span class="lead">pomix</span></span></td><td><span class="tag info">管理员</span></td><td class="num">2</td><td class="tone-ok num">1</td><td><button class="btn ghost sm">改密</button></td></tr>
+                <tr data-tone="ok"><td><span class="rowdot"><span class="dot ok live"></span><span class="lead">studio</span></span></td><td>成员</td><td class="num">1</td><td class="tone-ok num">1</td><td><button class="btn ghost sm">改密</button></td></tr>
+                <tr data-tone="idle"><td><span class="rowdot"><span class="dot idle"></span><span class="lead">guest</span></span></td><td>成员</td><td class="num">0</td><td class="tone-idle num">0</td><td><button class="btn ghost sm">改密</button></td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="card c6 rise d2">
+            <div class="card-head"><span class="card-title">设备</span><span class="count num">4</span><span class="spacer"></span>
+              <div class="seg"><button aria-pressed="false" onclick="BentoUI.seg(this)">全部</button><button aria-pressed="true" onclick="BentoUI.seg(this)">待审批</button></div>
+            </div>
+            <table class="tbl">
+              <thead><tr><th>设备</th><th>归属</th><th>状态</th><th>登记</th><th>操作</th></tr></thead>
+              <tbody>
+                <tr data-tone="warn"><td><span class="rowdot"><span class="dot warn"></span><span class="lead">STUDIO-RTX</span></span></td><td>studio</td><td class="tone-warn">待审批</td><td class="mono num">16:04:12</td><td><button class="btn primary sm">批准</button></td></tr>
+                <tr data-tone="ok"><td><span class="rowdot"><span class="dot ok live"></span><span class="lead">DESKTOP-EXAMPLE</span></span></td><td>pomix</td><td class="tone-ok">在线</td><td class="mono num">10-02</td><td><button class="btn ghost sm">撤销</button></td></tr>
+                <tr data-tone="idle"><td><span class="rowdot"><span class="dot idle"></span><span class="lead">OFFICE-PC</span></span></td><td>pomix</td><td class="tone-idle">离线</td><td class="mono num">11-01</td><td><button class="btn ghost sm">撤销</button></td></tr>
+                <tr data-tone="danger"><td><span class="rowdot"><span class="dot danger"></span><span class="lead">OLD-LAPTOP</span></span></td><td>guest</td><td class="tone-danger">已撤销</td><td class="mono num">09-18</td><td><button class="btn ghost sm">移除</button></td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="card c7 rise d3">
+            <div class="card-head"><span class="card-title">能力权限</span><span class="spacer"></span>
+              <div class="seg"><button aria-pressed="true" onclick="BentoUI.seg(this)">用户</button><button aria-pressed="false" onclick="BentoUI.seg(this)">用户组</button><button aria-pressed="false" onclick="BentoUI.seg(this)">设备</button></div>
+              <span class="tag info">pomix</span>
+            </div>
+            <table class="tbl">
+              <thead><tr><th>能力</th><th>分类</th><th>覆盖</th><th>来源</th><th>生效</th></tr></thead>
+              <tbody>
+                <tr><td class="lead mono" style="font-size:12.5px">stream.start</td><td>串流</td><td><div class="tri"><button data-v="deny" aria-pressed="false">拒绝</button><button data-v="inherit" aria-pressed="true">继承</button><button data-v="allow" aria-pressed="false">允许</button></div></td><td>分组 · 办公</td><td class="tone-ok">允许</td></tr>
+                <tr><td class="lead mono" style="font-size:12.5px">stream.relay</td><td>串流</td><td><div class="tri"><button data-v="deny" aria-pressed="false">拒绝</button><button data-v="inherit" aria-pressed="false">继承</button><button data-v="allow" aria-pressed="true">允许</button></div></td><td>用户 · pomix</td><td class="tone-ok">允许</td></tr>
+                <tr><td class="lead mono" style="font-size:12.5px">display.virtual</td><td>显示</td><td><div class="tri"><button data-v="deny" aria-pressed="false">拒绝</button><button data-v="inherit" aria-pressed="true">继承</button><button data-v="allow" aria-pressed="false">允许</button></div></td><td>默认</td><td class="tone-ok">允许</td></tr>
+                <tr><td class="lead mono" style="font-size:12.5px">display.privacy</td><td>显示</td><td><div class="tri"><button data-v="deny" aria-pressed="true">拒绝</button><button data-v="inherit" aria-pressed="false">继承</button><button data-v="allow" aria-pressed="false">允许</button></div></td><td>用户 · pomix</td><td class="tone-danger">拒绝</td></tr>
+                <tr><td class="lead mono" style="font-size:12.5px">input.passthrough</td><td>输入</td><td><div class="tri"><button data-v="deny" aria-pressed="false">拒绝</button><button data-v="inherit" aria-pressed="true">继承</button><button data-v="allow" aria-pressed="false">允许</button></div></td><td>分组 · 办公</td><td class="tone-ok">允许</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="card c5 rise d4">
+            <div class="card-head"><span class="card-title">活跃会话</span><span class="count num">2</span><span class="spacer"></span><span class="caption muted">最近到期 <span class="mono num tone-warn">04:12</span></span></div>
+            <table class="tbl">
+              <thead><tr><th>会话</th><th>主控</th><th>路径</th><th>票据</th><th>操作</th></tr></thead>
+              <tbody>
+                <tr data-tone="warn"><td class="lead mono num">#86</td><td>Pixel 8 Pro</td><td class="tone-warn">中继</td><td class="mono num tone-warn">04:12</td><td><button class="btn ghost sm">断开</button></td></tr>
+                <tr data-tone="ok"><td class="lead mono num">#85</td><td>Galaxy Tab S9</td><td class="tone-ok">直连</td><td class="mono num">41:52</td><td><button class="btn ghost sm">断开</button></td></tr>
+              </tbody>
+            </table>
+            <div class="card-head" style="margin-top:8px"><span class="card-title">审计</span><span class="count num">128</span></div>
+            <div class="rows">
+              <div class="row"><span class="time">16:10:31</span><span class="dot ok"></span><span class="txt mono" style="font-size:11.5px">session.start · DESKTOP-EXAMPLE</span></div>
+              <div class="row"><span class="time">16:04:12</span><span class="dot warn"></span><span class="txt mono" style="font-size:11.5px">device.enroll · STUDIO-RTX</span></div>
+              <div class="row"><span class="time">15:52:03</span><span class="dot ok"></span><span class="txt mono" style="font-size:11.5px">cap.override · display.privacy</span></div>
+              <div class="row"><span class="time">11:08:22</span><span class="dot danger"></span><span class="txt mono" style="font-size:11.5px">device.revoke · OLD-LAPTOP</span></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+    </div>
+  </div>
+</div>
+
+<script>
+function flash(btn) {
+  var svg = btn.querySelector('svg');
+  svg.style.transition = 'transform 500ms var(--ease)';
+  svg.style.transform = 'rotate(360deg)';
+  setTimeout(function () { svg.style.transition = ''; svg.style.transform = ''; }, 520);
+}
+function probe(btn) {
+  var out = document.getElementById('probe-out');
+  out.className = 'statebar';
+  out.innerHTML = '<span class="dot busy live"></span><span>检查中…</span>';
+  setTimeout(function () {
+    out.className = 'statebar ok';
+    out.innerHTML = '<span class="dot ok"></span><span class="mono">HTTP 200 · PocaRemote 1.0.0</span><span class="mono" style="margin-left:auto">41 ms</span>';
+  }, 700);
+}
+function launch(el) {
+  el.style.transform = 'scale(0.97)';
+  var st = el.querySelector('.st');
+  var prev = st.innerHTML;
+  st.innerHTML = '<span class="dot busy live"></span>连接中…';
+  setTimeout(function () { el.style.transform = ''; st.innerHTML = prev; }, 900);
+}
+</script>
+</body>
+</html>

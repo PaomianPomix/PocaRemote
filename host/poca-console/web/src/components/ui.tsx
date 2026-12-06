@@ -1,3 +1,17 @@
+// 基础控件层：Bento 2.0（design/bento/tokens.css + UI-SPEC.md）。
+// 契约：导出名与 props 兼容旧调用（T2/T3 直接消费）。可新增组件与可选 props，
+// 不得删除导出或改动既有 props 语义。
+// 状态只由结构 / 颜色 / 形状表达；圆角 chip 6 / control 10 / card 14 / panel 18，
+// 不使用胶囊按钮与胶囊标签；所有数值使用 .num（tabular-nums）。
+//
+// 当前导出（T2/T3 速查）：
+//   状态语义：Tone / TONE / componentTone / componentStateLabel / phaseTone /
+//             phaseLabel / pathTone / levelTone
+//   控件：StatusDot / Button / IconButton / Tag / Segmented / Toggle /
+//         Field / INPUT_CLASS / EmptyRail
+//   卡片：Card（variant: plain | inverse | sunken；tone -> 左侧状态条）/
+//         CardHead（title + meta + extra）/ CardFoot / Metric / Stat
+//   布局跨度用 className 传 .c3 .c4 .c8 .c12 .r2 .r3（见 index.css 的 .bento）。
 import type { ReactNode } from "react";
 import type {
   ComponentState,
@@ -10,15 +24,16 @@ import type {
 
 export type Tone = "ok" | "warn" | "danger" | "busy" | "idle";
 
+/** 语义类名表：dot / text / bg / bar / border 五个槽位与原实现保持一致。 */
 export const TONE: Record<
   Tone,
   { dot: string; text: string; bg: string; bar: string; border: string }
 > = {
-  ok: { dot: "bg-ok", text: "text-ok", bg: "bg-ok-bg", bar: "bg-ok", border: "border-ok/35" },
-  warn: { dot: "bg-warn", text: "text-warn", bg: "bg-warn-bg", bar: "bg-warn", border: "border-warn/35" },
-  danger: { dot: "bg-danger", text: "text-danger", bg: "bg-danger-bg", bar: "bg-danger", border: "border-danger/35" },
-  busy: { dot: "bg-water-2", text: "text-water-3", bg: "bg-info-bg", bar: "bg-water-2", border: "border-water-2/45" },
-  idle: { dot: "bg-idle", text: "text-dim", bg: "bg-idle-bg", bar: "bg-idle", border: "border-hairline" },
+  ok: { dot: "dot ok", text: "tone-ok", bg: "bg-ok-bg", bar: "bg-ok", border: "border-ok/35" },
+  warn: { dot: "dot warn", text: "tone-warn", bg: "bg-warn-bg", bar: "bg-warn", border: "border-warn/35" },
+  danger: { dot: "dot danger", text: "tone-danger", bg: "bg-danger-bg", bar: "bg-danger", border: "border-danger/35" },
+  busy: { dot: "dot busy", text: "tone-busy", bg: "bg-info-bg", bar: "bg-water-4", border: "border-water-4/45" },
+  idle: { dot: "dot idle", text: "text-dim", bg: "bg-idle-bg", bar: "bg-idle", border: "border-hairline" },
 };
 
 export function componentTone(state: ComponentState): Tone {
@@ -107,6 +122,7 @@ export function levelTone(level: Level): Tone {
 
 /* ---------- 基础控件 ---------- */
 
+/** 6px 状态点。pulse = 呼吸（在线 / 进行中）。 */
 export function StatusDot({
   tone,
   pulse = false,
@@ -118,32 +134,29 @@ export function StatusDot({
 }) {
   return (
     <span
-      className={`inline-block size-1.5 shrink-0 rounded-full ${TONE[tone].dot} ${
-        pulse ? "pulse-dot" : ""
-      } ${className}`}
+      aria-hidden="true"
+      className={`dot ${tone} ${pulse ? "live" : ""} ${className}`}
     />
   );
 }
 
 type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
-type ButtonSize = "sm" | "md";
+type ButtonSize = "sm" | "md" | "lg";
 
 const BUTTON_VARIANTS: Record<ButtonVariant, string> = {
-  primary:
-    "bg-water-3 text-white shadow-card hover:bg-water-4 focus-visible:outline-water-2",
-  secondary:
-    "bg-card text-body border border-hairline shadow-card hover:border-line2 hover:text-ink focus-visible:outline-water-2",
-  ghost:
-    "text-dim hover:bg-sunken hover:text-ink focus-visible:outline-water-2",
-  danger:
-    "bg-card text-danger border border-danger/35 shadow-card hover:bg-danger hover:text-white hover:border-danger focus-visible:outline-danger",
+  primary: "primary",
+  secondary: "",
+  ghost: "ghost",
+  danger: "danger",
 };
 
 const BUTTON_SIZES: Record<ButtonSize, string> = {
-  sm: "h-7 px-2.5 text-[12px]",
-  md: "h-8 px-3.5 text-[13px]",
+  sm: "sm",
+  md: "",
+  lg: "lg",
 };
 
+/** 主动作之外一律次要按钮或行内操作；一屏只允许一个 primary / danger 主动作。 */
 export function Button({
   variant = "secondary",
   size = "md",
@@ -163,10 +176,10 @@ export function Button({
       type="button"
       {...rest}
       disabled={rest.disabled || loading}
-      className={`inline-flex shrink-0 select-none items-center justify-center gap-1.5 rounded-control font-medium transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 ${BUTTON_VARIANTS[variant]} ${BUTTON_SIZES[size]} ${className}`}
+      className={`btn ${BUTTON_VARIANTS[variant]} ${BUTTON_SIZES[size]} ${className}`}
     >
       {loading ? (
-        <span className="size-3 animate-spin rounded-full border-[1.5px] border-current border-t-transparent" />
+        <span className="size-3 shrink-0 animate-spin rounded-full border-[1.5px] border-current border-t-transparent" />
       ) : (
         icon
       )}
@@ -175,6 +188,7 @@ export function Button({
   );
 }
 
+/** 纯图标按钮（28×28）。label 同时写入 aria-label 与 title。 */
 export function IconButton({
   icon,
   label,
@@ -187,13 +201,14 @@ export function IconButton({
       aria-label={label}
       title={label}
       {...rest}
-      className={`inline-flex size-7 items-center justify-center rounded-control text-dim transition-colors duration-150 hover:bg-sunken hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-water-2 ${className}`}
+      className={`btn icon ghost ${className}`}
     >
       {icon}
     </button>
   );
 }
 
+/** 短词标签（20px 高、chip 圆角）。只放状态短词，不放句子。 */
 export function Tag({
   tone = "idle",
   children,
@@ -203,31 +218,37 @@ export function Tag({
   children: ReactNode;
   className?: string;
 }) {
-  return (
-    <span
-      className={`inline-flex h-[18px] items-center rounded-chip px-1.5 text-[11px] font-medium leading-none ${TONE[tone].bg} ${TONE[tone].text} ${className}`}
-    >
-      {children}
-    </span>
-  );
+  return <span className={`tag ${tone} ${className}`}>{children}</span>;
 }
 
+/**
+ * 卡片容器。variant: inverse = 唯一主卡（主题色渐变）；sunken = 次级信息。
+ * tone 渲染左侧 3px 内嵌状态条；span/行跨度用 className 传 .c8 .r2 等。
+ */
 export function Card({
   children,
   className = "",
+  variant = "plain",
+  tone,
 }: {
   children: ReactNode;
   className?: string;
+  variant?: "plain" | "inverse" | "sunken";
+  tone?: Tone;
 }) {
   return (
     <section
-      className={`rounded-card border border-hairline bg-card shadow-card ${className}`}
+      data-tone={tone}
+      className={["card", variant === "plain" ? "" : variant, className]
+        .filter(Boolean)
+        .join(" ")}
     >
       {children}
     </section>
   );
 }
 
+/** 卡片头：标题（12px dim）+ 计数/元信息（.count）+ 右侧动作。 */
 export function CardHead({
   title,
   meta,
@@ -238,18 +259,29 @@ export function CardHead({
   extra?: ReactNode;
 }) {
   return (
-    <div className="flex items-center justify-between gap-3 px-4 pb-2 pt-3.5">
-      <div className="flex min-w-0 items-baseline gap-2">
-        <h2 className="truncate text-[13px] font-semibold text-ink">{title}</h2>
-        {meta ? (
-          <span className="num truncate text-[11px] text-muted">{meta}</span>
-        ) : null}
-      </div>
-      {extra ? <div className="flex shrink-0 items-center gap-1.5">{extra}</div> : null}
+    <div className="card-head">
+      <h2 className="card-title">
+        {title}
+        {meta ? <span className="count">{meta}</span> : null}
+      </h2>
+      <span className="spacer" />
+      {extra ? <div className="flex shrink-0 items-center gap-2">{extra}</div> : null}
     </div>
   );
 }
 
+/** 卡片脚：贴底的动作 / 行内操作区（margin-top: auto）。 */
+export function CardFoot({
+  children,
+  className = "",
+}: {
+  children: ReactNode;
+  className?: string;
+}) {
+  return <div className={`card-foot ${className}`}>{children}</div>;
+}
+
+/** 分段控件（非胶囊）：槽 --sunken，选中项白底 + water-6。 */
 export function Segmented<T extends string>({
   value,
   options,
@@ -266,22 +298,16 @@ export function Segmented<T extends string>({
   className?: string;
 }) {
   return (
-    <div
-      className={`inline-flex items-center gap-0.5 rounded-control bg-sunken p-0.5 ${
-        stretch ? "flex w-full" : ""
-      } ${className}`}
-    >
+    <div className={`seg ${stretch ? "full" : ""} ${className}`} role="group">
       {options.map((opt) => {
         const active = opt.value === value;
         return (
           <button
             key={opt.value}
             type="button"
+            aria-pressed={active}
             disabled={disabled || opt.disabled}
             onClick={() => onChange(opt.value)}
-            className={`h-6 rounded-[4px] px-2.5 text-[12px] font-medium transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-40 ${
-              stretch ? "flex-1" : ""
-            } ${active ? "bg-card text-water-4 shadow-card" : "text-dim hover:text-body"}`}
           >
             {opt.label}
           </button>
@@ -291,6 +317,7 @@ export function Segmented<T extends string>({
   );
 }
 
+/** 开关（36×20 轨道 / 14px 滑块）。role=switch + aria-checked。 */
 export function Toggle({
   checked,
   onChange,
@@ -310,19 +337,71 @@ export function Toggle({
       aria-label={label}
       disabled={disabled}
       onClick={() => onChange(!checked)}
-      className={`relative h-[18px] w-8 shrink-0 rounded-full transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-water-2 ${
-        checked ? "bg-water-2" : "bg-[#d6e4ea]"
-      }`}
-    >
-      <span
-        className={`absolute top-[2px] size-[14px] rounded-full bg-white shadow-sm transition-all duration-150 ${
-          checked ? "left-4" : "left-0.5"
-        }`}
-      />
-    </button>
+      className="switch"
+    />
   );
 }
 
+/**
+ * 数据块卡片：标签 → 数值 → 脚注（Bento .metric）。
+ * tone 作用于脚注状态点；valueTone 单独控制数值颜色（不给则用 ink）。
+ * valueSize 可覆盖数值字号（默认 26px；状态短词常用 22px）。
+ */
+export function Metric({
+  label,
+  value,
+  unit,
+  tone = "idle",
+  valueTone,
+  valueSize,
+  caption,
+  hint,
+  icon,
+  className = "",
+}: {
+  label: ReactNode;
+  value: ReactNode;
+  unit?: string;
+  tone?: Tone;
+  valueTone?: Tone;
+  valueSize?: number;
+  caption?: ReactNode;
+  hint?: ReactNode;
+  icon?: ReactNode;
+  className?: string;
+}) {
+  const blank = value === "—" || value === null || value === undefined;
+  const valueClass = blank ? "text-muted" : valueTone ? TONE[valueTone].text : "";
+  return (
+    <Card className={`metric-card ${className}`}>
+      <div className="card-head">
+        <span className="card-title">{label}</span>
+        <span className="spacer" />
+        {icon ? (
+          <span className="flex size-4 shrink-0 items-center justify-center text-muted">
+            {icon}
+          </span>
+        ) : null}
+      </div>
+      <div className="metric">
+        <span
+          className={`value num ${valueClass}`}
+          style={valueSize ? { fontSize: valueSize } : undefined}
+        >
+          {value}
+          {unit ? <span className="unit">{unit}</span> : null}
+        </span>
+        <span className="foot">
+          {blank ? null : <StatusDot tone={tone} />}
+          {caption && caption !== "—" ? <span>{caption}</span> : null}
+          {hint && hint !== "—" ? <span className="num ml-auto">{hint}</span> : null}
+        </span>
+      </div>
+    </Card>
+  );
+}
+
+/** 旧数据块卡片（兼容旧调用）：行为同 Metric，数值色随 tone（idle 除外）。 */
 export function Stat({
   label,
   value,
@@ -331,6 +410,7 @@ export function Stat({
   caption,
   hint,
   icon,
+  className = "",
 }: {
   label: string;
   value: ReactNode;
@@ -339,48 +419,30 @@ export function Stat({
   caption?: ReactNode;
   hint?: ReactNode;
   icon?: ReactNode;
+  className?: string;
 }) {
-  const isBlank = value === "—" || value === null || value === undefined;
+  const blank = value === "—" || value === null || value === undefined;
   return (
-    <div className="rounded-card border border-hairline bg-card px-4 pb-2.5 pt-3 shadow-card">
-      <div className="flex items-center justify-between">
-        <span className="text-[12px] text-dim">{label}</span>
-        {icon ? <span className="text-muted">{icon}</span> : null}
-      </div>
-      <div className="mt-2 flex items-baseline gap-1">
-        <span
-          className={`num text-[24px] font-semibold leading-none tracking-tight ${
-            isBlank ? "text-line2" : tone === "idle" ? "text-ink" : TONE[tone].text
-          }`}
-        >
-          {value}
-        </span>
-        {unit ? <span className="text-[11px] text-dim">{unit}</span> : null}
-      </div>
-      <div className="mt-2.5 flex min-h-[16px] items-center gap-1.5">
-        {isBlank ? null : <StatusDot tone={tone} />}
-        {caption && caption !== "—" ? (
-          <span className={`text-[11px] ${tone === "idle" ? "text-dim" : TONE[tone].text}`}>
-            {caption}
-          </span>
-        ) : null}
-        {hint && hint !== "—" ? (
-          <span className="num ml-auto text-[11px] text-muted">{hint}</span>
-        ) : null}
-      </div>
-    </div>
+    <Metric
+      label={label}
+      value={value}
+      unit={unit}
+      tone={tone}
+      valueTone={blank || tone === "idle" ? undefined : tone}
+      caption={caption}
+      hint={hint}
+      icon={icon}
+      className={className}
+    />
   );
 }
 
+/** 空态：一条虚线，不写字；可选一个动作。 */
 export function EmptyRail({ action }: { action?: ReactNode }) {
-  return (
-    <div className="flex h-full flex-col items-center justify-center gap-3 py-6">
-      <div className="w-40 border-t border-dashed border-line2" />
-      {action}
-    </div>
-  );
+  return <div className="empty">{action}</div>;
 }
 
+/** 表单字段：标签 + 控件 + 行内错误。 */
 export function Field({
   label,
   hint,
@@ -393,16 +455,16 @@ export function Field({
   children: ReactNode;
 }) {
   return (
-    <label className="block">
-      <span className="mb-1.5 flex items-baseline justify-between gap-3">
-        <span className="text-[12px] font-medium text-body">{label}</span>
-        {hint ? <span className="num text-[11px] text-muted">{hint}</span> : null}
+    <label className="field">
+      <span className="field-label">
+        <span>{label}</span>
+        {hint ? <span className="num text-muted">{hint}</span> : null}
       </span>
       {children}
-      {error ? <span className="mt-1 block text-[11px] text-danger">{error}</span> : null}
+      {error ? <span className="text-[11px] text-danger">{error}</span> : null}
     </label>
   );
 }
 
-export const INPUT_CLASS =
-  "h-9 w-full rounded-control border border-hairline bg-subtle px-3 text-[13px] text-ink placeholder:text-muted transition-colors focus:border-water-2 focus:bg-card focus:outline-none focus:ring-2 focus:ring-water-2/20";
+/** 输入框样式（36px 高、subtle 底、inset 1px 描边）。 */
+export const INPUT_CLASS = "input";

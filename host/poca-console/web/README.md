@@ -39,7 +39,7 @@ node scripts/logs-repeat.mjs "http://127.0.0.1:47800"                   # 日志
 ```
 src/
 ├─ App.tsx                 # 侧栏 + 顶栏 + 七个路由（含服务管理）
-├─ index.css               # 设计令牌（@theme）：泳池水青色卡 + 语义色 + 轻度圆角
+├─ index.css               # 设计令牌（@theme）：Bento 2.0 七阶水青 + 语义信号色 + 圆角 6/10/14/18
 ├─ lib/
 │  ├─ types.ts             # 与 docs/host-console-api.md 对齐的类型
 │  ├─ store.tsx            # 1s 轮询 /api/state、动作调度、demo 数据源切换

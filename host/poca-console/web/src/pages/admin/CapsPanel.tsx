@@ -1,31 +1,35 @@
-// 服务管理 · 能力权限：按对象类型选择对象 → Registry 分组表格 → 默认/允许/拒绝三态。
+// 服务管理 · 能力权限：选对象类型与对象 → Registry 按 category 分组 → 继承/允许/拒绝三态。
+// 覆盖优先级只体现在「来源 / 生效」两列；界面不写规则说明。
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
-import type { AdminCapEntry, AdminCapMatrix, CapabilityKind, CapabilityState } from "../../lib/types";
+import { Refresh } from "iconoir-react";
+import type {
+  AdminCapEntry,
+  AdminCapMatrix,
+  CapabilityKind,
+  CapabilityState,
+} from "../../lib/types";
 import { adminErrorMessage, useAdmin } from "../../lib/admin";
-import { Button, Card, CardHead, Segmented, Tag } from "../../components/ui";
+import {
+  Button,
+  Card,
+  CardHead,
+  IconButton,
+  Segmented,
+  Tag,
+} from "../../components/ui";
 import {
   CAP_CATEGORY_LABEL,
   CAP_CATEGORY_ORDER,
   CAP_KIND_LABEL,
-  CapStateTag,
+  CAP_KIND_OPTIONS,
+  CAP_STATE_LABEL,
   InlineError,
   SmallSelect,
-  TD_CLASS,
-  TH_CLASS,
   TableEmptyRow,
 } from "./parts";
 
-const KINDS: { value: CapabilityKind; label: string }[] = [
-  { value: "user", label: "用户" },
-  { value: "group", label: "分组" },
-  { value: "device", label: "设备" },
-];
-
-const STATES: { value: CapabilityState; label: string }[] = [
-  { value: "default", label: "默认" },
-  { value: "allow", label: "允许" },
-  { value: "deny", label: "拒绝" },
-];
+/** 三态按钮顺序与设计稿一致：拒绝 / 继承 / 允许。 */
+const TRI_STATES: CapabilityState[] = ["deny", "default", "allow"];
 
 interface Subject {
   id: number;
@@ -64,7 +68,7 @@ export function CapsPanel() {
         if (cancelled) return;
         setSubjects(next);
         setSubjectId(next[0]?.id ?? null);
-        setError(next.length === 0 ? `当前没有可管理的${CAP_KIND_LABEL[kind]}` : null);
+        setError(null);
       } catch (loadError) {
         if (!cancelled) setError(adminErrorMessage(loadError));
       } finally {
@@ -105,7 +109,12 @@ export function CapsPanel() {
     setBusyKey(entry.key);
     setError(null);
     try {
-      const state = await api.setCapability(kind, subjectId, entry.key, next === "default" ? null : next === "allow");
+      const state = await api.setCapability(
+        kind,
+        subjectId,
+        entry.key,
+        next === "default" ? null : next === "allow",
+      );
       setMatrix((prev) =>
         prev
           ? {
@@ -152,117 +161,168 @@ export function CapsPanel() {
   }, [matrix]);
 
   const overrideCount = (matrix?.entries ?? []).filter((entry) => entry.state !== "default").length;
+  const subjectName = subjects.find((subject) => subject.id === subjectId)?.name ?? "";
+
+  const sourceLabel = (entry: AdminCapEntry): string => {
+    if (!entry.source) return "默认";
+    const label = CAP_KIND_LABEL[entry.source as CapabilityKind] ?? entry.source;
+    if (entry.source === kind && subjectName) return `${label} · ${subjectName}`;
+    return label;
+  };
 
   return (
-    <Card>
+    <Card className="c12 rise d1">
       <CardHead
         title="能力权限"
         meta={
-          loading
-            ? "加载中…"
-            : matrix
-              ? `${matrix.entries.length} 项 · 覆盖 ${overrideCount} 项`
-              : "—"
+          loading ? (
+            "加载中…"
+          ) : matrix ? (
+            <>
+              <span className="num">{matrix.entries.length}</span> 项 · 覆盖{" "}
+              <span className="num">{overrideCount}</span> 项
+            </>
+          ) : (
+            "—"
+          )
         }
         extra={
           <>
-            <Segmented<CapabilityKind> value={kind} onChange={setKind} options={KINDS} />
+            <Segmented<CapabilityKind> value={kind} onChange={setKind} options={CAP_KIND_OPTIONS} />
             <SmallSelect
               ariaLabel="管理对象"
               value={subjectId == null ? "" : String(subjectId)}
-              options={subjects.map((subject) => ({ value: String(subject.id), label: subject.name }))}
+              options={subjects.map((subject) => ({
+                value: String(subject.id),
+                label: subject.name,
+              }))}
               onChange={(value) => setSubjectId(value === "" ? null : Number(value))}
               disabled={loading || subjects.length === 0}
               className="max-w-[180px]"
             />
-            <Button
-              size="sm"
-              variant="secondary"
+            <IconButton
+              label="刷新"
+              icon={<Refresh className="size-4" />}
               disabled={subjectId == null || loading}
               onClick={() => {
                 if (subjectId != null) void loadMatrix(kind, subjectId);
               }}
-            >
-              刷新
-            </Button>
+            />
           </>
         }
       />
-      <div className="px-4 pb-3">
-        <InlineError message={error} />
-        <div className="mt-1 overflow-x-auto">
-          <table className="w-full min-w-[720px] border-collapse">
-            <thead>
-              <tr>
-                <th className={TH_CLASS}>能力</th>
-                <th className={TH_CLASS}>键</th>
-                <th className={TH_CLASS}>状态</th>
-                <th className={TH_CLASS}>来源</th>
-                <th className={TH_CLASS}>生效</th>
-                <th className={TH_CLASS}>设置</th>
-              </tr>
-            </thead>
-            <tbody>
-              {grouped.length === 0 ? (
-                <TableEmptyRow colSpan={6} />
-              ) : (
-                grouped.map((group) => (
-                  <Fragment key={group.category}>
-                    <tr>
-                      <td
-                        colSpan={6}
-                        className="border-b border-hairline bg-subtle px-3 py-1.5 text-[10px] font-medium tracking-[0.08em] text-muted"
-                      >
-                        {group.label} · {group.category}
-                      </td>
-                    </tr>
-                    {group.entries.map((entry) => (
-                      <tr key={entry.key} className="transition-colors hover:bg-subtle">
-                        <td className={TD_CLASS}>{entry.desc ?? entry.key}</td>
-                        <td className={`${TD_CLASS} font-mono text-[11px] text-dim`}>{entry.key}</td>
-                        <td className={TD_CLASS}>
-                          <CapStateTag state={entry.state} />
-                        </td>
-                        <td className={TD_CLASS}>
-                          {entry.source
-                            ? CAP_KIND_LABEL[entry.source as CapabilityKind] ?? entry.source
-                            : "—"}
-                        </td>
-                        <td className={TD_CLASS}>
-                          {entry.effective ? (
-                            <Tag tone="ok">生效</Tag>
-                          ) : (
-                            <Tag tone="danger">拒绝</Tag>
-                          )}
-                        </td>
-                        <td className={TD_CLASS}>
-                          <div className="flex items-center gap-1.5">
-                            <Segmented<CapabilityState>
-                              value={entry.state}
-                              options={STATES}
-                              disabled={busyKey === entry.key}
-                              onChange={(next) => void applyState(entry, next)}
-                            />
-                            {entry.state !== "default" ? (
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                disabled={busyKey === entry.key}
-                                onClick={() => void applyState(entry, "default")}
-                              >
-                                清除覆盖
-                              </Button>
-                            ) : null}
+      <InlineError message={error} />
+      <div className="overflow-x-auto">
+        <table className="tbl">
+          <thead>
+            <tr>
+              <th>能力</th>
+              <th>分类</th>
+              <th>覆盖</th>
+              <th>来源</th>
+              <th>生效</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            {grouped.length === 0 ? (
+              <TableEmptyRow colSpan={6} />
+            ) : (
+              grouped.map((group) => (
+                <Fragment key={group.category}>
+                  <tr>
+                    <td
+                      colSpan={6}
+                      className="h-7 border-t border-hairline bg-subtle px-3 py-1.5 text-left text-[10px] font-medium tracking-[0.08em] text-muted"
+                    >
+                      {group.label} · {group.category}
+                    </td>
+                  </tr>
+                  {group.entries.map((entry) => {
+                    const busy = busyKey === entry.key;
+                    return (
+                      <tr key={entry.key}>
+                        <td>
+                          <div className="flex max-w-[240px] flex-col">
+                            <span className="mono text-[12px] font-medium leading-tight text-ink">
+                              {entry.key}
+                            </span>
+                            <span
+                              className="truncate text-[11px] leading-tight text-muted"
+                              title={entry.desc}
+                            >
+                              {entry.desc}
+                            </span>
                           </div>
                         </td>
+                        <td className="text-dim">
+                          {CAP_CATEGORY_LABEL[entry.category] ?? entry.category}
+                        </td>
+                        <td>
+                          <div
+                            className="inline-flex items-center gap-0.5 rounded-[8px] bg-sunken p-0.5"
+                            role="group"
+                            aria-label={`${entry.key} 覆盖`}
+                          >
+                            {TRI_STATES.map((state) => {
+                              const active = entry.state === state;
+                              const activeColor =
+                                state === "allow"
+                                  ? "text-ok"
+                                  : state === "deny"
+                                    ? "text-danger"
+                                    : "text-water-6";
+                              return (
+                                <button
+                                  key={state}
+                                  type="button"
+                                  aria-pressed={active}
+                                  disabled={busy}
+                                  onClick={() => void applyState(entry, state)}
+                                  className={`h-6 rounded-[6px] px-2 text-[12px] transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+                                    active
+                                      ? `bg-card font-medium shadow-[0_1px_2px_rgba(32,49,55,0.07)] ${activeColor}`
+                                      : "text-muted hover:text-ink"
+                                  }`}
+                                >
+                                  {CAP_STATE_LABEL[state]}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </td>
+                        <td>
+                          <span className={entry.source ? "text-body" : "text-muted"}>
+                            {sourceLabel(entry)}
+                          </span>
+                        </td>
+                        <td>
+                          <Tag tone={entry.effective ? "ok" : "danger"}>
+                            {entry.effective ? "允许" : "拒绝"}
+                          </Tag>
+                        </td>
+                        <td>
+                          {entry.state === "default" ? (
+                            <span className="text-muted">—</span>
+                          ) : (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              disabled={busy}
+                              onClick={() => void applyState(entry, "default")}
+                            >
+                              清除覆盖
+                            </Button>
+                          )}
+                        </td>
                       </tr>
-                    ))}
-                  </Fragment>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
+                    );
+                  })}
+                </Fragment>
+              ))
+            )}
+          </tbody>
+        </table>
       </div>
     </Card>
   );

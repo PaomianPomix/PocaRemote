@@ -1,9 +1,19 @@
-// 服务管理 · 审计：读取最近 N 条，前端筛选 + 分页（服务端审计 API 只有 limit，没有 offset）。
+// 服务管理 · 审计：最近 N 条 → 动作/操作者/目标筛选 → 客户端分页（服务端审计 API 只有 limit）。
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { Refresh } from "iconoir-react";
 import type { AdminAuditRow } from "../../lib/types";
 import { adminErrorMessage, useAdmin } from "../../lib/admin";
-import { Button, Card, CardHead, Segmented, INPUT_CLASS } from "../../components/ui";
-import { InlineError, TD_CLASS, TH_CLASS, TableEmptyRow, fmtUnix } from "./parts";
+import {
+  Button,
+  Card,
+  CardHead,
+  IconButton,
+  INPUT_CLASS,
+  Segmented,
+  Tag,
+  type Tone,
+} from "../../components/ui";
+import { InlineError, TableEmptyRow, fmtUnixClock } from "./parts";
 
 const LIMITS = [
   { value: "50", label: "50" },
@@ -13,6 +23,22 @@ const LIMITS = [
 ] as const;
 
 const PAGE_SIZE = 20;
+
+/** 审计记录只落成功动作；动作名带 fail / error 的记为失败。 */
+function auditResult(row: AdminAuditRow): { label: string; tone: Tone } {
+  const action = (row.action ?? "").toLowerCase();
+  if (action.includes("fail") || action.includes("error")) return { label: "失败", tone: "danger" };
+  return { label: "成功", tone: "ok" };
+}
+
+function detailText(detail: unknown): string {
+  if (detail == null) return "—";
+  try {
+    return JSON.stringify(detail);
+  } catch {
+    return "—";
+  }
+}
 
 export function AuditPanel() {
   const { api } = useAdmin();
@@ -60,101 +86,130 @@ export function AuditPanel() {
   const visible = filtered.slice(currentPage * PAGE_SIZE, currentPage * PAGE_SIZE + PAGE_SIZE);
 
   return (
-    <Card>
+    <Card className="c12 rise d1">
       <CardHead
         title="审计"
-        meta={loading ? "加载中…" : `${filtered.length} 条${filtered.length !== rows.length ? ` / 共 ${rows.length}` : ""}`}
+        meta={
+          loading ? (
+            "加载中…"
+          ) : (
+            <>
+              <span className="num">{filtered.length}</span>
+              {filtered.length !== rows.length ? (
+                <>
+                  {" / "}
+                  <span className="num">{rows.length}</span>
+                </>
+              ) : null}
+            </>
+          )
+        }
         extra={
           <>
-            <Segmented<string>
-              value={limit}
-              onChange={setLimit}
-              options={LIMITS.map((item) => ({ value: item.value, label: item.label }))}
+            <Segmented<string> value={limit} onChange={setLimit} options={LIMITS.map((item) => ({ ...item }))} />
+            <IconButton
+              label="刷新"
+              icon={<Refresh className="size-4" />}
+              disabled={loading}
+              onClick={() => void load()}
             />
-            <Button size="sm" variant="secondary" onClick={() => void load()} disabled={loading}>
-              刷新
-            </Button>
           </>
         }
       />
-      <div className="px-4 pb-3">
-        <div className="mb-2 flex flex-wrap items-center gap-2">
-          <input
-            className={`${INPUT_CLASS} h-7 w-40 text-[12px]`}
-            placeholder="筛选动作（如 user.）"
-            value={actionFilter}
-            onChange={(event) => {
-              setActionFilter(event.target.value);
-              setPage(0);
-            }}
-          />
-          <input
-            className={`${INPUT_CLASS} h-7 w-48 text-[12px]`}
-            placeholder="搜索操作者 / 目标"
-            value={keyword}
-            onChange={(event) => {
-              setKeyword(event.target.value);
-              setPage(0);
-            }}
-          />
-          <span className="num ml-auto text-[11px] text-muted">
-            第 {currentPage + 1} / {pageCount} 页 · 每页 {PAGE_SIZE}
-          </span>
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={currentPage <= 0}
-            onClick={() => setPage((value) => Math.max(0, value - 1))}
-          >
-            上一页
-          </Button>
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={currentPage >= pageCount - 1}
-            onClick={() => setPage((value) => Math.min(pageCount - 1, value + 1))}
-          >
-            下一页
-          </Button>
-        </div>
-        <InlineError message={error} />
-        <div className="mt-1 overflow-x-auto">
-          <table className="w-full min-w-[760px] border-collapse">
-            <thead>
-              <tr>
-                <th className={TH_CLASS}>时间</th>
-                <th className={TH_CLASS}>操作者</th>
-                <th className={TH_CLASS}>动作</th>
-                <th className={TH_CLASS}>目标</th>
-                <th className={TH_CLASS}>详情</th>
-              </tr>
-            </thead>
-            <tbody>
-              {visible.length === 0 ? (
-                <TableEmptyRow colSpan={5} />
-              ) : (
-                visible.map((row) => (
-                  <tr key={row.id} className="transition-colors hover:bg-subtle">
-                    <td className={`${TD_CLASS} num whitespace-nowrap`}>{fmtUnix(row.ts)}</td>
-                    <td className={TD_CLASS}>
-                      {row.actor_name ? row.actor_name : <span className="text-muted">系统</span>}
+      <InlineError message={error} />
+      <div className="flex flex-wrap items-center gap-2">
+        <input
+          className={`${INPUT_CLASS} h-7 w-40 text-[12px]`}
+          placeholder="筛选动作（如 user.）"
+          value={actionFilter}
+          onChange={(event) => {
+            setActionFilter(event.target.value);
+            setPage(0);
+          }}
+        />
+        <input
+          className={`${INPUT_CLASS} h-7 w-48 text-[12px]`}
+          placeholder="搜索操作者 / 目标"
+          value={keyword}
+          onChange={(event) => {
+            setKeyword(event.target.value);
+            setPage(0);
+          }}
+        />
+        <span className="num ml-auto text-[11px] text-muted">
+          第 {currentPage + 1} / {pageCount} 页
+        </span>
+        <Button
+          size="sm"
+          disabled={currentPage <= 0}
+          onClick={() => setPage((value) => Math.max(0, value - 1))}
+        >
+          上一页
+        </Button>
+        <Button
+          size="sm"
+          disabled={currentPage >= pageCount - 1}
+          onClick={() => setPage((value) => Math.min(pageCount - 1, value + 1))}
+        >
+          下一页
+        </Button>
+      </div>
+      <div className="overflow-x-auto">
+        <table className="tbl">
+          <thead>
+            <tr>
+              <th>时间</th>
+              <th>操作者</th>
+              <th>动作</th>
+              <th>目标</th>
+              <th>结果</th>
+              <th className="text-left">详情</th>
+            </tr>
+          </thead>
+          <tbody>
+            {visible.length === 0 ? (
+              <TableEmptyRow colSpan={6} />
+            ) : (
+              visible.map((row) => {
+                const result = auditResult(row);
+                const detail = detailText(row.detail);
+                return (
+                  <tr key={row.id} data-tone={result.tone}>
+                    <td>
+                      <span className="mono num text-[12px] text-dim">{fmtUnixClock(row.ts)}</span>
                     </td>
-                    <td className={`${TD_CLASS} font-mono text-[11px]`}>{row.action ?? "—"}</td>
-                    <td className={`${TD_CLASS} max-w-[220px] truncate`} title={row.target ?? ""}>
-                      {row.target ?? "—"}
+                    <td>
+                      {row.actor_name ? (
+                        row.actor_name
+                      ) : (
+                        <span className="text-muted">系统</span>
+                      )}
                     </td>
-                    <td
-                      className={`${TD_CLASS} max-w-[240px] truncate font-mono text-[10px] text-muted`}
-                      title={row.detail == null ? "" : JSON.stringify(row.detail)}
-                    >
-                      {row.detail == null ? "—" : JSON.stringify(row.detail)}
+                    <td>
+                      <span className="mono text-[12px] text-body">{row.action ?? "—"}</span>
+                    </td>
+                    <td>
+                      <span className="block max-w-[180px] truncate" title={row.target ?? ""}>
+                        {row.target ?? "—"}
+                      </span>
+                    </td>
+                    <td>
+                      <Tag tone={result.tone}>{result.label}</Tag>
+                    </td>
+                    <td className="text-left">
+                      <span
+                        className="block max-w-[220px] truncate font-mono text-[10px] text-muted"
+                        title={detail}
+                      >
+                        {detail}
+                      </span>
                     </td>
                   </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
+                );
+              })
+            )}
+          </tbody>
+        </table>
       </div>
     </Card>
   );

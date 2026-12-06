@@ -2,11 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { Check, Lock } from "iconoir-react";
 import { useConsole } from "../lib/store";
-import type {
-  ConsoleSettings,
-  DriverSourceMode,
-  EnrollResult,
-} from "../lib/types";
+import type { ConsoleSettings, DriverSourceMode, EnrollResult } from "../lib/types";
 import {
   DRIVER_SOURCE_OPTIONS,
   driverMirrorError,
@@ -15,16 +11,18 @@ import {
 import {
   Button,
   Card,
+  CardFoot,
   CardHead,
   Field,
   INPUT_CLASS,
+  phaseLabel,
+  phaseTone,
   Segmented,
   StatusDot,
   Tag,
   Toggle,
-  phaseLabel,
-  phaseTone,
 } from "../components/ui";
+import { DetailRow } from "../components/PageParts";
 
 interface FormState {
   serverUrl: string;
@@ -66,12 +64,7 @@ const URL_ERROR = "https · 无 query/userinfo";
 function urlError(value: string): string | null {
   try {
     const url = new URL(value);
-    if (
-      url.protocol !== "https:" ||
-      url.username ||
-      url.password ||
-      url.search
-    ) {
+    if (url.protocol !== "https:" || url.username || url.password || url.search) {
       return URL_ERROR;
     }
     return null;
@@ -82,12 +75,7 @@ function urlError(value: string): string | null {
 
 function portError(value: string, min: number, max: number): string | null {
   const parsed = Number(value);
-  if (
-    value.trim() === "" ||
-    !Number.isInteger(parsed) ||
-    parsed < min ||
-    parsed > max
-  ) {
+  if (value.trim() === "" || !Number.isInteger(parsed) || parsed < min || parsed > max) {
     return `${min}–${max}`;
   }
   return null;
@@ -165,27 +153,20 @@ export function SettingsPage() {
 
   const urlInvalid = urlError(form.serverUrl);
   const streamInvalid = portError(form.port, STREAM_PORT_MIN, STREAM_PORT_MAX);
-  const consoleInvalid = portError(
-    form.consolePort,
-    CONSOLE_PORT_MIN,
-    CONSOLE_PORT_MAX,
-  );
+  const consoleInvalid = portError(form.consolePort, CONSOLE_PORT_MIN, CONSOLE_PORT_MAX);
   const mirrorInvalid = driverMirrorError(form.driverMirror);
-  const mirrorBlocksSave =
-    form.driverSource === "mirror" && mirrorInvalid !== null;
-  const invalid = Boolean(
-    urlInvalid || streamInvalid || consoleInvalid || mirrorBlocksSave,
-  );
+  const mirrorBlocksSave = form.driverSource === "mirror" && mirrorInvalid !== null;
+  const invalid = Boolean(urlInvalid || streamInvalid || consoleInvalid || mirrorBlocksSave);
   const actionError = saveError ?? loadError;
   const driverSourceError =
-    saveErrorCode === "invalid_driver_source" ||
-    saveErrorCode === "invalid_driver_mirror"
+    saveErrorCode === "invalid_driver_source" || saveErrorCode === "invalid_driver_mirror"
       ? saveError
       : null;
-  const defaultMirrorName = defaultMirror?.name ?? "gh-proxy.com";
   const defaultMirrorUrl = defaultMirror?.url
     ? defaultMirror.url.replace("{url}", "")
     : "https://gh-proxy.com/";
+  const sourceLabel =
+    form.driverSource === "mirror" ? "镜像" : form.driverSource === "direct" ? "直连" : "自动";
 
   const setField = (patch: Partial<FormState>) =>
     setForm((prev) => ({ ...prev, ...patch }));
@@ -296,10 +277,13 @@ export function SettingsPage() {
   };
 
   const inputClass = `${INPUT_CLASS} disabled:cursor-not-allowed disabled:opacity-60`;
+  const numberClass = `${inputClass} num`;
+  const pathClass = `${inputClass} mono`;
 
   return (
-    <form className="grid grid-cols-12 gap-3" onSubmit={onSubmit} noValidate>
-      <Card className="col-span-12">
+    <form className="bento" onSubmit={onSubmit} noValidate>
+      {/* 账号服务：未登记表单 / 已登记只读身份 */}
+      <Card className="c6 rise" tone={enrolled ? "ok" : "idle"}>
         <CardHead
           title="账号服务"
           extra={
@@ -308,109 +292,86 @@ export function SettingsPage() {
                 <StatusDot tone="ok" />
                 <span className="text-[11px] text-dim">已登记</span>
               </span>
-            ) : null
+            ) : undefined
           }
         />
+
         {enrolled ? (
-          <div className="grid grid-cols-1 gap-3 px-4 pb-4 sm:grid-cols-6">
-            <div className="sm:col-span-3">
-              <Field label="服务端地址">
-                <input className={inputClass} value={form.serverUrl} disabled placeholder="—" />
-              </Field>
-            </div>
-            <div className="sm:col-span-3">
-              <Field label="设备名称">
-                <input className={inputClass} value={form.deviceName} disabled placeholder="—" />
-              </Field>
-            </div>
-            <div className="sm:col-span-4">
-              <Field label="设备 ID">
+          <div className="flex flex-col">
+            <DetailRow label="服务">
+              <span className="mono">{enrolled.service ?? form.serverUrl ?? "—"}</span>
+            </DetailRow>
+            <DetailRow label="设备名">{enrolled.name ?? form.deviceName ?? "—"}</DetailRow>
+            <DetailRow label="设备 ID">
+              <span className="mono">{enrolled.deviceId}</span>
+            </DetailRow>
+            <DetailRow label="状态">
+              <span className="inline-flex items-center gap-1.5">
+                <StatusDot tone={phaseTone(state?.host.phase ?? "idle")} />
+                <span className={`text-[12px] ${phaseTone(state?.host.phase ?? "idle") === "idle" ? "text-body" : ""}`}>
+                  {phaseLabel(state?.host.phase ?? "idle")}
+                </span>
+              </span>
+            </DetailRow>
+          </div>
+        ) : (
+          <div className="flex flex-col gap-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <Field
+                label="服务端地址"
+                error={touched.serverUrl ? (urlInvalid ?? undefined) : undefined}
+              >
                 <input
-                  className={`${inputClass} num font-mono`}
-                  value={enrolled.deviceId}
-                  disabled
+                  className={inputClass}
+                  type="url"
+                  value={form.serverUrl}
+                  disabled={!loaded}
+                  spellCheck={false}
+                  autoComplete="off"
                   placeholder="—"
+                  onChange={(event) => {
+                    setField({ serverUrl: event.target.value });
+                    touch("serverUrl");
+                  }}
+                />
+              </Field>
+              <Field label="设备名称">
+                <input
+                  className={inputClass}
+                  type="text"
+                  value={form.deviceName}
+                  disabled={!loaded}
+                  spellCheck={false}
+                  autoComplete="off"
+                  placeholder="—"
+                  onChange={(event) => setField({ deviceName: event.target.value })}
+                />
+              </Field>
+              <Field label="账号">
+                <input
+                  className={inputClass}
+                  type="text"
+                  value={form.account}
+                  disabled={!loaded}
+                  spellCheck={false}
+                  autoComplete="username"
+                  placeholder="—"
+                  onChange={(event) => setField({ account: event.target.value })}
+                />
+              </Field>
+              <Field label="密码">
+                <input
+                  className={inputClass}
+                  type="password"
+                  value={form.password}
+                  disabled={!loaded}
+                  autoComplete="current-password"
+                  placeholder="—"
+                  onChange={(event) => setField({ password: event.target.value })}
                 />
               </Field>
             </div>
-            <div className="sm:col-span-2">
-              <span className="mb-1.5 flex items-baseline justify-between gap-3">
-                <span className="text-[12px] font-medium text-body">状态</span>
-              </span>
-              <div className="flex h-9 items-center gap-2 rounded-control bg-subtle px-3">
-                <StatusDot tone={phaseTone(state?.host.phase ?? "idle")} />
-                <span className="truncate text-[12px] text-body">
-                  {phaseLabel(state?.host.phase ?? "idle")}
-                </span>
-              </div>
-            </div>
-          </div>
-        ) : (
-          <div className="flex flex-col gap-3 px-4 pb-4">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-6">
-              <div className="sm:col-span-3">
-                <Field
-                  label="服务端地址"
-                  error={touched.serverUrl ? (urlInvalid ?? undefined) : undefined}
-                >
-                  <input
-                    className={inputClass}
-                    type="url"
-                    value={form.serverUrl}
-                    disabled={!loaded}
-                    spellCheck={false}
-                    autoComplete="off"
-                    placeholder="—"
-                    onChange={(event) => {
-                      setField({ serverUrl: event.target.value });
-                      touch("serverUrl");
-                    }}
-                  />
-                </Field>
-              </div>
-              <div className="sm:col-span-3">
-                <Field label="设备名称">
-                  <input
-                    className={inputClass}
-                    type="text"
-                    value={form.deviceName}
-                    disabled={!loaded}
-                    spellCheck={false}
-                    autoComplete="off"
-                    placeholder="—"
-                    onChange={(event) => setField({ deviceName: event.target.value })}
-                  />
-                </Field>
-              </div>
-              <div className="sm:col-span-3">
-                <Field label="账号">
-                  <input
-                    className={inputClass}
-                    type="text"
-                    value={form.account}
-                    disabled={!loaded}
-                    spellCheck={false}
-                    autoComplete="username"
-                    placeholder="—"
-                    onChange={(event) => setField({ account: event.target.value })}
-                  />
-                </Field>
-              </div>
-              <div className="sm:col-span-3">
-                <Field label="密码">
-                  <input
-                    className={inputClass}
-                    type="password"
-                    value={form.password}
-                    disabled={!loaded}
-                    autoComplete="current-password"
-                    placeholder="—"
-                    onChange={(event) => setField({ password: event.target.value })}
-                  />
-                </Field>
-              </div>
-            </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Button
                 variant="primary"
                 icon={<Lock className="size-3.5" strokeWidth={1.6} />}
@@ -430,15 +391,20 @@ export function SettingsPage() {
         )}
       </Card>
 
-      <Card className="col-span-12 lg:col-span-4">
-        <CardHead title="串流" />
-        <div className="px-4 pb-4">
-          <Field
-            label="串流端口"
-            error={touched.port ? (streamInvalid ?? undefined) : undefined}
-          >
+      {/* 串流：端口 / 音频接管 */}
+      <Card className="c6 rise d1">
+        <CardHead
+          title="串流"
+          extra={
+            <Tag tone={form.audioTakeover ? "busy" : "ok"}>
+              {form.audioTakeover ? "接管" : "保留本机"}
+            </Tag>
+          }
+        />
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <Field label="串流端口" error={touched.port ? (streamInvalid ?? undefined) : undefined}>
             <input
-              className={inputClass}
+              className={numberClass}
               type="number"
               inputMode="numeric"
               min={STREAM_PORT_MIN}
@@ -452,128 +418,110 @@ export function SettingsPage() {
               }}
             />
           </Field>
-
-          <div className="mt-3 flex items-center justify-between gap-3 border-t border-hairline pt-3">
-            <div className="min-w-0">
-              <span className="flex items-center gap-2 text-[12px] font-medium text-body">
-                音频接管
-                <Tag tone={form.audioTakeover ? "busy" : "ok"}>
-                  {form.audioTakeover ? "接管" : "保留本机"}
-                </Tag>
-              </span>
-              <span className="mt-0.5 block text-[11px] leading-4 text-muted">
-                关闭后保留本机扬声器输出 · 下次串流生效
-              </span>
+          <div className="flex flex-col justify-end gap-1">
+            <div className="switch-row border-t border-hairline pt-2 sm:border-t-0 sm:pt-0">
+              <span className="name">音频接管</span>
+              <Toggle
+                checked={form.audioTakeover}
+                onChange={(next) => setField({ audioTakeover: next })}
+                label="音频接管"
+                disabled={!loaded}
+              />
             </div>
-            <Toggle
-              checked={form.audioTakeover}
-              onChange={(next) => setField({ audioTakeover: next })}
-              label="音频接管"
-              disabled={!loaded}
-            />
+            <span className="caption muted">关闭后保留本机扬声器输出 · 下次串流生效</span>
           </div>
         </div>
       </Card>
 
-      <Card className="col-span-12 lg:col-span-8">
+      {/* 控制台：端口 / 二进制目录 */}
+      <Card className="c4 rise d2">
         <CardHead title="控制台" />
-        <div className="flex flex-col gap-3 px-4 pb-4">
-          <div className="w-full sm:w-1/3">
-            <Field
-              label="控制台端口"
-              error={
-                touched.consolePort ? (consoleInvalid ?? undefined) : undefined
-              }
-            >
-              <input
-                className={inputClass}
-                type="number"
-                inputMode="numeric"
-                min={CONSOLE_PORT_MIN}
-                max={CONSOLE_PORT_MAX}
-                value={form.consolePort}
-                disabled={!loaded}
-                placeholder="—"
-                onChange={(event) => {
-                  setField({ consolePort: event.target.value });
-                  touch("consolePort");
-                }}
-              />
-            </Field>
-          </div>
-          <Field label="二进制目录">
+        <Field
+          label="控制台端口"
+          error={touched.consolePort ? (consoleInvalid ?? undefined) : undefined}
+        >
+          <input
+            className={numberClass}
+            type="number"
+            inputMode="numeric"
+            min={CONSOLE_PORT_MIN}
+            max={CONSOLE_PORT_MAX}
+            value={form.consolePort}
+            disabled={!loaded}
+            placeholder="—"
+            onChange={(event) => {
+              setField({ consolePort: event.target.value });
+              touch("consolePort");
+            }}
+          />
+        </Field>
+        <Field label="二进制目录">
+          <input
+            className={pathClass}
+            type="text"
+            value={form.binDir}
+            disabled={!loaded}
+            spellCheck={false}
+            autoComplete="off"
+            placeholder="—"
+            onChange={(event) => setField({ binDir: event.target.value })}
+          />
+        </Field>
+      </Card>
+
+      {/* 驱动下载源：自动 / 直连 / 镜像 + 镜像前缀校验 */}
+      <Card className="c4 rise d3">
+        <CardHead
+          title="虚拟屏驱动下载源"
+          extra={<Tag tone={form.driverSource === "mirror" ? "busy" : "idle"}>{sourceLabel}</Tag>}
+        />
+        <Segmented<DriverSourceMode>
+          stretch
+          value={form.driverSource}
+          options={DRIVER_SOURCE_OPTIONS}
+          disabled={!loaded}
+          onChange={(next) => setField({ driverSource: next })}
+        />
+        {form.driverSource === "mirror" ? (
+          <Field
+            label="自定义镜像前缀"
+            hint="http/https · 可选"
+            error={touched.driverMirror ? (mirrorInvalid ?? undefined) : undefined}
+          >
             <input
-              className={inputClass}
-              type="text"
-              value={form.binDir}
+              className={`${inputClass} mono`}
+              type="url"
+              value={form.driverMirror}
               disabled={!loaded}
               spellCheck={false}
               autoComplete="off"
-              placeholder="—"
-              onChange={(event) => setField({ binDir: event.target.value })}
+              placeholder={defaultMirrorUrl}
+              onChange={(event) => {
+                setField({ driverMirror: event.target.value });
+                touch("driverMirror");
+              }}
             />
           </Field>
-        </div>
-      </Card>
-
-      <Card className="col-span-12">
-        <CardHead title="虚拟屏驱动下载源" />
-        <div className="flex flex-col gap-3 px-4 pb-4">
-          <div className="flex flex-wrap items-center gap-3">
-            <Segmented<DriverSourceMode>
-              value={form.driverSource}
-              options={DRIVER_SOURCE_OPTIONS}
-              disabled={!loaded}
-              onChange={(next) => setField({ driverSource: next })}
-            />
-            <span className="num min-w-0 truncate text-[11px] text-muted">
-              {form.driverSource === "mirror"
-                ? form.driverMirror.trim() || `默认 ${defaultMirrorName}`
-                : form.driverSource === "direct"
-                  ? "GitHub"
-                  : "自动选择"}
-            </span>
+        ) : (
+          <div className="num mono truncate text-[11px] text-muted">
+            {form.driverSource === "direct" ? "GitHub" : "自动选择"}
           </div>
-          {form.driverSource === "mirror" ? (
-            <div className="w-full sm:w-1/2">
-              <Field
-                label="自定义镜像前缀"
-                hint="http/https · 可选"
-                error={
-                  touched.driverMirror ? (mirrorInvalid ?? undefined) : undefined
-                }
-              >
-                <input
-                  className={inputClass}
-                  type="url"
-                  value={form.driverMirror}
-                  disabled={!loaded}
-                  spellCheck={false}
-                  autoComplete="off"
-                  placeholder={defaultMirrorUrl}
-                  onChange={(event) => {
-                    setField({ driverMirror: event.target.value });
-                    touch("driverMirror");
-                  }}
-                />
-              </Field>
-            </div>
-          ) : null}
-          {driverSourceError ? (
-            <span className="text-[11px] text-danger">{driverSourceError}</span>
-          ) : null}
-        </div>
+        )}
+        {driverSourceError ? <div className="inline-err">{driverSourceError}</div> : null}
       </Card>
 
-      <Card className="col-span-12">
-        <CardHead title="启动" />
-        <div className="flex items-center justify-between gap-3 px-4 pb-4">
-          <span className="flex items-center gap-2 text-[12px] font-medium text-body">
-            开机自启
+      {/* 开机自启 + 保存 */}
+      <Card className="c4 rise d4">
+        <CardHead
+          title="开机自启"
+          extra={
             <Tag tone={autoStartActive ? "ok" : "idle"}>
               {autoStartActive ? "已注册" : "未注册"}
             </Tag>
-          </span>
+          }
+        />
+        <div className="switch-row">
+          <span className="name">随 Windows 启动</span>
           <Toggle
             checked={form.autoStart}
             onChange={(next) => setField({ autoStart: next })}
@@ -581,19 +529,16 @@ export function SettingsPage() {
             disabled={!loaded}
           />
         </div>
-        <div className="flex items-center justify-between gap-3 border-t border-hairline px-4 py-3">
-          <div className="min-w-0">
+        <CardFoot>
+          <span className="min-w-0 flex-1 truncate">
             {saved ? (
               <Tag tone="ok">已保存</Tag>
             ) : actionError ? (
-              <span
-                className="block truncate text-[11px] text-danger"
-                title={actionError}
-              >
+              <span className="text-[11px] text-danger" title={actionError}>
                 {actionError}
               </span>
             ) : null}
-          </div>
+          </span>
           <Button
             type="submit"
             variant="primary"
@@ -603,7 +548,7 @@ export function SettingsPage() {
           >
             保存
           </Button>
-        </div>
+        </CardFoot>
       </Card>
     </form>
   );

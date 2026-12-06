@@ -27,11 +27,11 @@ $script:LogFile = Join-Path $script:DataDir 'tray.log'
 $script:PidFile = Join-Path $script:DataDir 'tray.pid'
 $script:ConsolePidFile = Join-Path $script:DataDir 'console.pid'
 $script:ToneColors = @{
-    ok     = '#237A67'
-    busy   = '#6FC0D1'
-    warn   = '#9A6418'
-    danger = '#B2433B'
-    idle   = '#93A9B3'
+    ok     = '#2B7365'
+    busy   = '#6CA6BC'
+    warn   = '#7C561D'
+    danger = '#993833'
+    idle   = '#73848C'
 }
 $script:Icons = @{}
 $script:TrayBrandImage = $null

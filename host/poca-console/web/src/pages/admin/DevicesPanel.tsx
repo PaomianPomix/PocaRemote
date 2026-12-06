@@ -1,16 +1,19 @@
-// 服务管理 · 设备：列表（含待审批）/ 审批 / 撤销 / 删除。
+// 服务管理 · 设备：列表（含待审批筛选）/ 批准 / 撤销 / 移除。
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { Refresh } from "iconoir-react";
 import type { AdminDevice } from "../../lib/types";
 import { adminErrorMessage, useAdmin } from "../../lib/admin";
-import { Button, Card, CardHead, Segmented, Tag } from "../../components/ui";
 import {
-  InlineError,
-  TD_CLASS,
-  TH_CLASS,
-  TableEmptyRow,
-  TwoStepButton,
-  fmtUnixAgo,
-} from "./parts";
+  Button,
+  Card,
+  CardHead,
+  IconButton,
+  Segmented,
+  StatusDot,
+  Tag,
+  type Tone,
+} from "../../components/ui";
+import { InlineError, TableEmptyRow, TwoStepButton, fmtUnix, fmtUnixAgo } from "./parts";
 
 type DeviceFilter = "all" | "pending" | "approved";
 
@@ -19,6 +22,11 @@ const FILTERS: { value: DeviceFilter; label: string }[] = [
   { value: "pending", label: "待审批" },
   { value: "approved", label: "已授权" },
 ];
+
+function deviceTone(device: AdminDevice): Tone {
+  if (!device.approved) return "warn";
+  return device.online ? "ok" : "idle";
+}
 
 export function DevicesPanel() {
   const { api } = useAdmin();
@@ -66,60 +74,86 @@ export function DevicesPanel() {
   };
 
   return (
-    <Card>
+    <Card className="c12 rise d1">
       <CardHead
-        title="被控设备"
-        meta={loading ? "加载中…" : `${devices.length} 台 · 待审批 ${pendingCount}`}
+        title="设备"
+        meta={
+          loading ? (
+            "加载中…"
+          ) : (
+            <>
+              <span className="num">{devices.length}</span> 台 · 待审批{" "}
+              <span className="num">{pendingCount}</span>
+            </>
+          )
+        }
         extra={
           <>
             <Segmented<DeviceFilter> value={filter} onChange={setFilter} options={FILTERS} />
-            <Button size="sm" variant="secondary" onClick={() => void load()} disabled={loading}>
-              刷新
-            </Button>
+            <IconButton
+              label="刷新"
+              icon={<Refresh className="size-4" />}
+              disabled={loading}
+              onClick={() => void load()}
+            />
           </>
         }
       />
-      <div className="px-4 pb-3">
-        <InlineError message={error} />
-        <div className="mt-1 overflow-x-auto">
-          <table className="w-full min-w-[760px] border-collapse">
-            <thead>
-              <tr>
-                <th className={TH_CLASS}>设备</th>
-                <th className={TH_CLASS}>所有者</th>
-                <th className={TH_CLASS}>平台</th>
-                <th className={TH_CLASS}>在线</th>
-                <th className={TH_CLASS}>授权</th>
-                <th className={TH_CLASS}>最近在线</th>
-                <th className={TH_CLASS}>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              {visible.length === 0 ? (
-                <TableEmptyRow colSpan={7} />
-              ) : (
-                visible.map((device) => (
-                  <tr key={device.id} className="transition-colors hover:bg-subtle">
-                    <td className={TD_CLASS}>
-                      <div className="flex items-baseline gap-1.5">
-                        <span className="font-medium text-ink">{device.name ?? "—"}</span>
-                        <span className="num text-[10px] text-muted">#{device.id}</span>
+      <InlineError message={error} />
+      <div className="overflow-x-auto">
+        <table className="tbl">
+          <thead>
+            <tr>
+              <th>设备</th>
+              <th>平台</th>
+              <th>归属</th>
+              <th>状态</th>
+              <th>登记</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            {visible.length === 0 ? (
+              <TableEmptyRow colSpan={6} />
+            ) : (
+              visible.map((device) => {
+                const tone = deviceTone(device);
+                return (
+                  <tr key={device.id} data-tone={tone}>
+                    <td>
+                      <div className="flex flex-col gap-0.5">
+                        <span className="rowdot">
+                          <StatusDot tone={tone} pulse={device.online} />
+                          <span className="lead" title={`最近在线 ${fmtUnixAgo(device.last_seen_at)}`}>
+                            {device.name ?? "—"}
+                          </span>
+                        </span>
+                        <span className="mono pl-[14px] text-[10px] text-muted">
+                          {device.agent_version ?? "—"}
+                        </span>
                       </div>
-                      <div className="mt-0.5 font-mono text-[10px] text-muted">
-                        {device.agent_version ?? "—"}
-                      </div>
                     </td>
-                    <td className={TD_CLASS}>{device.owner_name ?? "—"}</td>
-                    <td className={TD_CLASS}>{device.platform ?? "—"}</td>
-                    <td className={TD_CLASS}>
-                      {device.online ? <Tag tone="ok">在线</Tag> : <Tag tone="idle">离线</Tag>}
+                    <td className="text-dim">{device.platform ?? "—"}</td>
+                    <td>{device.owner_name ?? "—"}</td>
+                    <td>
+                      {device.approved ? (
+                        <span className="inline-flex items-center gap-1.5">
+                          <Tag tone={device.online ? "ok" : "idle"}>
+                            {device.online ? "在线" : "离线"}
+                          </Tag>
+                          <Tag tone="ok">已授权</Tag>
+                        </span>
+                      ) : (
+                        <Tag tone="warn">待审批</Tag>
+                      )}
                     </td>
-                    <td className={TD_CLASS}>
-                      {device.approved ? <Tag tone="ok">已授权</Tag> : <Tag tone="warn">待审批 / 已撤销</Tag>}
+                    <td>
+                      <span className="mono num text-[12px] text-dim">
+                        {fmtUnix(device.created_at, true)}
+                      </span>
                     </td>
-                    <td className={TD_CLASS}>{fmtUnixAgo(device.last_seen_at)}</td>
-                    <td className={TD_CLASS}>
-                      <div className="flex flex-wrap items-center gap-1.5">
+                    <td>
+                      <div className="flex items-center justify-end gap-1.5">
                         {device.approved ? (
                           <TwoStepButton
                             label="撤销"
@@ -134,12 +168,12 @@ export function DevicesPanel() {
                             disabled={busyId === device.id}
                             onClick={() => void run(device.id, () => api.approveDevice(device.id))}
                           >
-                            审批通过
+                            批准
                           </Button>
                         )}
                         <TwoStepButton
-                          label="删除"
-                          confirmLabel="确认删除"
+                          label="移除"
+                          confirmLabel="确认移除"
                           tone="danger"
                           disabled={busyId === device.id}
                           onConfirm={() => void run(device.id, () => api.deleteDevice(device.id))}
@@ -147,11 +181,11 @@ export function DevicesPanel() {
                       </div>
                     </td>
                   </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
+                );
+              })
+            )}
+          </tbody>
+        </table>
       </div>
     </Card>
   );

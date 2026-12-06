@@ -1,22 +1,28 @@
 // 视觉 QA：对控制台各路由截图（开发用，不在产品运行时加载）。
 // 用法：node scripts/shot.mjs <baseUrl> <outDir> [routes...]
+//       SHOT_W=1280 SHOT_H=800 node scripts/shot.mjs <baseUrl> <outDir>
 import { mkdir } from "node:fs/promises";
 import { chromium } from "playwright";
 
 const base = process.argv[2] ?? "http://127.0.0.1:5173";
 const outDir = process.argv[3] ?? "shots";
 const routes = process.argv.slice(4);
+const width = Number(process.env.SHOT_W ?? 1440);
+const height = Number(process.env.SHOT_H ?? 900);
 const targets =
   routes.length > 0
     ? routes
     : [
         "?demo=online#/overview",
+        "?demo=idle#/overview",
         "?demo=session#/session",
+        "?demo=idle#/session",
         "?demo=session#/display",
-        "?demo=online#/network",
+        "?demo=session&driver=staged#/display",
+        "?demo=idle&driver=not-installed#/display",
+        "?demo=session#/network",
         "?demo=session#/logs?source=agent",
         "?demo=idle#/settings",
-        "?demo=idle#/overview",
       ];
 
 const slug = (t) =>
@@ -31,7 +37,7 @@ const browser = await chromium.launch(
     : { channel: process.env.SHOT_BROWSER ?? "msedge" },
 );
 const page = await browser.newPage({
-  viewport: { width: 1440, height: 900 },
+  viewport: { width, height },
   deviceScaleFactor: 2,
   locale: "zh-CN",
 });

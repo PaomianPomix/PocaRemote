@@ -66,7 +66,8 @@ async function visibleButtonCount(name) {
 }
 
 async function driverCard() {
-  const heading = page.getByRole("heading", { name: "虚拟屏驱动", exact: true });
+  // Bento 卡片标题（h2.card-title）内含可选的版本 meta，因此按名字前缀匹配而非 exact。
+  const heading = page.getByRole("heading", { name: /虚拟屏驱动/ });
   if (!(await heading.count())) throw new Error("未找到「虚拟屏驱动」卡片");
   return page.locator("main section").filter({ has: heading }).first();
 }

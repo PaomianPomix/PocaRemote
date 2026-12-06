@@ -1,0 +1,940 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PocaRemote · 被控端控制台</title>
+<link rel="stylesheet" href="tokens.css">
+<script src="icons.js"></script>
+<style>
+  body { height: 100vh; overflow: hidden; }
+  .page { height: 100%; }
+  [data-route] { height: 100%; }
+  .content { display: flex; flex-direction: column; }
+  .content > [data-route] { flex: 1; min-height: 0; }
+  .content > [data-route][hidden] { display: none; }
+  .bento { padding-bottom: 4px; }
+
+  /* 概览：主状态卡 */
+  .status-main { display: flex; align-items: flex-start; gap: 20px; }
+  .status-main .state { flex: 1; min-width: 0; }
+  .status-main .state .display { font-size: 34px; }
+  .latency { text-align: right; flex: none; }
+  .latency .v { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.15; }
+  .latency .v .unit { font-size: 12px; font-weight: 500; opacity: 0.6; margin-left: 2px; }
+
+  .meta-strip { display: flex; gap: 28px; flex-wrap: wrap; }
+  .meta-strip .kv { flex-direction: column; align-items: flex-start; gap: 1px; }
+
+  .probe { font-family: var(--mono); font-size: 10.5px; line-height: 1.45; color: var(--muted); background: var(--subtle); border-radius: var(--r-chip); padding: 6px 8px; word-break: break-all; }
+
+  .spec-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .spec { background: var(--subtle); border-radius: var(--r-control); padding: 8px 10px; display: flex; flex-direction: column; gap: 1px; }
+  .spec .k { font-size: 11px; color: var(--muted); }
+  .spec .v { font-size: 13px; font-weight: 500; color: var(--ink); font-variant-numeric: tabular-nums; }
+
+  .metric-card { justify-content: space-between; }
+  .metric-card .ic { color: var(--muted); }
+
+  /* 会话主卡 */
+  .sess-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 18px; }
+  .sess-grid .metric .value { font-size: 20px; }
+  .ticket { display: flex; flex-direction: column; gap: 6px; }
+  .ticket .row { display: flex; align-items: baseline; gap: 10px; padding: 0; min-height: 0; }
+  .ticket .row:hover { background: none; }
+  .ticket .t { font-family: var(--mono); font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+
+  .evidence { display: flex; flex-direction: column; gap: 6px; font-family: var(--mono); font-size: 11.5px; }
+  .evidence .ev { display: flex; gap: 10px; color: var(--body); }
+  .evidence .ev .k { color: var(--muted); width: 76px; flex: none; }
+  .evidence .ev .v { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  /* 驱动卡 */
+  .driver-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+  .adapters { display: flex; gap: 6px; flex-wrap: wrap; }
+
+  /* 日志页 */
+  .logs-page { display: flex; flex-direction: column; gap: 12px; height: 100%; }
+  .toolbar { display: flex; align-items: center; gap: 10px; flex: none; flex-wrap: wrap; }
+  .term { flex: 1; }
+
+  /* 设置 */
+  .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .form-grid .full { grid-column: span 2; }
+  .readonly-id { display: flex; flex-direction: column; gap: 8px; }
+  .readonly-id .line { display: flex; align-items: center; gap: 10px; }
+  .readonly-id .line .k { font-size: 12px; color: var(--muted); width: 64px; flex: none; }
+  .readonly-id .line .v { font-size: 13px; color: var(--ink); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  /* 服务管理 */
+  .tabs { display: flex; gap: 2px; padding: 3px; background: var(--sunken); border-radius: var(--r-control); align-self: flex-start; }
+  .tabs button { height: 30px; padding: 0 14px; border-radius: 7px; font-size: 13px; color: var(--dim); display: inline-flex; align-items: center; gap: 6px; transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease); }
+  .tabs button:hover { color: var(--ink); }
+  .tabs button[aria-pressed="true"] { background: var(--card); color: var(--water-6); font-weight: 500; box-shadow: 0 1px 2px rgba(32,49,55,0.07); }
+
+  .admin-head { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+  .admin-head .id { display: flex; align-items: center; gap: 8px; }
+  .admin-head .id .avatar { width: 30px; height: 30px; border-radius: 9px; background: var(--info-bg); color: var(--accent); display: grid; place-items: center; }
+
+  .tri { display: inline-flex; padding: 2px; background: var(--sunken); border-radius: 8px; }
+  .tri button { height: 24px; padding: 0 9px; border-radius: 6px; font-size: 12px; color: var(--muted); }
+  .tri button[aria-pressed="true"] { background: var(--card); color: var(--water-6); font-weight: 500; box-shadow: 0 1px 2px rgba(32,49,55,0.07); }
+  .tri button[data-v="deny"][aria-pressed="true"] { color: var(--danger); }
+  .tri button[data-v="allow"][aria-pressed="true"] { color: var(--ok); }
+
+  .login-card { max-width: 400px; margin: 40px auto; width: 100%; }
+
+  /* 端口表 */
+  .ports { display: flex; flex-direction: column; }
+  .ports .p { display: flex; align-items: center; gap: 10px; min-height: 38px; padding: 0 10px; border-radius: var(--r-control); }
+  .ports .p:hover { background: var(--subtle); }
+  .ports .p .n { font-family: var(--mono); font-size: 13px; font-weight: 500; color: var(--ink); width: 58px; }
+  .ports .p .d { flex: 1; font-size: 12px; color: var(--dim); }
+  .ports .p + .p { margin-top: 1px; }
+
+  .demo-bar {
+    position: fixed; right: 16px; bottom: 16px; z-index: 20;
+    display: flex; gap: 6px; padding: 6px;
+    background: var(--card); border-radius: 12px; box-shadow: var(--shadow-raised);
+    opacity: 0.32;
+    transition: opacity var(--t-base) var(--ease);
+  }
+  .demo-bar:hover { opacity: 1; }
+  .demo-bar button { height: 28px; padding: 0 10px; border-radius: 8px; font-size: 12px; color: var(--dim); }
+  .demo-bar button:hover { background: var(--sunken); color: var(--ink); }
+  .demo-bar button[aria-pressed="true"] { background: var(--info-bg); color: var(--water-6); font-weight: 500; }
+</style>
+</head>
+<body>
+
+<div class="shell" id="app">
+
+  <!-- ================= 侧栏 ================= -->
+  <aside class="side">
+    <div class="brand">
+      <div class="mark"><svg class="ic"><use href="#i-grid"/></svg></div>
+      <div>
+        <div class="name">PocaRemote</div>
+        <div class="sub">被控端控制台</div>
+      </div>
+    </div>
+
+    <button class="nav" data-nav="overview" onclick="go('overview')"><svg class="ic"><use href="#i-grid"/></svg><span class="label">概览</span></button>
+    <button class="nav" data-nav="session" onclick="go('session')"><svg class="ic"><use href="#i-session"/></svg><span class="label">会话</span><span class="badge num">86</span></button>
+    <button class="nav" data-nav="display" onclick="go('display')"><svg class="ic"><use href="#i-display"/></svg><span class="label">显示</span></button>
+    <button class="nav" data-nav="network" onclick="go('network')"><svg class="ic"><use href="#i-network"/></svg><span class="label">网络</span></button>
+    <button class="nav" data-nav="logs" onclick="go('logs')"><svg class="ic"><use href="#i-logs"/></svg><span class="label">日志</span></button>
+
+    <div class="nav-group">服务端</div>
+    <button class="nav" data-nav="admin" onclick="go('admin')"><svg class="ic"><use href="#i-shield"/></svg><span class="label">服务管理</span></button>
+    <button class="nav" data-nav="settings" onclick="go('settings')"><svg class="ic"><use href="#i-settings"/></svg><span class="label">设置</span></button>
+
+    <img class="side-mascot" src="assets/mascot.png" alt="">
+    <div class="side-foot">
+      <div class="n"><span class="dot ok live" id="foot-dot"></span><span id="foot-name">DESKTOP-EXAMPLE</span></div>
+      <div class="s mono">poca.example.org</div>
+      <div class="s mono">console 0.1.0</div>
+    </div>
+  </aside>
+
+  <!-- ================= 主区 ================= -->
+  <div class="main">
+    <header class="top">
+      <div class="crumb"><span data-crumb>概览</span><span class="dot ok live" id="crumb-dot"></span><span class="small muted" id="crumb-state">在线</span></div>
+      <span class="spacer"></span>
+      <span class="tag ok" id="top-tag"><span class="dot ok"></span>直连</span>
+      <button class="btn danger" id="top-action" onclick="toggleOnline()"><svg class="ic sm"><use href="#i-power"/></svg><span>下线</span></button>
+    </header>
+
+    <div class="content">
+
+      <!-- ============ 概览 ============ -->
+      <section data-route="overview">
+        <div class="bento">
+
+          <!-- 主状态：唯一反白卡，面积即层级 -->
+          <div class="card inverse c8 r2 rise" id="status-card">
+            <div class="card-head">
+              <span class="card-title">被控端</span>
+              <span class="muted caption mono">DESKTOP-EXAMPLE</span>
+              <span class="spacer"></span>
+              <span class="dot ok live" id="st-dot"></span>
+              <span class="caption muted mono" id="st-svc">poca.example.org 1.0.0</span>
+            </div>
+
+            <div class="status-main">
+              <div class="state">
+                <div class="display" id="st-word">在线</div>
+                <div class="small muted" style="margin-top:6px" id="st-sub">DESKTOP-EXAMPLE / 端口 47989 <span class="mono tone-ok">会话 86</span></div>
+              </div>
+              <div class="latency">
+                <div class="caption muted">服务端延迟</div>
+                <div class="v num" id="st-lat">38<span class="unit">ms</span></div>
+              </div>
+            </div>
+
+            <div class="phases" id="st-phases">
+              <div class="phase" data-state="done"><div class="track"></div><span class="name">离线</span></div>
+              <div class="phase" data-state="done"><div class="track"></div><span class="name">启动</span></div>
+              <div class="phase" data-state="active"><div class="track"></div><span class="name">在线</span></div>
+              <div class="phase"><div class="track"></div><span class="name">停止</span></div>
+            </div>
+
+            <div class="meta-strip">
+              <div class="kv"><span class="k">设备 ID</span><span class="v mono">dev_01WQ8Z…</span></div>
+              <div class="kv"><span class="k">服务端版本</span><span class="v mono">1.0.0</span></div>
+              <div class="kv"><span class="k">端到端时间</span><span class="v mono num">16:11:04</span></div>
+            </div>
+          </div>
+
+          <!-- 虚拟屏 -->
+          <div class="card c4 r2 rise d1" data-tone="ok">
+            <div class="card-head">
+              <span class="card-title">虚拟屏</span>
+              <span class="spacer"></span>
+              <button class="btn ghost sm" onclick="flash(this)"><svg class="ic sm"><use href="#i-refresh"/></svg>探测</button>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px">
+              <span class="dot ok"></span><span class="heading">就绪</span>
+              <span class="caption muted">显示器 1</span>
+            </div>
+            <div class="probe">one dedicated detached Anyuni usbmmIdd/httVDD target; attach/detach only</div>
+            <div class="seg full" style="margin-top:auto">
+              <button aria-pressed="true" onclick="BentoUI.seg(this)">物理</button>
+              <button aria-pressed="false" onclick="BentoUI.seg(this)">虚拟</button>
+              <button aria-pressed="false" onclick="BentoUI.seg(this)">隐私</button>
+            </div>
+            <div class="spec-grid">
+              <div class="spec"><span class="k">分辨率</span><span class="v">2560×1440</span></div>
+              <div class="spec"><span class="k">刷新率</span><span class="v">165 Hz</span></div>
+            </div>
+          </div>
+
+          <!-- 四个数据块 -->
+          <div class="card metric-card c3 rise d1">
+            <div class="card-head"><span class="card-title">会话</span><span class="spacer"></span><svg class="ic sm"><use href="#i-session"/></svg></div>
+            <div class="metric"><span class="value num">#86</span><span class="foot"><span class="dot ok live"></span>Pixel 8 Pro · 5G</span></div>
+          </div>
+
+          <div class="card metric-card c3 rise d2" data-tone="warn">
+            <div class="card-head"><span class="card-title">传输路径</span><span class="spacer"></span><svg class="ic sm"><use href="#i-route"/></svg></div>
+            <div class="metric"><span class="value" style="font-size:22px;color:var(--warn)">中继</span><span class="foot"><span class="dot warn"></span>已建立 · edm-linear</span></div>
+          </div>
+
+          <div class="card metric-card c3 rise d2">
+            <div class="card-head"><span class="card-title">上行码率</span><span class="spacer"></span><svg class="ic sm"><use href="#i-arrowUp"/></svg></div>
+            <div class="metric"><span class="value num" style="color:var(--accent)">6.8<span class="unit">Mbps</span></span><span class="foot"><span class="dot busy"></span>编码输出 · 60 fps</span></div>
+          </div>
+
+          <div class="card metric-card c3 rise d3">
+            <div class="card-head"><span class="card-title">延迟</span><span class="spacer"></span><svg class="ic sm"><use href="#i-gauge"/></svg></div>
+            <div class="metric"><span class="value num" style="color:var(--ok)">35<span class="unit">ms</span></span><span class="foot"><span class="dot ok"></span>正常</span></div>
+          </div>
+
+          <!-- 链路趋势 -->
+          <div class="card c8 r2 rise d2">
+            <div class="card-head">
+              <span class="card-title">链路</span><span class="caption muted">会话 86</span>
+              <span class="spacer"></span>
+              <span class="mono small num" style="color:var(--ink)">6.8 <span class="muted">Mbps</span></span>
+              <div class="seg" style="margin-left:6px">
+                <button aria-pressed="true" onclick="BentoUI.seg(this);drawChart('bitrate')">码率</button>
+                <button aria-pressed="false" onclick="BentoUI.seg(this);drawChart('latency')">延迟</button>
+              </div>
+            </div>
+            <div class="chart-wrap">
+              <div class="chart" id="chart-main"></div>
+              <div class="chart-base"></div>
+              <div class="axis"><span class="mono">16:10:05</span><span class="mono" id="chart-max">7.5 Mbps</span><span class="mono">现在</span></div>
+            </div>
+          </div>
+
+          <!-- 事件流 -->
+          <div class="card c4 r2 rise d3">
+            <div class="card-head"><span class="card-title">事件</span><span class="count num">11</span></div>
+            <div class="rows" style="flex:1;min-height:0;overflow:auto">
+              <div class="row"><span class="time">16:00:03</span><span class="dot ok"></span><span class="txt">控制台就绪</span></div>
+              <div class="row"><span class="time">16:00:03</span><span class="dot ok"></span><span class="txt mono" style="font-size:11.5px">READY: one dedicated detached Anyuni us…</span></div>
+              <div class="row"><span class="time">16:02:03</span><span class="dot ok"></span><span class="txt">设备已登记 · poca.example.org</span></div>
+              <div class="row"><span class="time">16:00:03</span><span class="dot ok"></span><span class="txt">账号服务 0.1.0 · 38 ms</span></div>
+              <div class="row"><span class="time">16:10:23</span><span class="dot busy"></span><span class="txt">上线请求已接受</span></div>
+              <div class="row"><span class="time">16:10:25</span><span class="dot ok"></span><span class="txt mono" style="font-size:11.5px">Sunshine 就绪 · 127.0.0.1:47989</span></div>
+              <div class="row"><span class="time">16:10:27</span><span class="dot info"></span><span class="txt mono" style="font-size:11.5px">(conn) connected to wss://poca.example.or…</span></div>
+              <div class="row"><span class="time">16:10:29</span><span class="dot warn"></span><span class="txt">P2P 直连不可达 · 已回落中继</span></div>
+              <div class="row"><span class="time">16:10:31</span><span class="dot ok"></span><span class="txt">会话 86 已建立</span></div>
+            </div>
+          </div>
+
+          <!-- 组件表 -->
+          <div class="card c12 rise d3">
+            <div class="card-head"><span class="card-title">组件</span><span class="count num">3 / 3</span><span class="spacer"></span><span class="mono caption muted num">16:11:04</span></div>
+            <table class="tbl">
+              <thead><tr><th>组件</th><th>状态</th><th>版本</th><th>端口</th><th>PID</th><th>操作</th></tr></thead>
+              <tbody>
+                <tr data-tone="ok"><td><span class="rowdot"><span class="dot ok live"></span><span class="lead">Sunshine</span></span></td><td class="tone-ok">运行中</td><td class="mono">v0.23.1-poca</td><td class="mono num">47989</td><td class="mono num">28412</td><td><button class="btn ghost sm" onclick="go('logs')">日志</button></td></tr>
+                <tr data-tone="ok"><td><span class="rowdot"><span class="dot ok live"></span><span class="lead">账号代理</span></span></td><td class="tone-ok">运行中</td><td class="mono">pocahost-agent/0.1.0</td><td class="mono">—</td><td class="mono num">28460</td><td><button class="btn ghost sm" onclick="go('logs')">日志</button></td></tr>
+                <tr data-tone="ok"><td><span class="rowdot"><span class="dot ok"></span><span class="lead">虚拟屏驱动</span></span></td><td class="tone-ok">就绪</td><td class="mono">—</td><td class="mono">—</td><td class="mono">—</td><td><button class="btn ghost sm" onclick="go('display')">探测</button></td></tr>
+              </tbody>
+            </table>
+          </div>
+
+        </div>
+      </section>
+
+      <!-- ============ 会话 ============ -->
+      <section data-route="session" hidden>
+        <div class="bento">
+          <div class="card c8 r2 rise" data-tone="warn">
+            <div class="card-head">
+              <span class="card-title">会话</span><span class="count mono">#86</span>
+              <span class="spacer"></span>
+              <span class="tag warn"><span class="dot warn"></span>中继</span>
+              <button class="btn danger sm" onclick="confirmDisconnect(this)"><svg class="ic sm"><use href="#i-x"/></svg>断开</button>
+            </div>
+
+            <div class="sess-grid">
+              <div class="metric"><span class="label">主控</span><span class="value" style="font-size:18px">Pixel 8 Pro</span><span class="foot">5G · Android 15</span></div>
+              <div class="metric"><span class="label">路径</span><span class="value" style="font-size:18px;color:var(--warn)">中继</span><span class="foot">edm-linear</span></div>
+              <div class="metric"><span class="label">已持续</span><span class="value num" style="font-size:18px">4:14</span><span class="foot">16:10:31 起</span></div>
+              <div class="metric"><span class="label">分辨率</span><span class="value num" style="font-size:18px">1080p</span><span class="foot">60 fps · H.265</span></div>
+            </div>
+
+            <div class="ticket" style="margin-top:auto">
+              <div class="row">
+                <span class="caption muted">票据</span>
+                <span class="t num" id="ticket-t">04:12</span>
+                <span class="spacer" style="flex:1"></span>
+                <span class="caption muted num" id="ticket-pct">剩余 84%</span>
+              </div>
+              <div class="bar warn" id="ticket-bar"><i style="width:84%"></i></div>
+            </div>
+          </div>
+
+          <div class="card c4 r2 rise d1">
+            <div class="card-head"><span class="card-title">路径</span><span class="spacer"></span><span class="tag warn">对称 NAT</span></div>
+            <div class="topo" style="flex-direction:column;align-items:stretch;gap:6px">
+              <div class="node on"><span class="n">Pixel 8 Pro</span><span class="s">5G · 203.0.113.24</span></div>
+              <div class="link" data-state="relay" style="flex-direction:row;justify-content:center;gap:8px"><span class="wire" style="width:2px;height:16px"></span><span>中继 · poca.example.org</span></div>
+              <div class="node on"><span class="n">DESKTOP-EXAMPLE</span><span class="s">LAN · 192.168.1.20</span></div>
+            </div>
+            <div class="evidence" style="margin-top:auto">
+              <div class="ev"><span class="k">打洞</span><span class="v">已尝试 3 次 · 失败</span></div>
+              <div class="ev"><span class="k">NAT 类型</span><span class="v">对称</span></div>
+              <div class="ev"><span class="k">候选地址</span><span class="v">4 个</span></div>
+            </div>
+          </div>
+
+          <div class="card metric-card c3 rise d1">
+            <div class="card-head"><span class="card-title">码率</span><span class="spacer"></span><svg class="ic sm"><use href="#i-arrowUp"/></svg></div>
+            <div class="metric"><span class="value num" style="color:var(--accent)">6.8<span class="unit">Mbps</span></span><span class="foot"><span class="dot busy"></span>目标 20</span></div>
+          </div>
+          <div class="card metric-card c3 rise d2">
+            <div class="card-head"><span class="card-title">延迟</span><span class="spacer"></span><svg class="ic sm"><use href="#i-gauge"/></svg></div>
+            <div class="metric"><span class="value num" style="color:var(--ok)">35<span class="unit">ms</span></span><span class="foot"><span class="dot ok"></span>正常</span></div>
+          </div>
+          <div class="card metric-card c3 rise d2">
+            <div class="card-head"><span class="card-title">帧率</span><span class="spacer"></span><svg class="ic sm"><use href="#i-frame"/></svg></div>
+            <div class="metric"><span class="value num">60<span class="unit">fps</span></span><span class="foot"><span class="dot ok"></span>无丢帧</span></div>
+          </div>
+          <div class="card metric-card c3 rise d3">
+            <div class="card-head"><span class="card-title">丢包</span><span class="spacer"></span><svg class="ic sm"><use href="#i-wave"/></svg></div>
+            <div class="metric"><span class="value num">0.2<span class="unit">%</span></span><span class="foot"><span class="dot ok"></span>128 / 64210</span></div>
+          </div>
+
+          <div class="card c8 r2 rise d2">
+            <div class="card-head">
+              <span class="card-title">链路</span><span class="caption muted">会话 86</span>
+              <span class="spacer"></span>
+              <span class="mono small num">6.8 <span class="muted">Mbps</span></span>
+              <div class="seg" style="margin-left:6px">
+                <button aria-pressed="true" onclick="BentoUI.seg(this);drawChart2('bitrate')">码率</button>
+                <button aria-pressed="false" onclick="BentoUI.seg(this);drawChart2('latency')">延迟</button>
+              </div>
+            </div>
+            <div class="chart-wrap">
+              <div class="chart" id="chart-sess"></div>
+              <div class="chart-base"></div>
+              <div class="axis"><span class="mono">16:10:31</span><span class="mono">7.5 Mbps</span><span class="mono">现在</span></div>
+            </div>
+          </div>
+
+          <div class="card c4 r2 rise d3">
+            <div class="card-head"><span class="card-title">路径证据</span><span class="spacer"></span><svg class="ic sm muted"><use href="#i-audit"/></svg></div>
+            <div class="evidence">
+              <div class="ev"><span class="k">候选 1</span><span class="v">192.168.1.20:47989</span></div>
+              <div class="ev"><span class="k">候选 2</span><span class="v">10.8.0.14:47989</span></div>
+              <div class="ev"><span class="k">候选 3</span><span class="v">203.0.113.7:47989</span></div>
+              <div class="ev"><span class="k">STUN</span><span class="v">203.0.113.7:41022</span></div>
+              <div class="ev"><span class="k">打洞结果</span><span class="v tone-danger">不可达</span></div>
+              <div class="ev"><span class="k">回退</span><span class="v tone-warn">中继 · edm-linear</span></div>
+              <div class="ev"><span class="k">信令</span><span class="v">wss://poca.example.org/ws</span></div>
+            </div>
+            <div class="card-foot"><button class="btn ghost sm"><svg class="ic sm"><use href="#i-copy"/></svg>复制</button></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ 显示 ============ -->
+      <section data-route="display" hidden>
+        <div class="bento">
+          <div class="card c8 r2 rise" data-tone="ok">
+            <div class="card-head">
+              <span class="card-title">虚拟屏驱动</span>
+              <span class="spacer"></span>
+              <span class="tag ok"><span class="dot ok"></span>已启用</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:10px">
+              <span class="heading">已启用</span>
+              <span class="mono caption muted">usbmmIdd · 1.0.3</span>
+              <span class="spacer" style="flex:1"></span>
+              <span class="tag warn">有新版本</span>
+            </div>
+            <div class="probe">one dedicated detached Anyuni usbmmIdd/httVDD target; attach/detach only</div>
+            <div class="driver-grid">
+              <div class="spec"><span class="k">驱动版本</span><span class="v">1.0.3</span></div>
+              <div class="spec"><span class="k">可用版本</span><span class="v tone-warn">1.0.4</span></div>
+              <div class="spec"><span class="k">探针</span><span class="v">通过</span></div>
+              <div class="spec"><span class="k">下载包</span><span class="v">已缓存</span></div>
+            </div>
+            <div class="adapters">
+              <span class="tag warn">其他虚拟适配器</span>
+              <span class="tag">Virtual Display Driver</span>
+              <span class="tag">IddSampleDriver</span>
+            </div>
+            <div class="card-foot">
+              <div class="seg">
+                <button aria-pressed="true" onclick="BentoUI.seg(this)">自动</button>
+                <button aria-pressed="false" onclick="BentoUI.seg(this)">直连</button>
+                <button aria-pressed="false" onclick="BentoUI.seg(this)">镜像</button>
+              </div>
+              <span class="spacer" style="flex:1"></span>
+              <button class="btn sm"><svg class="ic sm"><use href="#i-download"/></svg>重新下载</button>
+              <button class="btn sm" onclick="confirmDisable(this)">禁用</button>
+            </div>
+            <div id="display-confirm"></div>
+          </div>
+
+          <div class="card c4 rise d1">
+            <div class="card-head"><span class="card-title">显示模式</span><span class="spacer"></span><span class="tag" id="mode-tag">物理</span></div>
+            <div class="seg full">
+              <button aria-pressed="true" onclick="setMode(this,'物理')">物理</button>
+              <button aria-pressed="false" onclick="setMode(this,'虚拟')">虚拟</button>
+              <button aria-pressed="false" onclick="setMode(this,'隐私')">隐私</button>
+            </div>
+            <div class="spec-grid">
+              <div class="spec"><span class="k">分辨率</span><span class="v">2560×1440</span></div>
+              <div class="spec"><span class="k">刷新率</span><span class="v">165 Hz</span></div>
+            </div>
+          </div>
+
+          <div class="card c4 rise d2">
+            <div class="card-head"><span class="card-title">拓扑</span><span class="spacer"></span><span class="caption muted">监视器 → Sunshine</span></div>
+            <div class="monitors">
+              <div class="mon" data-active="true" data-slot="physical">
+                <div class="screen"></div>
+                <span class="name">显示器 1</span>
+                <span class="spec">2560×1440</span>
+              </div>
+              <div class="mon" data-slot="virtual">
+                <div class="screen"></div>
+                <span class="name">虚拟槽位</span>
+                <span class="spec">1080p</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="card c12 rise d3">
+            <div class="card-head"><span class="card-title">显示器</span><span class="count num">2</span></div>
+            <table class="tbl">
+              <thead><tr><th>名称</th><th>类型</th><th>分辨率</th><th>刷新率</th><th>HDR</th><th>状态</th><th>操作</th></tr></thead>
+              <tbody>
+                <tr data-tone="ok"><td><span class="rowdot"><span class="dot ok live"></span><span class="lead">显示器 1</span></span></td><td>物理</td><td class="mono num">2560×1440</td><td class="mono num">165 Hz</td><td>开</td><td class="tone-ok">主屏</td><td><button class="btn ghost sm">接入</button></td></tr>
+                <tr data-tone="idle"><td><span class="rowdot"><span class="dot idle"></span><span class="lead">虚拟槽位</span></span></td><td>虚拟</td><td class="mono num">1920×1080</td><td class="mono num">60 Hz</td><td>关</td><td class="tone-idle">待接入</td><td><button class="btn ghost sm">接入</button></td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ 网络 ============ -->
+      <section data-route="network" hidden>
+        <div class="bento">
+          <div class="card c4 rise" data-tone="ok">
+            <div class="card-head"><span class="card-title">服务端</span><span class="spacer"></span><span class="dot ok live"></span></div>
+            <div class="metric">
+              <span class="value num" style="color:var(--ok)">38<span class="unit">ms</span></span>
+              <span class="foot">poca.example.org · v1.0.0</span>
+            </div>
+            <div class="card-foot"><button class="btn ghost sm" onclick="flash(this)"><svg class="ic sm"><use href="#i-refresh"/></svg>重新探测</button></div>
+          </div>
+
+          <div class="card c4 rise d1" data-tone="ok">
+            <div class="card-head"><span class="card-title">局域网</span><span class="spacer"></span><svg class="ic sm muted"><use href="#i-lan"/></svg></div>
+            <div class="metric"><span class="value num" style="font-size:20px">192.168.1.20</span><span class="foot">公网 203.0.113.7</span></div>
+          </div>
+
+          <div class="card c4 rise d2" data-tone="warn">
+            <div class="card-head"><span class="card-title">NAT</span><span class="spacer"></span><svg class="ic sm muted"><use href="#i-nat"/></svg></div>
+            <div class="metric"><span class="value" style="font-size:20px;color:var(--warn)">对称</span><span class="foot">P2P 直连不可达</span></div>
+          </div>
+
+          <div class="card c8 r2 rise d2">
+            <div class="card-head"><span class="card-title">传输路径</span><span class="spacer"></span><span class="tag warn">中继</span></div>
+            <div class="topo" style="flex:1;align-items:center">
+              <div class="node on"><span class="n">Pixel 8 Pro</span><span class="s">主控 · 5G</span></div>
+              <div class="link" data-state="relay"><span class="wire"></span><span>打洞失败</span></div>
+              <div class="node"><span class="n">poca.example.org</span><span class="s">信令 / 中继</span></div>
+              <div class="link" data-state="direct"><span class="wire"></span><span>LAN</span></div>
+              <div class="node on"><span class="n">DESKTOP-EXAMPLE</span><span class="s">被控端</span></div>
+            </div>
+          </div>
+
+          <div class="card c4 r2 rise d3">
+            <div class="card-head"><span class="card-title">端口</span><span class="count num">5</span></div>
+            <div class="ports">
+              <div class="p"><span class="dot ok live"></span><span class="n">47989</span><span class="d">HTTPS · 控制</span></div>
+              <div class="p"><span class="dot ok live"></span><span class="n">47984</span><span class="d">RTSP · 视频</span></div>
+              <div class="p"><span class="dot ok live"></span><span class="n">47990</span><span class="d">RTSP · 音频</span></div>
+              <div class="p"><span class="dot idle"></span><span class="n">48010</span><span class="d">控制 · 未监听</span></div>
+              <div class="p"><span class="dot ok live"></span><span class="n">47800</span><span class="d">控制台 · 本地</span></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ 日志 ============ -->
+      <section data-route="logs" hidden>
+        <div class="logs-page">
+          <div class="toolbar">
+            <div class="seg">
+              <button aria-pressed="true" onclick="BentoUI.seg(this)">全部</button>
+              <button aria-pressed="false" onclick="BentoUI.seg(this)">Sunshine</button>
+              <button aria-pressed="false" onclick="BentoUI.seg(this)">账号代理</button>
+              <button aria-pressed="false" onclick="BentoUI.seg(this)">控制台</button>
+            </div>
+            <div class="seg">
+              <button aria-pressed="true" onclick="BentoUI.seg(this)">全部</button>
+              <button aria-pressed="false" onclick="BentoUI.seg(this)">信息</button>
+              <button aria-pressed="false" onclick="BentoUI.seg(this)">警告</button>
+              <button aria-pressed="false" onclick="BentoUI.seg(this)">错误</button>
+            </div>
+            <button class="btn sm" id="fold-btn" aria-pressed="true" onclick="this.setAttribute('aria-pressed',this.getAttribute('aria-pressed')==='true'?'false':'true');this.classList.toggle('primary')">折叠重复</button>
+            <span class="spacer" style="flex:1"></span>
+            <span class="caption muted mono num" id="log-count">1 284 行</span>
+            <button class="btn sm" id="pause-btn" onclick="togglePause()"><svg class="ic sm"><use href="#i-pause"/></svg><span>暂停</span></button>
+          </div>
+          <div class="term" id="term"></div>
+        </div>
+      </section>
+
+      <!-- ============ 服务管理 ============ -->
+      <section data-route="admin" hidden>
+        <div id="admin-out">
+          <div class="card login-card rise" id="admin-login">
+            <div class="card-head"><span class="card-title">管理员登录</span></div>
+            <div class="field"><label>服务地址</label><input class="input" value="https://poca.example.org" spellcheck="false"></div>
+            <div class="field"><label>管理员账号</label><input class="input" value="admin" spellcheck="false"></div>
+            <div class="field"><label>密码</label><input class="input" type="password" value="••••••••"></div>
+            <div class="switch-row"><span class="name">记住登录</span><button class="switch" role="switch" aria-checked="true" onclick="BentoUI.toggle(this)"></button></div>
+            <button class="btn primary lg" onclick="adminLogin()">登录</button>
+          </div>
+        </div>
+
+        <div id="admin-in" hidden>
+          <div class="bento">
+            <div class="card c12 rise" style="gap:12px">
+              <div class="admin-head">
+                <div class="id">
+                  <div class="avatar"><svg class="ic sm"><use href="#i-user"/></svg></div>
+                  <div>
+                    <div class="heading">admin</div>
+                    <div class="caption muted">管理员</div>
+                  </div>
+                </div>
+                <span class="kv"><span class="k">服务</span><span class="v mono">poca.example.org</span></span>
+                <span class="kv"><span class="k">令牌到期</span><span class="v mono num">23:41:07</span></span>
+                <span class="spacer" style="flex:1"></span>
+                <button class="btn sm" onclick="adminLogout()"><svg class="ic sm"><use href="#i-logout"/></svg>退出登录</button>
+              </div>
+              <div class="tabs">
+                <button aria-pressed="true" data-tab="users" onclick="BentoUI.tabs(document.getElementById('app'),'admin',this)"><svg class="ic sm"><use href="#i-users"/></svg>用户</button>
+                <button aria-pressed="false" data-tab="devices" onclick="BentoUI.tabs(document.getElementById('app'),'admin',this)"><svg class="ic sm"><use href="#i-devices"/></svg>设备</button>
+                <button aria-pressed="false" data-tab="groups" onclick="BentoUI.tabs(document.getElementById('app'),'admin',this)"><svg class="ic sm"><use href="#i-layers"/></svg>分组</button>
+                <button aria-pressed="false" data-tab="caps" onclick="BentoUI.tabs(document.getElementById('app'),'admin',this)"><svg class="ic sm"><use href="#i-key"/></svg>能力权限</button>
+                <button aria-pressed="false" data-tab="sessions" onclick="BentoUI.tabs(document.getElementById('app'),'admin',this)"><svg class="ic sm"><use href="#i-session"/></svg>活跃会话</button>
+                <button aria-pressed="false" data-tab="audit" onclick="BentoUI.tabs(document.getElementById('app'),'admin',this)"><svg class="ic sm"><use href="#i-audit"/></svg>审计</button>
+              </div>
+            </div>
+
+            <!-- 用户 -->
+            <div class="card c12 rise d1" data-tab-group="admin" data-tab="users">
+              <div class="card-head"><span class="card-title">用户</span><span class="count num">3</span><span class="spacer"></span><button class="btn primary sm"><svg class="ic sm"><use href="#i-plus"/></svg>创建用户</button></div>
+              <table class="tbl">
+                <thead><tr><th>账号</th><th>角色</th><th>设备</th><th>在线</th><th>创建</th><th>操作</th></tr></thead>
+                <tbody>
+                  <tr data-tone="ok"><td><span class="rowdot"><span class="dot ok live"></span><span class="lead">pomix</span></span></td><td><span class="tag info">管理员</span></td><td class="num">2</td><td class="tone-ok num">1</td><td class="mono num">2026-10-02</td><td><button class="btn ghost sm">改密</button><button class="btn ghost sm">删除</button></td></tr>
+                  <tr data-tone="ok"><td><span class="rowdot"><span class="dot ok live"></span><span class="lead">studio</span></span></td><td>成员</td><td class="num">1</td><td class="tone-ok num">1</td><td class="mono num">2026-11-14</td><td><button class="btn ghost sm">改密</button><button class="btn ghost sm">删除</button></td></tr>
+                  <tr data-tone="idle"><td><span class="rowdot"><span class="dot idle"></span><span class="lead">guest</span></span></td><td>成员</td><td class="num">0</td><td class="tone-idle num">0</td><td class="mono num">2026-11-28</td><td><button class="btn ghost sm">改密</button><button class="btn ghost sm">删除</button></td></tr>
+                </tbody>
+              </table>
+            </div>
+
+            <!-- 设备 -->
+            <div class="card c12 rise d1" data-tab-group="admin" data-tab="devices" hidden>
+              <div class="card-head"><span class="card-title">设备</span><span class="count num">4</span><span class="spacer"></span>
+                <div class="seg"><button aria-pressed="false" onclick="BentoUI.seg(this)">全部</button><button aria-pressed="true" onclick="BentoUI.seg(this)">待审批</button></div>
+              </div>
+              <table class="tbl">
+                <thead><tr><th>设备</th><th>平台</th><th>归属</th><th>状态</th><th>登记</th><th>操作</th></tr></thead>
+                <tbody>
+                  <tr data-tone="warn"><td><span class="rowdot"><span class="dot warn"></span><span class="lead">STUDIO-RTX</span></span></td><td>windows</td><td>studio</td><td class="tone-warn">待审批</td><td class="mono num">16:04:12</td><td><button class="btn primary sm">批准</button><button class="btn ghost sm">撤销</button></td></tr>
+                  <tr data-tone="ok"><td><span class="rowdot"><span class="dot ok live"></span><span class="lead">DESKTOP-EXAMPLE</span></span></td><td>windows</td><td>pomix</td><td class="tone-ok">在线</td><td class="mono num">2026-10-02</td><td><button class="btn ghost sm">撤销</button></td></tr>
+                  <tr data-tone="idle"><td><span class="rowdot"><span class="dot idle"></span><span class="lead">OFFICE-PC</span></span></td><td>windows</td><td>pomix</td><td class="tone-idle">离线</td><td class="mono num">2026-11-01</td><td><button class="btn ghost sm">撤销</button></td></tr>
+                  <tr data-tone="danger"><td><span class="rowdot"><span class="dot danger"></span><span class="lead">OLD-LAPTOP</span></span></td><td>windows</td><td>guest</td><td class="tone-danger">已撤销</td><td class="mono num">2026-09-18</td><td><button class="btn ghost sm">移除</button></td></tr>
+                </tbody>
+              </table>
+            </div>
+
+            <!-- 分组 -->
+            <div class="card c12 rise d1" data-tab-group="admin" data-tab="groups" hidden>
+              <div class="card-head"><span class="card-title">分组</span><span class="count num">2</span><span class="spacer"></span><button class="btn primary sm"><svg class="ic sm"><use href="#i-plus"/></svg>创建分组</button></div>
+              <table class="tbl">
+                <thead><tr><th>分组</th><th>成员</th><th>设备</th><th>能力覆盖</th><th>操作</th></tr></thead>
+                <tbody>
+                  <tr><td class="lead">办公</td><td class="num">2</td><td class="num">2</td><td class="num">3</td><td><button class="btn ghost sm">编辑</button></td></tr>
+                  <tr><td class="lead">游戏</td><td class="num">1</td><td class="num">1</td><td class="num">5</td><td><button class="btn ghost sm">编辑</button></td></tr>
+                </tbody>
+              </table>
+            </div>
+
+            <!-- 能力权限 -->
+            <div class="card c12 rise d1" data-tab-group="admin" data-tab="caps" hidden>
+              <div class="card-head"><span class="card-title">能力权限</span><span class="spacer"></span>
+                <div class="seg"><button aria-pressed="true" onclick="BentoUI.seg(this)">用户</button><button aria-pressed="false" onclick="BentoUI.seg(this)">用户组</button><button aria-pressed="false" onclick="BentoUI.seg(this)">设备</button></div>
+                <span class="tag info">pomix</span>
+              </div>
+              <table class="tbl">
+                <thead><tr><th>能力</th><th>分类</th><th>覆盖</th><th>来源</th><th>生效</th></tr></thead>
+                <tbody>
+                  <tr><td class="lead mono" style="font-size:12.5px">stream.start</td><td>串流</td><td><div class="tri"><button data-v="deny" aria-pressed="false">拒绝</button><button data-v="inherit" aria-pressed="true">继承</button><button data-v="allow" aria-pressed="false">允许</button></div></td><td>分组 · 办公</td><td class="tone-ok">允许</td></tr>
+                  <tr><td class="lead mono" style="font-size:12.5px">stream.relay</td><td>串流</td><td><div class="tri"><button data-v="deny" aria-pressed="false">拒绝</button><button data-v="inherit" aria-pressed="false">继承</button><button data-v="allow" aria-pressed="true">允许</button></div></td><td>用户 · pomix</td><td class="tone-ok">允许</td></tr>
+                  <tr><td class="lead mono" style="font-size:12.5px">display.virtual</td><td>显示</td><td><div class="tri"><button data-v="deny" aria-pressed="false">拒绝</button><button data-v="inherit" aria-pressed="true">继承</button><button data-v="allow" aria-pressed="false">允许</button></div></td><td>默认</td><td class="tone-ok">允许</td></tr>
+                  <tr><td class="lead mono" style="font-size:12.5px">display.privacy</td><td>显示</td><td><div class="tri"><button data-v="deny" aria-pressed="true">拒绝</button><button data-v="inherit" aria-pressed="false">继承</button><button data-v="allow" aria-pressed="false">允许</button></div></td><td>用户 · pomix</td><td class="tone-danger">拒绝</td></tr>
+                  <tr><td class="lead mono" style="font-size:12.5px">input.passthrough</td><td>输入</td><td><div class="tri"><button data-v="deny" aria-pressed="false">拒绝</button><button data-v="inherit" aria-pressed="true">继承</button><button data-v="allow" aria-pressed="false">允许</button></div></td><td>分组 · 办公</td><td class="tone-ok">允许</td></tr>
+                  <tr><td class="lead mono" style="font-size:12.5px">audio.takeover</td><td>音频</td><td><div class="tri"><button data-v="deny" aria-pressed="false">拒绝</button><button data-v="inherit" aria-pressed="true">继承</button><button data-v="allow" aria-pressed="false">允许</button></div></td><td>默认</td><td class="tone-idle">未授权</td></tr>
+                </tbody>
+              </table>
+            </div>
+
+            <!-- 活跃会话 -->
+            <div class="card c12 rise d1" data-tab-group="admin" data-tab="sessions" hidden>
+              <div class="card-head"><span class="card-title">活跃会话</span><span class="count num">2</span><span class="spacer"></span><span class="caption muted">最近到期 <span class="mono num tone-warn">04:12</span></span></div>
+              <table class="tbl">
+                <thead><tr><th>会话</th><th>主控</th><th>被控</th><th>路径</th><th>已持续</th><th>票据</th><th>操作</th></tr></thead>
+                <tbody>
+                  <tr data-tone="warn"><td class="lead mono num">#86</td><td>Pixel 8 Pro</td><td>DESKTOP-EXAMPLE</td><td class="tone-warn">中继</td><td class="mono num">4:14</td><td class="mono num tone-warn">04:12</td><td><button class="btn ghost sm">断开</button></td></tr>
+                  <tr data-tone="ok"><td class="lead mono num">#85</td><td>Galaxy Tab S9</td><td>STUDIO-RTX</td><td class="tone-ok">直连</td><td class="mono num">31:07</td><td class="mono num">41:52</td><td><button class="btn ghost sm">断开</button></td></tr>
+                </tbody>
+              </table>
+            </div>
+
+            <!-- 审计 -->
+            <div class="card c12 rise d1" data-tab-group="admin" data-tab="audit" hidden>
+              <div class="card-head"><span class="card-title">审计</span><span class="count num">128</span><span class="spacer"></span>
+                <button class="btn sm"><svg class="ic sm"><use href="#i-filter"/></svg>筛选</button>
+              </div>
+              <table class="tbl">
+                <thead><tr><th>时间</th><th>操作者</th><th>动作</th><th>目标</th><th>结果</th></tr></thead>
+                <tbody>
+                  <tr><td class="mono num">16:10:31</td><td>pomix</td><td class="mono" style="font-size:12.5px">session.start</td><td class="mono" style="font-size:12.5px">DESKTOP-EXAMPLE</td><td class="tone-ok">成功</td></tr>
+                  <tr><td class="mono num">16:04:12</td><td>studio</td><td class="mono" style="font-size:12.5px">device.enroll</td><td class="mono" style="font-size:12.5px">STUDIO-RTX</td><td class="tone-warn">待审批</td></tr>
+                  <tr><td class="mono num">15:52:03</td><td>admin</td><td class="mono" style="font-size:12.5px">cap.override</td><td class="mono" style="font-size:12.5px">display.privacy</td><td class="tone-ok">成功</td></tr>
+                  <tr><td class="mono num">14:20:47</td><td>系统</td><td class="mono" style="font-size:12.5px">token.expire</td><td class="mono" style="font-size:12.5px">guest</td><td class="tone-idle">已过期</td></tr>
+                  <tr><td class="mono num">11:08:22</td><td>pomix</td><td class="mono" style="font-size:12.5px">device.revoke</td><td class="mono" style="font-size:12.5px">OLD-LAPTOP</td><td class="tone-danger">已撤销</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ 设置 ============ -->
+      <section data-route="settings" hidden>
+        <div class="bento">
+          <div class="card c6 rise" data-tone="ok">
+            <div class="card-head"><span class="card-title">账号服务</span><span class="spacer"></span><span class="dot ok live"></span></div>
+            <div class="readonly-id">
+              <div class="line"><span class="k">服务</span><span class="v mono">poca.example.org</span></div>
+              <div class="line"><span class="k">设备名</span><span class="v">DESKTOP-EXAMPLE</span></div>
+              <div class="line"><span class="k">设备 ID</span><span class="v mono">dev_01WQ8Z…</span></div>
+              <div class="line"><span class="k">账号</span><span class="v">pomix</span></div>
+            </div>
+          </div>
+
+          <div class="card c6 rise d1">
+            <div class="card-head"><span class="card-title">串流</span><span class="spacer"></span><span class="tag info">H.265</span></div>
+            <div class="form-grid">
+              <div class="field"><label>端口</label><input class="input mono num" value="47989"></div>
+              <div class="field"><label>编码器</label><input class="input" value="NVENC" readonly></div>
+            </div>
+            <div class="switch-row"><span class="name">音频接管</span><button class="switch" role="switch" aria-checked="true" onclick="BentoUI.toggle(this)"></button></div>
+          </div>
+
+          <div class="card c4 rise d2">
+            <div class="card-head"><span class="card-title">控制台</span></div>
+            <div class="form-grid">
+              <div class="field full"><label>端口</label><input class="input mono num" value="47800"></div>
+              <div class="field full"><label>二进制目录</label><input class="input mono" value="C:\Program Files\PocaRemote"></div>
+            </div>
+          </div>
+
+          <div class="card c4 rise d3">
+            <div class="card-head"><span class="card-title">驱动下载源</span><span class="spacer"></span><span class="tag info">自动</span></div>
+            <div class="seg full">
+              <button aria-pressed="true" onclick="BentoUI.seg(this)">自动</button>
+              <button aria-pressed="false" onclick="BentoUI.seg(this)">直连</button>
+              <button aria-pressed="false" onclick="BentoUI.seg(this)">镜像</button>
+            </div>
+            <div class="field">
+              <label>镜像前缀</label>
+              <input class="input mono" id="mirror" placeholder="https://mirror.example.org/" oninput="checkMirror(this)">
+            </div>
+            <div id="mirror-err"></div>
+          </div>
+
+          <div class="card c4 rise d4">
+            <div class="card-head"><span class="card-title">开机自启</span><span class="spacer"></span><span class="tag ok" id="autostart-tag">已注册</span></div>
+            <div class="switch-row"><span class="name">随 Windows 启动</span><button class="switch" role="switch" aria-checked="true" onclick="BentoUI.toggle(this);document.getElementById('autostart-tag').textContent=this.getAttribute('aria-checked')==='true'?'已注册':'未注册';document.getElementById('autostart-tag').className=this.getAttribute('aria-checked')==='true'?'tag ok':'tag'"></button></div>
+            <div class="card-foot"><span class="spacer" style="flex:1"></span><button class="btn primary">保存</button></div>
+          </div>
+        </div>
+      </section>
+
+    </div>
+  </div>
+</div>
+
+<!-- 演示状态切换（仅 demo 使用） -->
+<div class="demo-bar">
+  <button aria-pressed="true" onclick="setDemo('online',this)">在线</button>
+  <button aria-pressed="false" onclick="setDemo('starting',this)">启动中</button>
+  <button aria-pressed="false" onclick="setDemo('offline',this)">离线</button>
+  <button aria-pressed="false" onclick="setDemo('relay',this)">中继</button>
+</div>
+
+<script>
+/* ---------- 路由 ---------- */
+function go(name) { BentoUI.route(document.getElementById('app'), name); drawAll(); }
+
+/* ---------- 图表 ---------- */
+var BITRATE = [5.1,5.4,5.2,5.6,5.9,6.1,5.8,6.2,6.4,6.0,5.7,5.9,6.1,6.3,6.6,6.2,5.9,5.6,5.8,6.0,6.2,6.5,6.7,6.4,6.1,6.3,6.6,6.8,6.5,6.2,6.4,6.7,6.9,6.6,6.8,6.7,6.5,6.8,6.6,6.9,6.7,6.8,6.6,6.7,6.9,6.8,6.7,6.8];
+var LATENCY = [31,33,30,34,36,38,35,33,37,39,36,34,35,37,40,38,36,33,35,36,38,41,39,37,36,38,40,42,39,37,38,40,41,38,36,37,39,38,37,40,38,39,37,38,40,39,38,37];
+
+function fill(el, data, max) {
+  el.innerHTML = data.map(function (v) {
+    return '<div class="col" style="height:' + Math.round(v / max * 100) + '%"></div>';
+  }).join('');
+}
+function drawChart(kind) {
+  var el = document.getElementById('chart-main');
+  if (kind === 'latency') { fill(el, LATENCY, 50); document.getElementById('chart-max').textContent = '50 ms'; }
+  else { fill(el, BITRATE, 7.5); document.getElementById('chart-max').textContent = '7.5 Mbps'; }
+}
+function drawChart2(kind) {
+  var el = document.getElementById('chart-sess');
+  if (kind === 'latency') fill(el, LATENCY, 50); else fill(el, BITRATE, 7.5);
+}
+function drawAll() { drawChart('bitrate'); drawChart2('bitrate'); }
+
+/* ---------- 演示状态 ---------- */
+function setDemo(state, btn) {
+  document.querySelectorAll('.demo-bar button').forEach(function (b) { b.setAttribute('aria-pressed', b === btn); });
+  var card = document.getElementById('status-card');
+  var word = document.getElementById('st-word');
+  var dot = document.getElementById('st-dot');
+  var phases = document.querySelectorAll('#st-phases .phase');
+  var action = document.getElementById('top-action');
+  var tag = document.getElementById('top-tag');
+  var crumbDot = document.getElementById('crumb-dot');
+  var crumbState = document.getElementById('crumb-state');
+  var footDot = document.getElementById('foot-dot');
+  var sub = document.getElementById('st-sub');
+  var lat = document.getElementById('st-lat');
+
+  function setPhases(list) {
+    phases.forEach(function (p, i) { p.dataset.state = list[i] || ''; });
+  }
+
+  if (state === 'online') {
+    card.className = 'card inverse c8 r2';
+    word.textContent = '在线';
+    dot.className = 'dot ok live'; crumbDot.className = 'dot ok live'; footDot.className = 'dot ok live';
+    crumbState.textContent = '在线';
+    sub.innerHTML = 'DESKTOP-EXAMPLE / 端口 47989 <span class="mono tone-ok">会话 86</span>';
+    lat.innerHTML = '38<span class="unit">ms</span>';
+    action.className = 'btn danger'; action.innerHTML = '<svg class="ic sm"><use href="#i-power"/></svg><span>下线</span>';
+    tag.className = 'tag ok'; tag.innerHTML = '<span class="dot ok"></span>直连';
+    setPhases(['done', 'done', 'active', '']);
+  } else if (state === 'starting') {
+    card.className = 'card inverse c8 r2';
+    word.textContent = '启动中';
+    dot.className = 'dot busy live'; crumbDot.className = 'dot busy live'; footDot.className = 'dot busy live';
+    crumbState.textContent = '启动中';
+    sub.innerHTML = 'DESKTOP-EXAMPLE / 端口 47989';
+    lat.innerHTML = '—';
+    action.className = 'btn'; action.innerHTML = '<svg class="ic sm"><use href="#i-x"/></svg><span>取消</span>';
+    tag.className = 'tag busy'; tag.innerHTML = '<span class="dot busy live"></span>启动中';
+    setPhases(['done', 'active', '', '']);
+  } else if (state === 'offline') {
+    card.className = 'card c8 r2';
+    word.textContent = '离线';
+    dot.className = 'dot idle'; crumbDot.className = 'dot idle'; footDot.className = 'dot idle';
+    crumbState.textContent = '离线';
+    sub.innerHTML = 'DESKTOP-EXAMPLE / 端口 47989';
+    lat.innerHTML = '—';
+    action.className = 'btn primary'; action.innerHTML = '<svg class="ic sm"><use href="#i-power"/></svg><span>上线</span>';
+    tag.className = 'tag'; tag.innerHTML = '<span class="dot idle"></span>离线';
+    setPhases(['active', '', '', '']);
+  } else if (state === 'relay') {
+    card.className = 'card inverse c8 r2';
+    word.textContent = '在线';
+    dot.className = 'dot warn live'; crumbDot.className = 'dot warn live'; footDot.className = 'dot warn live';
+    crumbState.textContent = '在线';
+    sub.innerHTML = 'DESKTOP-EXAMPLE / 端口 47989 <span class="mono tone-warn">中继</span>';
+    lat.innerHTML = '38<span class="unit">ms</span>';
+    action.className = 'btn danger'; action.innerHTML = '<svg class="ic sm"><use href="#i-power"/></svg><span>下线</span>';
+    tag.className = 'tag warn'; tag.innerHTML = '<span class="dot warn"></span>中继';
+    setPhases(['done', 'done', 'active', '']);
+  }
+}
+
+function toggleOnline() {
+  var cur = document.getElementById('crumb-state').textContent;
+  if (cur === '在线') {
+    var b = document.querySelectorAll('.demo-bar button');
+    setDemo('offline', b[2]);
+  } else {
+    var b2 = document.querySelectorAll('.demo-bar button');
+    setDemo('starting', b2[1]);
+    setTimeout(function () { setDemo('online', b2[0]); }, 1300);
+  }
+}
+
+/* ---------- 局部交互 ---------- */
+function flash(btn) {
+  var svg = btn.querySelector('svg');
+  svg.style.transition = 'transform 500ms var(--ease)';
+  svg.style.transform = 'rotate(360deg)';
+  setTimeout(function () { svg.style.transition = ''; svg.style.transform = ''; }, 520);
+}
+
+function setMode(btn, label) {
+  BentoUI.seg(btn);
+  var tag = document.getElementById('mode-tag');
+  tag.textContent = label;
+  tag.className = label === '隐私' ? 'tag warn' : label === '虚拟' ? 'tag info' : 'tag';
+}
+
+function confirmDisconnect(btn) {
+  var host = btn.closest('.card');
+  if (host.querySelector('.confirm')) { host.querySelector('.confirm').remove(); return; }
+  var c = document.createElement('div');
+  c.className = 'confirm danger';
+  c.innerHTML = '<span class="msg">将断开当前会话</span><button class="btn sm">取消</button><button class="btn danger sm">断开</button>';
+  c.querySelectorAll('button').forEach(function (b) { b.onclick = function () { c.remove(); }; });
+  host.appendChild(c);
+}
+
+function confirmDisable(btn) {
+  var host = document.getElementById('display-confirm');
+  if (host.firstChild) { host.innerHTML = ''; return; }
+  host.innerHTML = '<div class="confirm"><span class="msg">虚拟显示器将从桌面移除</span><button class="btn sm">取消</button><button class="btn danger sm">禁用</button></div>';
+  host.querySelectorAll('button').forEach(function (b) { b.onclick = function () { host.innerHTML = ''; }; });
+}
+
+function checkMirror(input) {
+  var host = document.getElementById('mirror-err');
+  var v = input.value.trim();
+  if (!v) { host.innerHTML = ''; input.style.boxShadow = ''; return; }
+  if (!/^https?:\/\//.test(v)) {
+    host.innerHTML = '<div class="inline-err"><svg class="ic sm"><use href="#i-alert"/></svg>需以 http:// 或 https:// 开头</div>';
+  } else {
+    host.innerHTML = '<div class="statebar ok" style="display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:10px;background:var(--ok-bg);color:var(--ok);font-size:12px"><span class="dot ok"></span><span class="mono">' + v.replace(/[<>&]/g, '') + '</span></div>';
+  }
+}
+
+function adminLogin() {
+  document.getElementById('admin-out').hidden = true;
+  document.getElementById('admin-in').hidden = false;
+}
+function adminLogout() {
+  document.getElementById('admin-in').hidden = true;
+  document.getElementById('admin-out').hidden = false;
+}
+
+/* ---------- 日志 ---------- */
+var LOGS = [
+  ['16:10:27', 'info', '(conn) connected to wss://poca.example.org/ws'],
+  ['16:10:27', 'info', 'handshake ok · session 86'],
+  ['16:10:28', 'info', 'encoder: nvenc · h265 · 1920x1080@60'],
+  ['16:10:29', 'warn', 'p2p: symmetric nat detected · direct unreachable'],
+  ['16:10:29', 'warn', 'p2p: fallback to relay · edm-linear'],
+  ['16:10:31', 'info', 'session 86 established · 6.8 Mbps'],
+  ['16:10:31', 'info', 'session 86 established · 6.8 Mbps'],
+  ['16:10:31', 'info', 'session 86 established · 6.8 Mbps'],
+  ['16:10:34', 'info', 'input: native touch enabled'],
+  ['16:10:35', 'info', 'display: virtual slot attached'],
+  ['16:10:40', 'warn', 'ticket: renewing in 04:12'],
+  ['16:10:44', 'info', 'audio: takeover on'],
+  ['16:10:51', 'err', 'driver: probe timeout · retry 1/3'],
+  ['16:10:53', 'info', 'driver: probe ok · one dedicated detached target']
+];
+function renderLogs() {
+  var term = document.getElementById('term');
+  var html = '', prev = null, dup = 0;
+  LOGS.forEach(function (l) {
+    var key = l[1] + l[2];
+    if (key === prev) { dup++; return; }
+    if (dup > 0) html += '<div class="ln dup"><span class="t"></span><span class="lv"></span><span class="m">  × ' + (dup + 1) + '</span></div>';
+    dup = 0; prev = key;
+    html += '<div class="ln"><span class="t">' + l[0] + '</span><span class="lv lv-' + (l[1] === 'warn' ? 'warn' : l[1] === 'err' ? 'err' : 'info') + '">' + l[1].toUpperCase() + '</span><span class="m">' + l[2] + '</span></div>';
+  });
+  if (dup > 0) html += '<div class="ln dup"><span class="t"></span><span class="lv"></span><span class="m">  × ' + (dup + 1) + '</span></div>';
+  term.innerHTML = html;
+  term.scrollTop = term.scrollHeight;
+}
+var paused = false;
+function togglePause() {
+  paused = !paused;
+  var b = document.getElementById('pause-btn');
+  b.innerHTML = paused
+    ? '<svg class="ic sm"><use href="#i-play"/></svg><span>继续</span>'
+    : '<svg class="ic sm"><use href="#i-pause"/></svg><span>暂停</span>';
+  b.classList.toggle('primary', paused);
+}
+
+/* ---------- 票据倒计时 ---------- */
+var ticket = 252;
+setInterval(function () {
+  var t = document.getElementById('ticket-t');
+  if (!t) return;
+  if (ticket > 0) ticket--;
+  var m = String(Math.floor(ticket / 60)).padStart(2, '0');
+  var s = String(ticket % 60).padStart(2, '0');
+  t.textContent = m + ':' + s;
+  var pct = Math.round(ticket / 300 * 100);
+  document.getElementById('ticket-pct').textContent = '剩余 ' + pct + '%';
+  var bar = document.getElementById('ticket-bar');
+  bar.querySelector('i').style.width = pct + '%';
+  bar.className = 'bar' + (ticket < 60 ? ' danger' : ticket < 120 ? ' warn' : '');
+}, 1000);
+
+/* ---------- 初始化 ---------- */
+document.addEventListener('DOMContentLoaded', function () {
+  renderLogs();
+  drawAll();
+  go('overview');
+});
+</script>
+</body>
+</html>
