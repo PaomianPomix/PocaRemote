@@ -46,7 +46,7 @@ node main.mjs --dev
 | `binDir` | 发行二进制目录：`sunshine.exe`、`pocahost-agent.exe`、`poca-display-guard.exe`、`assets\apps.json` |
 | `dist` = `host/poca-console/web/dist` | 前端构建产物；缺失时 daemon 返回提示页，不崩溃 |
 
-设置文件 `console.json` 字段：`serverUrl`、`deviceName`、`port`、`binDir`、`consolePort`、`autoStart`、`audioTakeover`、`driverSource`、`driverMirror`。默认值从 `device.json` / `sunshine.conf` 推导（服务地址、Sunshine 端口）；`audioTakeover` 默认 `true`（沿用上游：串流时接管默认播放设备），`driverSource` 默认 `auto`，`driverMirror` 默认 `null`。注意：`port` 只保存为用户设置，daemon 不写 `sunshine.conf`；实际拉起的 Sunshine 端口以 `sunshine.conf` 为准，两者应保持一致。
+设置文件 `console.json` 字段：`serverUrl`、`deviceName`、`port`、`binDir`、`consolePort`、`autoStart`、`autoOnline`、`audioTakeover`、`driverSource`、`driverMirror`。默认值从 `device.json` / `sunshine.conf` 推导（服务地址、Sunshine 端口）；`autoStart` 与 `autoOnline` 默认 `false`（自启后不自动上线，需用户在设置页显式开启），`audioTakeover` 默认 `true`（沿用上游：串流时接管默认播放设备），`driverSource` 默认 `auto`，`driverMirror` 默认 `null`。注意：`port` 只保存为用户设置，daemon 不写 `sunshine.conf`；实际拉起的 Sunshine 端口以 `sunshine.conf` 为准，两者应保持一致。
 
 ## 日志解码
 
@@ -62,7 +62,7 @@ node main.mjs --dev
 | `/api/state` | 整包状态（host/components/display/network/session/events） |
 | `/api/logs?source=sunshine\|agent\|guard\|console&lines=200` | 日志 tail（lines 1..2000，逐行容错解码，见「日志解码」） |
 | `/api/events` | SSE：`text/event-stream`，每 1s 一条 `event: state` + 整包 state，15s 心跳注释 |
-| `/api/settings` | 读取设置（含注册表实测的 `autoStartActive`、`audioTakeover`、`driverSource`、`driverMirror`） |
+| `/api/settings` | 读取设置（含注册表实测的 `autoStartActive`、`autoOnline`、`audioTakeover`、`driverSource`、`driverMirror`） |
 | `/api/account` | 本机登记身份（不含令牌） |
 | `/api/driver` | 虚拟屏驱动管理快照（`state.driver` 同源），轮询操作进度用 |
 | `/api/admin/session` | 管理员会话摘要（是否登录、名称/角色/服务地址/到期/错误；**不含令牌**）；`?retry=1` 重试「记住登录」恢复 |
@@ -88,12 +88,21 @@ node main.mjs --dev
 | `POST /api/account/enroll` | 登录一次并登记本机为被控设备（DPAPI 令牌写 `device.json`） |
 | `POST /api/service/check` | 请求 `<serverUrl>/api/healthz`（10s 超时） |
 | `POST /api/session/disconnect` | 删除票据 `poca-session.json`（Sunshine 断开依赖上游能力） |
-| `PUT /api/settings` | 校验并保存设置；`autoStart` 变化时同步 HKCU Run；`audioTakeover` 变化时原子写 `host-audio` 策略（Sunshine 在每次新串流开始时读取）；`serverUrl` 变化会使已登录/已保存的管理员会话失效 |
+| `PUT /api/settings` | 校验并保存设置；`autoStart` 变化时同步 HKCU Run；`autoOnline` 关闭时撤销还在等待中的自动上线（开启在下次启动生效）；`audioTakeover` 变化时原子写 `host-audio` 策略（Sunshine 在每次新串流开始时读取）；`serverUrl` 变化会使已登录/已保存的管理员会话失效 |
 | `POST /api/admin/login` | 管理员登录（body `{serverUrl?, name, password, remember?}`）：调账号服务 `/api/auth/login` + `/api/me` 校验 `role=admin`；非管理员 403 `not_admin`；令牌只存内存，`remember:true` 才 DPAPI 落盘 |
 | `POST /api/admin/logout` | 注销服务端令牌并清理内存/落盘令牌，幂等 |
 | `POST/PATCH/PUT/DELETE /api/admin/*` | 管理代理：用户创建/改角色/禁用/改密码/删除、分组创建/改名/删除、设备审批/撤销/删除、能力 `allow/deny/null` 三态设置 |
 
-错误统一为 `{"error":{"code","message"}}`；未知 API 路径 404 `not_found`。常用：`invalid_mode`/`invalid_server_url`/`invalid_audio_takeover` 400、`invalid_credentials` 401、`host_busy`/`external_process`/`already_enrolled`/`different_service` 409、`stop_failed`/`autostart_failed`/`audio_policy_failed` 500、`service_unreachable` 502。驱动端点另有 `invalid_source`/`invalid_state`/`invalid_package`/`unsupported_platform` 400，`driver_busy`/`host_online`/`already_installed`/`already_enabled`/`already_disabled`/`not_installed`/`package_missing`/`driver_state_unknown` 409；异步失败只看 `state.driver.operation.error`。管理端点错误为中文映射：`not_admin`/`admin_forbidden`/`admin_required`/`admin_session_expired`/`last_admin`/`user_exists`/`group_exists`/`cannot_delete_self`/`admin_timeout`/`service_unreachable` 等，契约见 [docs/host-console-api.md §3](../../../docs/host-console-api.md#3-服务端管理管理员)。
+错误统一为 `{"error":{"code","message"}}`；未知 API 路径 404 `not_found`。常用：`invalid_mode`/`invalid_server_url`/`invalid_audio_takeover`/`invalid_auto_start`/`invalid_auto_online` 400、`invalid_credentials` 401、`host_busy`/`external_process`/`already_enrolled`/`different_service` 409、`stop_failed`/`autostart_failed`/`audio_policy_failed` 500、`service_unreachable` 502。驱动端点另有 `invalid_source`/`invalid_state`/`invalid_package`/`unsupported_platform` 400，`driver_busy`/`host_online`/`already_installed`/`already_enabled`/`already_disabled`/`not_installed`/`package_missing`/`driver_state_unknown` 409；异步失败只看 `state.driver.operation.error`。管理端点错误为中文映射：`not_admin`/`admin_forbidden`/`admin_required`/`admin_session_expired`/`last_admin`/`user_exists`/`group_exists`/`cannot_delete_self`/`admin_timeout`/`service_unreachable` 等，契约见 [docs/host-console-api.md §3](../../../docs/host-console-api.md#3-服务端管理管理员)。
+
+## 启动后自动上线
+
+`autoOnline=true` 时，daemon 在服务监听成功后 4s 自动执行一次上线（与 `POST /api/host/start` 同一套 `HostController.start()`，沿用「下次上线」的显示模式），用于开机自启/登录自启后无人值守上线：
+
+- 真实模式下先检查 `device.json` 与 `sunshine.conf`：缺任一项写一条 `warn` 事件后跳过（没有可上线的身份），不重试；
+- 失败重试 2 次（间隔 20s，覆盖开机初期网络/账号服务尚未就绪），用尽后停在 `error` 并写 `error` 事件，由用户手动上线；
+- 等待期间用户关掉 `autoOnline` 会撤消这次尝试；控制台退出时也会取消，不打断正在进行的上线；
+- `--dry-run` 同样排期（模拟上线），并可用 `POCA_CONSOLE_AUTO_ONLINE_DELAY_MS` / `POCA_CONSOLE_AUTO_ONLINE_RETRY_MS` 加速自测。
 
 ## 虚拟屏驱动管理
 

@@ -36,23 +36,31 @@
       linear-gradient(90deg, rgba(255,255,255,0.028) 1px, transparent 1px);
     background-size: 30px 30px;
   }
+  /* 纯白画面：验证玻璃在纯白底下的可读性与边界（brightness 压暗 + 暗色发丝边） */
+  .video.white { background: #fff; }
+  .video.white::after { display: none; }
 
   /* ---------------------------------------------------------------
-     液态玻璃
-     三层：折射底（模糊+饱和）· 高光边（内发光）· 镜面高光（伪元素）
+     液态玻璃（仅 Android 主控端串流工具箱；Web 无玻璃实现）
+     三层：折射底（模糊+饱和+压暗）· 高光边（内发光 + 纯白底暗色发丝边 + 投影）· 镜面高光（伪元素）
+     brightness(0.82)：纯白画面先被压暗，白字才有对比；
+     0 0 0 1px rgba(6,14,18,0.12)：纯白底下的暗色外发丝边，勾出玻璃边界，别删。
   ---------------------------------------------------------------- */
   .glass {
     position: relative;
     background:
-      linear-gradient(135deg, rgba(255,255,255,0.22) 0%, rgba(255,255,255,0.08) 48%, rgba(255,255,255,0.14) 100%);
-    backdrop-filter: blur(26px) saturate(190%);
-    -webkit-backdrop-filter: blur(26px) saturate(190%);
-    border: 1px solid rgba(255,255,255,0.30);
+      linear-gradient(135deg, rgba(255,255,255,0.26) 0%, rgba(255,255,255,0.12) 48%, rgba(255,255,255,0.18) 100%);
+    backdrop-filter: blur(40px) saturate(200%) brightness(0.82);
+    -webkit-backdrop-filter: blur(40px) saturate(200%) brightness(0.82);
+    border: 1px solid rgba(255,255,255,0.52);
     box-shadow:
-      inset 0 1px 0 rgba(255,255,255,0.50),
+      inset 0 1px 0 rgba(255,255,255,0.62),
       inset 0 -1px 0 rgba(255,255,255,0.10),
       inset 1px 0 0 rgba(255,255,255,0.16),
-      0 18px 46px rgba(0,0,0,0.34);
+      0 0 0 1px rgba(6,14,18,0.12),
+      0 22px 52px rgba(0,0,0,0.42),
+      0 2px 8px rgba(0,0,0,0.18);
+    text-shadow: 0 1px 2px rgba(6,14,18,0.38);
   }
   /* 镜面高光：左上角一道弧形亮带 */
   .glass::before {
@@ -69,7 +77,7 @@
     display: grid; place-items: center;
     color: rgba(255,255,255,0.92);
     cursor: grab; user-select: none; touch-action: none;
-    opacity: 0.34;
+    opacity: 0.52;
     transition: opacity var(--t-base) var(--ease), transform var(--t-fast) var(--ease);
   }
   .handle:hover, .handle.active { opacity: 0.86; }
@@ -107,6 +115,7 @@
     display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
     font-size: 11px; font-weight: 500; color: rgba(255,255,255,0.80);
     white-space: nowrap;
+    text-shadow: inherit;
     transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease),
                 transform var(--t-fast) var(--ease);
   }
@@ -160,8 +169,8 @@
   /* 抽屉内的玻璃小卡 */
   .gcard {
     border-radius: 15px; padding: 11px 12px;
-    background: rgba(255,255,255,0.11);
-    border: 1px solid rgba(255,255,255,0.15);
+    background: rgba(255,255,255,0.14);
+    border: 1px solid rgba(255,255,255,0.22);
     display: flex; flex-direction: column; gap: 8px;
     position: relative;
   }
@@ -181,6 +190,7 @@
     background: rgba(255,255,255,0.09);
     border: 1px solid rgba(255,255,255,0.12);
     text-align: left; width: 100%;
+    text-shadow: inherit;
     transition: background var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease),
                 transform var(--t-fast) var(--ease);
     position: relative;
@@ -214,6 +224,7 @@
     font-size: 12px; color: rgba(255,255,255,0.74);
     background: rgba(255,255,255,0.09);
     border: 1px solid rgba(255,255,255,0.12);
+    text-shadow: inherit;
     transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
   }
   .gchips button:hover { background: rgba(255,255,255,0.17); color: #fff; }
@@ -229,6 +240,7 @@
     color: rgba(255,255,255,0.86);
     background: rgba(255,255,255,0.10);
     border: 1px solid rgba(255,255,255,0.14);
+    text-shadow: inherit;
     transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease), transform var(--t-fast) var(--ease);
   }
   .gbtn:hover { background: rgba(255,255,255,0.20); color: #fff; }
@@ -254,6 +266,9 @@
   .grange .lbl { font-size: 11.5px; color: rgba(255,255,255,0.62); width: 32px; flex: none; }
   .grange input { flex: 1; accent-color: #c0dce2; height: 4px; }
   .grange .val { font-size: 11.5px; font-family: var(--mono); width: 58px; text-align: right; color: #fff; font-variant-numeric: tabular-nums; }
+
+  /* 玻璃卡内说明行（如灵敏度用途） */
+  .gdesc { font-size: 10.5px; color: rgba(255,255,255,0.48); line-height: 1.45; }
 
   /* 进度条（玻璃内） */
   .gbar { height: 3px; border-radius: 2px; background: rgba(255,255,255,0.16); overflow: hidden; }
@@ -285,6 +300,16 @@
     transition: opacity var(--t-slow) var(--ease);
   }
   .scrim.on { opacity: 1; pointer-events: auto; }
+
+  /* button 不继承 text-shadow，玻璃内的文字控件显式 inherit；
+     近实心白的激活项是深色文字，再清掉投影，避免深字带暗晕 */
+  .dock-btn[aria-pressed="true"],
+  .gchips button[aria-pressed="true"],
+  .gbtn.solid,
+  .gtile[aria-pressed="true"] .n,
+  .gtile[aria-pressed="true"] .s,
+  .gmon[data-active="true"] .nm,
+  .gmon[data-active="true"] .sp2 { text-shadow: none; }
 </style>
 </head>
 <body>
@@ -307,7 +332,7 @@
       <svg class="ic"><use href="#i-sliders"/></svg>
     </button>
   </div>
-  <div class="cap">收起 · 38px 玻璃圆钮 · 0.34 透明度 · 可拖动</div>
+  <div class="cap">收起 · 38px 玻璃圆钮 · 0.52 透明度 · 可拖动</div>
 </div>
 
 <!-- ================= 展开态：Dock ================= -->
@@ -407,44 +432,47 @@
           </div>
         </div>
 
-        <!-- 触控板 -->
+        <!-- 触控板：主菜单只留开关 + 状态行，灵敏度/居中/复位移入参数页 -->
         <div class="gcard">
-          <div class="gt">触控板<span class="sp"></span><span class="gv" id="tp-lv">标准</span></div>
-          <div class="gchips">
-            <button aria-pressed="false" onclick="chip(this,'慢','tp-lv')">慢</button>
-            <button aria-pressed="true" onclick="chip(this,'标准','tp-lv')">标准</button>
-            <button aria-pressed="false" onclick="chip(this,'快','tp-lv')">快</button>
-          </div>
-          <div style="display:flex;gap:6px">
-            <button class="gbtn" style="flex:1" onclick="press(this)"><svg class="ic"><use href="#i-target"/></svg>指针居中</button>
-            <button class="gbtn" style="flex:1" onclick="press(this)"><svg class="ic"><use href="#i-refresh"/></svg>复位位置</button>
-          </div>
+          <div class="gt">触控板<span class="sp"></span><span class="gv">开</span></div>
+          <button class="gtile" aria-pressed="true" onclick="press(this)">
+            <span class="g"><svg class="ic"><use href="#i-hand"/></svg></span>
+            <span class="m"><span class="n">触控板模式</span><span class="s">开</span></span>
+          </button>
+          <div class="gstat"><span class="dot ok"></span><span>触控板 · 开</span></div>
+          <div class="gstat"><span class="dot idle"></span><span>默认触控 · 原生触摸</span></div>
         </div>
 
-        <!-- 虚拟键位 / 视角 -->
+        <!-- 虚拟键位：主菜单只留开关 + 状态行，编辑/方案移入参数页 -->
         <div class="gcard">
-          <div class="gt">键位与视角</div>
+          <div class="gt">虚拟键位<span class="sp"></span><span class="gv">默认方案 · 15 键</span></div>
+          <button class="gtile" aria-pressed="true" onclick="press(this)">
+            <span class="g"><svg class="ic"><use href="#i-puzzle"/></svg></span>
+            <span class="m"><span class="n">虚拟键位</span><span class="s">开</span></span>
+          </button>
+          <div class="gstat"><span class="dot ok"></span><span>默认方案 · 15 键 · 开</span></div>
+        </div>
+
+        <!-- 视角移动：主菜单只留两个开关 + 状态行，灵敏度/按住键移入参数页 -->
+        <div class="gcard">
+          <div class="gt">视角移动</div>
           <div class="ggrid">
-            <button class="gtile" aria-pressed="true" onclick="press(this)">
-              <span class="g"><svg class="ic"><use href="#i-puzzle"/></svg></span>
-              <span class="m"><span class="n">虚拟键位</span><span class="s">3 方案 · 行走</span></span>
-            </button>
             <button class="gtile" aria-pressed="false" onclick="press(this)">
               <span class="g"><svg class="ic"><use href="#i-move"/></svg></span>
               <span class="m"><span class="n">视角移动</span><span class="s">关</span></span>
             </button>
+            <button class="gtile" aria-pressed="true" onclick="press(this)">
+              <span class="g"><svg class="ic"><use href="#i-target"/></svg></span>
+              <span class="m"><span class="n">点按左键</span><span class="s">开</span></span>
+            </button>
           </div>
-          <div class="gchips">
-            <button aria-pressed="false" onclick="chip(this)">慢</button>
-            <button aria-pressed="true" onclick="chip(this)">标准</button>
-            <button aria-pressed="false" onclick="chip(this)">快</button>
-          </div>
-          <div class="gchips">
-            <button aria-pressed="false" onclick="chip(this)">无</button>
-            <button aria-pressed="true" onclick="chip(this)">左</button>
-            <button aria-pressed="false" onclick="chip(this)">右</button>
-            <button aria-pressed="false" onclick="chip(this)">中</button>
-          </div>
+          <div class="gstat"><span class="dot idle"></span><span>视角移动 · 关</span></div>
+        </div>
+
+        <!-- 参数入口：进入二级菜单（同一抽屉内切换） -->
+        <div class="gcard">
+          <div class="gt">参数<span class="sp"></span><span class="gv">灵敏度 · 键位方案</span></div>
+          <button class="gbtn" style="width:100%"><svg class="ic"><use href="#i-sliders"/></svg>参数 · 灵敏度与方案</button>
         </div>
 
         <!-- 屏幕 -->
@@ -481,6 +509,119 @@
     </aside>
   </div>
   <div class="cap">抽屉 · 348px 液态玻璃 · Dock 让位</div>
+</div>
+
+<!-- ================= 抽屉 · 参数（二级菜单） ================= -->
+<div class="stage">
+  <div class="phone" id="ph5">
+    <div class="video"></div>
+    <div class="scrim on" onclick="closeDrawer('ph5')"></div>
+
+    <div class="perf glass">
+      <div class="ln"><span class="k">会话</span><span class="v">#86</span></div>
+      <div class="ln"><span class="k">路径</span><span class="v warn">中继</span></div>
+      <div class="ln"><span class="k">码率</span><span class="v">6.8 Mbps</span></div>
+      <div class="ln"><span class="k">延迟</span><span class="v ok">35 ms</span></div>
+      <div class="ln"><span class="k">帧率</span><span class="v">60 fps</span></div>
+    </div>
+
+    <div class="dock glass hidden-dock">
+      <button class="dock-btn" aria-pressed="true"><svg class="ic"><use href="#i-hand"/></svg>触控板</button>
+      <button class="dock-btn" aria-pressed="true"><svg class="ic"><use href="#i-mouse"/></svg>键鼠直通</button>
+      <button class="dock-btn"><svg class="ic"><use href="#i-keyboard"/></svg>键盘</button>
+      <button class="dock-btn"><svg class="ic"><use href="#i-volume"/></svg>静音</button>
+      <span class="divider"></span>
+      <button class="dock-btn danger"><svg class="ic"><use href="#i-logout"/></svg>结束</button>
+    </div>
+
+    <aside class="drawer glass open">
+      <div class="drawer-head">
+        <button class="x" aria-label="返回主菜单"><svg class="ic sm" style="transform:rotate(180deg)"><use href="#i-chevR"/></svg></button>
+        <span class="t">参数</span>
+        <span class="mono" style="font-size:11px;color:rgba(255,255,255,0.62)">灵敏度 · 键位方案</span>
+        <button class="x" onclick="closeDrawer('ph5')" aria-label="收起"><svg class="ic sm"><use href="#i-x"/></svg></button>
+      </div>
+
+      <div class="drawer-body">
+
+        <!-- 触控板：线性灵敏度 0–100 + 指针动作 -->
+        <div class="gcard">
+          <div class="gt">触控板</div>
+          <div class="grange">
+            <span class="lbl" style="width:44px">灵敏度</span>
+            <input type="range" min="0" max="100" value="50" aria-label="触控板灵敏度 50%" oninput="this.nextElementSibling.textContent=this.value+'%'">
+            <span class="val">50%</span>
+          </div>
+          <div style="display:flex;gap:6px">
+            <button class="gbtn" style="flex:1"><svg class="ic"><use href="#i-target"/></svg>指针居中</button>
+            <button class="gbtn" style="flex:1"><svg class="ic"><use href="#i-refresh"/></svg>复位位置</button>
+          </div>
+          <div class="gstat"><span class="dot ok"></span><span>触控板 · 开</span></div>
+          <div class="gstat"><span class="dot idle"></span><span>默认触控 · 原生触摸</span></div>
+        </div>
+
+        <!-- 虚拟键位：编辑与方案 -->
+        <div class="gcard">
+          <div class="gt">虚拟键位<span class="sp"></span><span class="gv">默认方案 · 15 键</span></div>
+          <div style="display:flex;gap:6px">
+            <button class="gbtn" style="flex:1"><svg class="ic"><use href="#i-puzzle"/></svg>编辑键位</button>
+            <button class="gbtn" style="flex:1"><svg class="ic"><use href="#i-layers"/></svg>方案</button>
+          </div>
+          <div class="gstat"><span class="dot ok"></span><span>默认方案 · 15 键 · 开</span></div>
+        </div>
+
+        <!-- 视角移动：线性灵敏度 1–100 + 按住鼠标键 -->
+        <div class="gcard">
+          <div class="gt">视角移动</div>
+          <div class="grange">
+            <span class="lbl" style="width:44px">灵敏度</span>
+            <input type="range" min="1" max="100" value="50" aria-label="视角灵敏度 50%" oninput="this.nextElementSibling.textContent=this.value+'%'">
+            <span class="val">50%</span>
+          </div>
+          <div class="gchips">
+            <button aria-pressed="false" onclick="chip(this)">无</button>
+            <button aria-pressed="true" onclick="chip(this)">左</button>
+            <button aria-pressed="false" onclick="chip(this)">右</button>
+            <button aria-pressed="false" onclick="chip(this)">中</button>
+          </div>
+          <div class="gdesc">视角灵敏度同时用于虚拟键位拖动转视角</div>
+          <div class="gstat"><span class="dot idle"></span><span>视角移动 · 关</span></div>
+        </div>
+
+      </div>
+    </aside>
+  </div>
+  <div class="cap">参数 · 二级菜单 · 标题行返回主菜单（同一抽屉切换，不叠加 Dialog）· 灵敏度线性可调</div>
+</div>
+
+<!-- ================= 纯白画面：玻璃可见性校验 ================= -->
+<div class="stage">
+  <div class="phone" id="ph4">
+    <div class="video white"></div>
+
+    <div class="perf glass">
+      <div class="ln"><span class="k">会话</span><span class="v">#86</span></div>
+      <div class="ln"><span class="k">路径</span><span class="v warn">中继</span></div>
+      <div class="ln"><span class="k">码率</span><span class="v">6.8 Mbps</span></div>
+      <div class="ln"><span class="k">延迟</span><span class="v ok">35 ms</span></div>
+      <div class="ln"><span class="k">帧率</span><span class="v">60 fps</span></div>
+    </div>
+
+    <div class="dock glass">
+      <button class="dock-btn" aria-pressed="true"><svg class="ic"><use href="#i-hand"/></svg>触控板</button>
+      <button class="dock-btn" aria-pressed="true"><svg class="ic"><use href="#i-mouse"/></svg>键鼠直通</button>
+      <button class="dock-btn"><svg class="ic"><use href="#i-keyboard"/></svg>键盘</button>
+      <button class="dock-btn"><svg class="ic"><use href="#i-volume"/></svg>静音</button>
+      <button class="dock-btn" aria-pressed="true"><svg class="ic"><use href="#i-gauge"/></svg>性能</button>
+      <span class="divider"></span>
+      <button class="dock-btn danger"><svg class="ic"><use href="#i-logout"/></svg>结束</button>
+    </div>
+
+    <button class="handle glass" style="left:16px;top:180px" aria-label="会话工具">
+      <svg class="ic"><use href="#i-sliders"/></svg>
+    </button>
+  </div>
+  <div class="cap">纯白画面 · 压暗 + 暗色发丝边 · 边界可辨、白字带投影</div>
 </div>
 
 <script>

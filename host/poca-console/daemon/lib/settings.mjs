@@ -170,6 +170,8 @@ export async function defaultSettings(paths, binDirOverride = null) {
     binDir: binDirOverride ? path.resolve(binDirOverride) : resolveDefaultBinDir(),
     consolePort: DEFAULT_CONSOLE_PORT,
     autoStart: false,
+    // 开机自启把控制台拉起来后是否自动上线；默认关闭，由设置页显式开启。
+    autoOnline: false,
     // 默认沿用上游行为：串流时把系统默认播放设备切到虚拟声卡。
     audioTakeover: true,
     driverSource: 'auto',
@@ -197,6 +199,7 @@ function sanitizeLoadedSettings(raw, defaults) {
     merged.consolePort = raw.consolePort;
   }
   if (typeof raw.autoStart === 'boolean') merged.autoStart = raw.autoStart;
+  if (typeof raw.autoOnline === 'boolean') merged.autoOnline = raw.autoOnline;
   if (typeof raw.audioTakeover === 'boolean') merged.audioTakeover = raw.audioTakeover;
   if (DRIVER_SOURCE_MODES.includes(raw.driverSource)) merged.driverSource = raw.driverSource;
   if (typeof raw.driverMirror === 'string' && raw.driverMirror.trim()) {
@@ -256,6 +259,7 @@ export function settingsForApi(settings) {
     binDir: settings.binDir ?? null,
     consolePort: settings.consolePort ?? DEFAULT_CONSOLE_PORT,
     autoStart: Boolean(settings.autoStart),
+    autoOnline: Boolean(settings.autoOnline),
     audioTakeover: settings.audioTakeover !== false,
     driverSource: DRIVER_SOURCE_MODES.includes(settings.driverSource) ? settings.driverSource : 'auto',
     driverMirror: settings.driverMirror ?? null,
@@ -281,6 +285,12 @@ export function applySettingsPatch(current, patch) {
       throw new HttpError(400, 'invalid_auto_start', 'autoStart 必须是布尔值');
     }
     next.autoStart = patch.autoStart;
+  }
+  if (Object.hasOwn(patch, 'autoOnline')) {
+    if (typeof patch.autoOnline !== 'boolean') {
+      throw new HttpError(400, 'invalid_auto_online', 'autoOnline 必须是布尔值');
+    }
+    next.autoOnline = patch.autoOnline;
   }
   if (Object.hasOwn(patch, 'audioTakeover')) {
     if (typeof patch.audioTakeover !== 'boolean') {

@@ -315,7 +315,9 @@ async function handleStart(req, controller, collector) {
   return result;
 }
 
-async function handleStop(controller, collector) {
+async function handleStop(runtime, controller, collector) {
+  // 手动下线要同时撤销还在等待中的自动上线重试，否则 20s 后又被拉起来。
+  runtime.autoOnline?.cancel('手动下线');
   const result = await controller.stop();
   await collector.refreshNow().catch(() => {});
   return result;
@@ -418,6 +420,8 @@ async function handleSettingsPut(req, runtime, collector) {
   const body = await readJsonBody(req);
   const next = applySettingsPatch(runtime.settings, body);
   const autoStartChanged = body.autoStart !== undefined && Boolean(body.autoStart) !== Boolean(runtime.settings.autoStart);
+  const autoOnlineChanged =
+    Object.hasOwn(body, 'autoOnline') && Boolean(next.autoOnline) !== Boolean(runtime.settings.autoOnline);
   const audioTakeoverChanged =
     Object.hasOwn(body, 'audioTakeover') && Boolean(next.audioTakeover) !== Boolean(runtime.settings.audioTakeover);
   let autoStartActive = runtime.dryRun ? false : await isAutoStartEnabled();
@@ -444,6 +448,24 @@ async function handleSettingsPut(req, runtime, collector) {
   }
   await saveSettings(runtime.paths, next);
   runtime.settings = next;
+  // 自动上线只在 daemon 启动时排期：这里只处理「关闭」——撤销还在等待中的那次尝试，
+  // 避免用户关掉开关后控制台仍自动上线。开启要等下次启动控制台生效（事件里写一次）。
+  if (autoOnlineChanged) {
+    if (next.autoOnline) {
+      runtime.events.add({
+        source: 'console',
+        level: 'info',
+        message: '启动后自动上线已开启（下次启动控制台生效）',
+      });
+    } else {
+      runtime.autoOnline?.cancel('设置已关闭自动上线');
+      runtime.events.add({
+        source: 'console',
+        level: 'info',
+        message: '启动后自动上线已关闭',
+      });
+    }
+  }
   if (audioTakeoverChanged) {
     runtime.events.add({
       source: 'console',
@@ -941,7 +963,7 @@ export function createConsoleServer({ runtime, collector, controller }) {
         sendJson(res, 200, await handleStart(req, controller, collector));
         return;
       case '/api/host/stop':
-        sendJson(res, 200, await handleStop(controller, collector));
+        sendJson(res, 200, await handleStop(runtime, controller, collector));
         return;
       case '/api/guard/probe':
         sendJson(res, 200, await collector.probeGuardNow());

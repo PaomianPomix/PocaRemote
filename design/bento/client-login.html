@@ -244,6 +244,8 @@
           <button class="pw-toggle" aria-label="显示密码" onclick="var i=this.previousElementSibling;i.type=i.type==='password'?'text':'password'"><svg class="ic sm"><use href="#i-eye"/></svg></button>
         </div>
         <button class="btn primary block" style="margin-top:2px" onclick="BentoUI.route(document.getElementById('p1'),'devices')">登录</button>
+        <div class="switch-row" style="margin-top:2px"><span class="name">记住密码</span><button class="switch" role="switch" aria-checked="true" onclick="BentoUI.toggle(this)"></button></div>
+        <div class="switch-row"><span class="name">自动登录</span><button class="switch" role="switch" aria-checked="true" onclick="BentoUI.toggle(this)"></button></div>
       </div>
 
       <div class="quick rise d2">

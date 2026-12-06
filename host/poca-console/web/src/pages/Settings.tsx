@@ -31,6 +31,7 @@ interface FormState {
   consolePort: string;
   binDir: string;
   autoStart: boolean;
+  autoOnline: boolean;
   audioTakeover: boolean;
   account: string;
   password: string;
@@ -47,6 +48,7 @@ const EMPTY_FORM: FormState = {
   consolePort: "",
   binDir: "",
   autoStart: false,
+  autoOnline: false,
   audioTakeover: true,
   account: "",
   password: "",
@@ -115,6 +117,7 @@ export function SettingsPage() {
         consolePort: String(settings.consolePort ?? ""),
         binDir: settings.binDir ?? "",
         autoStart: Boolean(settings.autoStart),
+        autoOnline: Boolean(settings.autoOnline),
         audioTakeover: settings.audioTakeover !== false,
         account: "",
         password: "",
@@ -196,6 +199,7 @@ export function SettingsPage() {
       consolePort: Number(form.consolePort),
       binDir: form.binDir.trim(),
       autoStart: form.autoStart,
+      autoOnline: form.autoOnline,
       audioTakeover: form.audioTakeover,
       driverSource: form.driverSource,
       driverMirror: normalizeDriverMirror(form.driverMirror),
@@ -526,6 +530,15 @@ export function SettingsPage() {
             checked={form.autoStart}
             onChange={(next) => setField({ autoStart: next })}
             label="开机自启"
+            disabled={!loaded}
+          />
+        </div>
+        <div className="switch-row">
+          <span className="name">启动后自动上线</span>
+          <Toggle
+            checked={form.autoOnline}
+            onChange={(next) => setField({ autoOnline: next })}
+            label="启动后自动上线"
             disabled={!loaded}
           />
         </div>

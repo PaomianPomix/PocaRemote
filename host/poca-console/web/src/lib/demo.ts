@@ -327,6 +327,7 @@ export function createDemoStore(
     binDir: "C:\\PocaRemote\\PocaRemote-Windows-Host",
     consolePort: 47800,
     autoStart: true,
+    autoOnline: true,
     audioTakeover: true,
     driverSource: "auto",
     driverMirror: null,

@@ -1,0 +1,352 @@
+diff --git a/app/build.gradle b/app/build.gradle
+index a516801..cc0ecad 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -11,8 +11,8 @@ android {
+         minSdk 21
+         targetSdk 36
+ 
+-        versionName "12.2-poca.p2p.20"
+-        versionCode = 346
++        versionName "12.2-poca.p2p.21"
++        versionCode = 347
+ 
+         // Generate native debug symbols to allow Google Play to symbolicate our native crashes
+         ndk.debugSymbolLevel = 'FULL'
+diff --git a/app/src/main/java/com/limelight/poca/PocaTokens.java b/app/src/main/java/com/limelight/poca/PocaTokens.java
+index b1690e4..6757049 100644
+--- a/app/src/main/java/com/limelight/poca/PocaTokens.java
++++ b/app/src/main/java/com/limelight/poca/PocaTokens.java
+@@ -40,10 +40,10 @@ public final class PocaTokens {
+     public static final int ACCENT = 0xFF3E6D84;
+     public static final int ACCENT_SOFT = 0xFF41738B;
+ 
+-    // ---------- color.gradient（主卡同色系渐变） ----------
+-    public static final int GRAD_LIGHT = 0xFFF0F8F9;
+-    public static final int GRAD_MID = 0xFFF4FBFC;
+-    public static final int GRAD_DARK = 0xFFD3E8EE;
++    // ---------- color.gradient（主卡同色系渐变；与 Web tokens.json color.gradient 同步） ----------
++    public static final int GRAD_LIGHT = 0xFFBEF7F7;
++    public static final int GRAD_MID = 0xFF75D8E8;
++    public static final int GRAD_DARK = 0xFF5AC3E0;
+ 
+     // ---------- color.surface ----------
+     public static final int SURFACE_CANVAS = 0xFFF0FAFC;
+@@ -102,14 +102,21 @@ public final class PocaTokens {
+     /** @deprecated 旧名，等价 OVERLAY_4_90；仅遗留浮层代码使用，新代码用 OVERLAY_4_90。 */
+     @Deprecated public static final int WATER_4_90 = OVERLAY_4_90;
+ 
+-    // ---------- glass（仅串流工具箱的液态玻璃近似：渐变 + 高光边） ----------
+-    public static final int GLASS_FILL_START = 0x38FFFFFF; // white 22%
+-    public static final int GLASS_FILL_MID = 0x14FFFFFF;   // white 8%
+-    public static final int GLASS_FILL_END = 0x24FFFFFF;   // white 14%
+-    public static final int GLASS_BORDER = 0x4DFFFFFF;     // white 30%
+-    public static final int GLASS_HIGHLIGHT = 0x80FFFFFF;  // white 50%
+-    public static final int GLASS_TILE = 0x1CFFFFFF;       // white 11%
+-    public static final int GLASS_TILE_BORDER = 0x26FFFFFF;
++    // ---------- glass（仅串流工具箱的液态玻璃近似：暗底衬 + 白渐变 + 高光描边） ----------
++    // Web 用 backdrop-filter: blur(40px) saturate(200%) brightness(0.82) 压暗并模糊视频背景；
++    // Android 无法对 SurfaceView 视频做背景模糊，改为「18% 暗底衬 + 提高不透明度的白渐变 +
++    // 52% 白描边 + 玻璃文字投影」，保证纯白画面下玻璃层仍有边界、白色文字仍有对比。
++    // 投影由调用方负责：PocaUi.glass() 只提供形状，Dock/抽屉用 elevation，文字用 setShadowLayer。
++    public static final int GLASS_SHADE = 0x2E060E12;       // 暗底衬 18%（≈ CSS 的 brightness(0.82)），纯白画面下给白色文字对比
++    public static final int GLASS_FILL_START = 0x42FFFFFF;  // white 26%
++    public static final int GLASS_FILL_MID = 0x1FFFFFFF;    // white 12%
++    public static final int GLASS_FILL_END = 0x2EFFFFFF;    // white 18%
++    public static final int GLASS_BORDER = 0x85FFFFFF;      // white 52%
++    public static final int GLASS_HIGHLIGHT = 0x9EFFFFFF;   // white 62%
++    public static final int GLASS_TILE = 0x24FFFFFF;        // white 14%
++    public static final int GLASS_TILE_BORDER = 0x38FFFFFF; // white 22%
++    /** 玻璃内按压涟漪：与描边解耦，描边提亮后涟漪不跟着过曝（white 20%）。 */
++    public static final int GLASS_RIPPLE = 0x33FFFFFF;
+     public static final int GLASS_ACTIVE_FILL = 0xE6FFFFFF; // white 90%
+     public static final int GLASS_ACTIVE_INK = 0xFF2B4A55;
+     public static final int GLASS_ACTIVE_ACCENT = 0xFF2F6F86;
+diff --git a/app/src/main/java/com/limelight/poca/PocaUi.java b/app/src/main/java/com/limelight/poca/PocaUi.java
+index e0e65fc..b221bbb 100644
+--- a/app/src/main/java/com/limelight/poca/PocaUi.java
++++ b/app/src/main/java/com/limelight/poca/PocaUi.java
+@@ -491,16 +491,31 @@ public final class PocaUi {
+         return d;
+     }
+ 
+-    /** 液态玻璃近似：斜向白渐变 + 30% 白描边 + 18dp 投影；Android 无法对 SurfaceView 视频做背景模糊，用半透近似。 */
++    /**
++     * 液态玻璃近似（纯白画面可读性版）：自下而上三层 —— 18% 暗底衬（GLASS_SHADE）压住白画面、
++     * 斜向白渐变填充（24/12/18%）、无填充的 1.5dp 52% 白描边（GLASS_BORDER），三层圆角一致。
++     * 投影不在这里画：Dock/抽屉由调用方 elevation 负责（14dp / 18dp），玻璃文字由调用方
++     * setShadowLayer 负责。Android 无法对 SurfaceView 视频做背景模糊，用「暗底衬 + 高不透明度
++     * 白渐变 + 高光边」近似 Web 的 blur(40px) saturate(200%) brightness(0.82)。
++     */
+     public static Drawable glass(Context c, int radiusDp) {
++        int radius = dp(c, radiusDp);
++        GradientDrawable shade = new GradientDrawable();
++        shade.setColor(PocaTokens.GLASS_SHADE);
++        shade.setCornerRadius(radius);
+         GradientDrawable fill = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                 new int[]{PocaTokens.GLASS_FILL_START, PocaTokens.GLASS_FILL_MID, PocaTokens.GLASS_FILL_END});
+-        fill.setCornerRadius(dp(c, radiusDp));
+-        fill.setStroke(Math.max(1, dp(c, 1)), PocaTokens.GLASS_BORDER);
+-        return fill;
++        fill.setCornerRadius(radius);
++        GradientDrawable border = new GradientDrawable();
++        border.setColor(0x00000000);
++        border.setCornerRadius(radius);
++        border.setStroke(Math.max(1, dp(c, 1.5f)), PocaTokens.GLASS_BORDER);
++        // LayerDrawable 的 outline 取首个非空图层（暗底衬的圆角矩形），elevation 阴影与
++        // clipToOutline 仍按圆角裁切；RippleDrawable 的 mask 走 MASK_CONTENT，内嵌 LayerDrawable 不破。
++        return new LayerDrawable(new Drawable[]{shade, fill, border});
+     }
+ 
+-    /** 玻璃内小卡 / 磁贴底：11% 白 + 15% 白边。 */
++    /** 玻璃内小卡 / 磁贴底：14% 白 + 22% 白边。 */
+     public static Drawable glassTile(Context c, int radiusDp) {
+         return PocaTokens.outlined(c, PocaTokens.GLASS_TILE, PocaTokens.GLASS_TILE_BORDER, radiusDp, 1);
+     }
+diff --git a/app/src/main/java/com/limelight/poca/SessionToolbar.java b/app/src/main/java/com/limelight/poca/SessionToolbar.java
+index 327ed25..0677703 100644
+--- a/app/src/main/java/com/limelight/poca/SessionToolbar.java
++++ b/app/src/main/java/com/limelight/poca/SessionToolbar.java
+@@ -50,14 +50,16 @@ import java.util.function.BooleanSupplier;
+ 
+ /**
+  * 会话内串流工具箱，三态：
+- * 1. 收起：38dp 玻璃圆钮（纯图标、默认 alpha 0.34、按下/拖动 0.86），可拖动并吸附在安全区内；
++ * 1. 收起：38dp 玻璃圆钮（纯图标、默认 alpha 0.52、按下/拖动 0.86），可拖动并吸附在安全区内；
+  * 2. Dock：底部居中玻璃条（高 52dp、圆角 22dp、图标 + 11sp 文字），开关项选中态近实心白；
+  * 3. 抽屉：右侧 348dp 玻璃面板（圆角 24dp），Dock 让位，遮罩或收起按钮关闭。
+  *
+- * 玻璃层 = PocaTokens.GLASS_* 渐变 + 1dp 白描边 + Dialog 深色 scrim。Android 无法对
+- * SurfaceView 视频做背景模糊，用半透明近似；抽屉仍是右对齐透明 Dialog，保留系统对话框
+- * 语义（遮罩点击、键盘可点性）与测试可见性。亮色文字用 GLASS_TEXT，激活项转近实心白 +
+- * GLASS_ACTIVE_INK/ACCENT，危险项用 GLASS_DANGER_INK。
++ * 玻璃层 = PocaTokens.GLASS_* 三层底（18% 暗底衬 + 白渐变填充 + 1.5dp 52% 白描边）+ 14–18dp
++ * elevation 投影 + 玻璃文字 1dp 暗投影。Android 无法对 SurfaceView 视频做背景模糊，用暗底衬与
++ * 更高不透明度的白渐变近似 Web 的 blur(40px) saturate(200%) brightness(0.82)：纯白画面下玻璃
++ * 仍有边界、白色文字仍有对比（旧版只有白渐变 + 白描边，在纯白画面上等于消失）。抽屉仍是右对齐
++ * 透明 Dialog，保留系统对话框语义（遮罩点击、键盘可点性）与测试可见性。亮色文字用 GLASS_TEXT，
++ * 激活项转近实心白 + GLASS_ACTIVE_INK/ACCENT，危险项用 GLASS_DANGER_INK。
+  */
+ final class SessionToolbar {
+     interface Actions extends SessionKeyboard.Sink {
+@@ -120,7 +122,8 @@ final class SessionToolbar {
+     private static final int DOCK_H_DP = 52;
+     private static final int DOCK_MAX_W_DP = 420;
+     private static final int SHEET_W_DP = 348;
+-    private static final float HANDLE_ALPHA_IDLE = 0.34f;
++    /** 收起态圆钮不透明度：0.34 在纯白画面上几乎消失，抬到 0.52；按下/拖动更实。 */
++    private static final float HANDLE_ALPHA_IDLE = 0.52f;
+     private static final float HANDLE_ALPHA_ACTIVE = 0.86f;
+     private static final int R_HANDLE = HANDLE_DP / 2;      // 19dp = 圆
+     // 玻璃浮层圆角来自 tokens.json glass.radius（卡片 ≤14 的规则不约束视频上的玻璃层）。
+@@ -131,7 +134,8 @@ final class SessionToolbar {
+     private static final int R_CONTROL = PocaTokens.GLASS_RADIUS_CONTROL;
+     private static final int R_CHIP = PocaTokens.GLASS_RADIUS_CHIP;
+     private static final int CONTROL_H_DP = 44;
+-    private static final int RIPPLE_WHITE = PocaTokens.GLASS_BORDER;
++    /** 玻璃内按压涟漪：不复用 GLASS_BORDER，描边提亮到 52% 后涟漪不跟着过曝。 */
++    private static final int RIPPLE_WHITE = PocaTokens.GLASS_RIPPLE;
+ 
+     // ---------- 纯代码线性图标（24 网格、1.6 圆头描边；不新增资源 XML） ----------
+     private static final int ICON_SLIDERS = 0, ICON_TRACKPAD = 1, ICON_MOUSE = 2,
+@@ -207,10 +211,11 @@ final class SessionToolbar {
+         this.actions = actions;
+         final Context context = frame.getContext();
+ 
+-        // 收起态：38dp 玻璃圆钮。纯图标、无文字，默认半透明，按下/拖动更实。
++        // 收起态：38dp 玻璃圆钮。纯图标、无文字，默认 52% 不透明，按下/拖动更实。
+         handle = new FrameLayout(context);
+         handle.setBackground(PocaUi.glass(context, R_HANDLE));
+         handle.setAlpha(HANDLE_ALPHA_IDLE);
++        if (Build.VERSION.SDK_INT >= 21) handle.setElevation(dp(6));
+         handle.setContentDescription("会话工具");
+         handle.setClickable(true);
+         handle.setFocusable(true);
+@@ -342,7 +347,7 @@ final class SessionToolbar {
+         bar.setOrientation(LinearLayout.HORIZONTAL);
+         bar.setGravity(Gravity.CENTER_VERTICAL);
+         bar.setBackground(PocaUi.glass(context, R_DOCK));
+-        if (Build.VERSION.SDK_INT >= 21) bar.setElevation(dp(10));
++        if (Build.VERSION.SDK_INT >= 21) bar.setElevation(dp(14));
+         bar.setPadding(dp(4), dp(4), dp(4), dp(4));
+         addDockItem(bar, ICON_TRACKPAD, "触控板", actions::trackpad, actions::toggleTrackpad);
+         addDockItem(bar, ICON_MOUSE, "键鼠直通", actions::inputPassthrough, actions::toggleInputPassthrough);
+@@ -369,6 +374,7 @@ final class SessionToolbar {
+         glyphView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+         item.addView(glyphView, new LinearLayout.LayoutParams(dp(19), dp(19)));
+         TextView text = PocaUi.text(context, label, PocaTokens.TYPE_TINY, PocaTokens.GLASS_TEXT, true);
++        glassShadow(text, true);
+         text.setSingleLine(true);
+         text.setGravity(Gravity.CENTER);
+         text.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+@@ -401,6 +407,7 @@ final class SessionToolbar {
+     private void styleDockItem(DockItem item, boolean on) {
+         Context context = item.item.getContext();
+         item.text.setTextColor(on ? PocaTokens.GLASS_ACTIVE_INK : PocaTokens.GLASS_TEXT);
++        glassShadow(item.text, !on);
+         item.text.setTypeface(Typeface.create(on ? PocaTokens.FONT_SANS_MEDIUM : PocaTokens.FONT_SANS,
+                 Typeface.NORMAL));
+         item.item.setBackground(on
+@@ -524,7 +531,7 @@ final class SessionToolbar {
+ 
+     // ================= 抽屉公共控件 =================
+ 
+-    /** 玻璃内小卡：11% 白底 + 15% 白描边（PocaUi.glassTile）。 */
++    /** 玻璃内小卡：14% 白底 + 22% 白描边（PocaUi.glassTile）。 */
+     private LinearLayout card(LinearLayout parent, String title) {
+         Context context = parent.getContext();
+         LinearLayout card = PocaUi.column(context);
+@@ -537,6 +544,7 @@ final class SessionToolbar {
+         if (title != null) {
+             TextView head = PocaUi.text(context, title, PocaTokens.TYPE_TINY,
+                     PocaTokens.GLASS_TEXT_DIM, true);
++            glassShadow(head, true);
+             head.setLetterSpacing(0.05f);
+             card.addView(head);
+         }
+@@ -559,6 +567,7 @@ final class SessionToolbar {
+         PocaTokens.type(button, PocaTokens.TYPE_CAPTION,
+                 solid ? PocaTokens.FONT_SANS_MEDIUM : PocaTokens.FONT_SANS);
+         button.setTextColor(solid ? PocaTokens.GLASS_ACTIVE_INK : PocaTokens.GLASS_TEXT);
++        glassShadow(button, !solid);
+         button.setBackground(solid
+                 ? PocaUi.glassActive(context, R_CONTROL)
+                 : PocaTokens.ripple(context, PocaUi.glassTile(context, R_CONTROL), RIPPLE_WHITE));
+@@ -576,6 +585,7 @@ final class SessionToolbar {
+         PocaTokens.type(button, PocaTokens.TYPE_CAPTION,
+                 on ? PocaTokens.FONT_SANS_MEDIUM : PocaTokens.FONT_SANS);
+         button.setTextColor(on ? PocaTokens.GLASS_ACTIVE_INK : PocaTokens.GLASS_TEXT);
++        glassShadow(button, !on);
+         button.setBackground(on
+                 ? PocaUi.glassActive(context, R_CONTROL)
+                 : PocaTokens.ripple(context, PocaUi.glassTile(context, R_CONTROL), RIPPLE_WHITE));
+@@ -593,6 +603,7 @@ final class SessionToolbar {
+         PocaTokens.type(button, PocaTokens.TYPE_CAPTION,
+                 selected ? PocaTokens.FONT_SANS_MEDIUM : PocaTokens.FONT_SANS);
+         button.setTextColor(selected ? PocaTokens.GLASS_ACTIVE_INK : PocaTokens.GLASS_TEXT);
++        glassShadow(button, !selected);
+         button.setBackground(selected
+                 ? PocaUi.glassActive(context, R_CHIP)
+                 : PocaTokens.ripple(context, PocaUi.glassTile(context, R_CHIP), RIPPLE_WHITE));
+@@ -646,10 +657,20 @@ final class SessionToolbar {
+ 
+     private TextView label(LinearLayout parent, CharSequence text, float sp, int color) {
+         TextView v = PocaUi.text(parent.getContext(), text, sp, color, false);
++        glassShadow(v, true);
+         parent.addView(v);
+         return v;
+     }
+ 
++    /** 玻璃层文字投影：纯白画面下白字靠 1dp 暗投影立住；近实心白底上的深色字不需要投影。 */
++    private void glassShadow(TextView v, boolean light) {
++        if (light) {
++            v.setShadowLayer(dp(1), 0, dp(1), 0x61060E12);
++        } else {
++            v.setShadowLayer(0f, 0f, 0f, 0);
++        }
++    }
++
+     /** 状态行：6dp 语义色点 + 13sp 白字；返回可继续刷新文字的状态 View。 */
+     private TextView statusRow(LinearLayout parent, String text, int tone) {
+         Context context = parent.getContext();
+@@ -660,6 +681,7 @@ final class SessionToolbar {
+         TextView v = PocaUi.text(context, text, PocaTokens.TYPE_CAPTION,
+                 tone == PocaTokens.TONE_DANGER ? PocaTokens.GLASS_DANGER_INK : PocaTokens.GLASS_TEXT,
+                 false);
++        glassShadow(v, true);
+         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+         lp.leftMargin = dp(7);
+@@ -871,6 +893,7 @@ final class SessionToolbar {
+         rowLp.topMargin = dp(6);
+         card.addView(row, rowLp);
+         TextView head = PocaUi.text(context, title, PocaTokens.TYPE_CAPTION, PocaTokens.GLASS_TEXT_DIM, false);
++        glassShadow(head, true);
+         row.addView(head, new LinearLayout.LayoutParams(
+                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+         Spinner spinner = new Spinner(context, Spinner.MODE_DROPDOWN);
+@@ -881,6 +904,7 @@ final class SessionToolbar {
+                 View view = super.getView(position, convertView, parent);
+                 if (view instanceof TextView) {
+                     PocaTokens.text((TextView) view, PocaTokens.TYPE_CAPTION, PocaTokens.GLASS_TEXT);
++                    glassShadow((TextView) view, true);
+                 }
+                 return view;
+             }
+@@ -928,7 +952,7 @@ final class SessionToolbar {
+         shell.setPadding(0, dp(12), dp(8), dp(12));
+         ScrollView scroll = new ScrollView(themed);
+         scroll.setBackground(PocaUi.glass(themed, R_SHEET));
+-        if (Build.VERSION.SDK_INT >= 21) scroll.setElevation(dp(16));
++        if (Build.VERSION.SDK_INT >= 21) scroll.setElevation(dp(18));
+         scroll.setClipToOutline(true);
+         shell.addView(scroll, new FrameLayout.LayoutParams(
+                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+@@ -941,6 +965,7 @@ final class SessionToolbar {
+         LinearLayout header = PocaUi.row(themed);
+         TextView sheetTitle = PocaUi.text(themed, "会话工具", PocaTokens.TYPE_HEADING,
+                 PocaTokens.GLASS_TEXT, true);
++        glassShadow(sheetTitle, true);
+         header.addView(sheetTitle, new LinearLayout.LayoutParams(0,
+                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+         Button closeButton = new Button(themed, null, android.R.attr.borderlessButtonStyle);
+@@ -948,6 +973,7 @@ final class SessionToolbar {
+         closeButton.setContentDescription("收起");
+         PocaTokens.type(closeButton, PocaTokens.TYPE_TITLE, PocaTokens.FONT_SANS);
+         closeButton.setTextColor(PocaTokens.GLASS_TEXT);
++        glassShadow(closeButton, true);
+         closeButton.setBackground(PocaTokens.ripple(themed, PocaUi.glassTile(themed, R_CHIP), RIPPLE_WHITE));
+         closeButton.setMinWidth(0);
+         closeButton.setMinimumWidth(0);
+@@ -970,6 +996,7 @@ final class SessionToolbar {
+         View live = PocaUi.dot(themed, PocaTokens.TONE_INFO, false);
+         stateRow.addView(live, new LinearLayout.LayoutParams(dp(6), dp(6)));
+         stats = PocaUi.mono(themed, "", PocaTokens.TYPE_MONO_DATA, PocaTokens.GLASS_TEXT);
++        glassShadow(stats, true);
+         stats.setPadding(0, dp(2), 0, dp(2));
+         PocaTokens.tabular(stats);
+         LinearLayout.LayoutParams statsLp = new LinearLayout.LayoutParams(0,
+diff --git a/app/src/test/java/com/limelight/poca/SessionToolbarTest.java b/app/src/test/java/com/limelight/poca/SessionToolbarTest.java
+index a6eada2..f31ca84 100644
+--- a/app/src/test/java/com/limelight/poca/SessionToolbarTest.java
++++ b/app/src/test/java/com/limelight/poca/SessionToolbarTest.java
+@@ -3,6 +3,8 @@ package com.limelight.poca;
+ import android.app.Activity;
+ import android.app.Application;
+ import android.app.Dialog;
++import android.graphics.drawable.Drawable;
++import android.graphics.drawable.LayerDrawable;
+ import android.os.Looper;
+ import android.view.MotionEvent;
+ import android.view.View;
+@@ -225,7 +227,7 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+         View handle = handle();
+         assertNotNull(handle);
+         assertEquals("38dp 圆钮", dp(38), handle.getWidth());
+-        assertEquals("默认 alpha 0.34", 0.34f, handle.getAlpha(), 0.001f);
++        assertEquals("默认 alpha 0.52", 0.52f, handle.getAlpha(), 0.001f);
+         assertFalse("收起态不显示 Dock", dockShown());
+         assertNull("仅展开 Dock 不创建对话框", ShadowDialog.getLatestDialog());
+         assertTrue(handle.performClick());
+@@ -242,6 +244,12 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+         assertFalse(dockShown());
+     }
+ 
++    @Test public void glassIsDarkShadePlusWhiteGradientPlusBorder() {
++        Drawable glass = PocaUi.glass(frame.getContext(), 19);
++        assertTrue("玻璃底应为 LayerDrawable", glass instanceof LayerDrawable);
++        assertEquals("自下而上：暗底衬 + 白渐变 + 描边", 3, ((LayerDrawable) glass).getNumberOfLayers());
++    }
++
+     @Test public void dockItemsDriveSessionActionsWithoutOpeningTheDrawer() {
+         showDock();
+         find(frame, "触控板").performClick();
+@@ -537,7 +545,7 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+         motion(handle,MotionEvent.ACTION_DOWN,500,100);
+         assertEquals("按下时提亮", 0.86f, handle.getAlpha(), 0.001f);
+         motion(handle,MotionEvent.ACTION_MOVE,-100,900); motion(handle,MotionEvent.ACTION_UP,-100,900);
+-        assertEquals("松开后回到半透明", 0.34f, handle.getAlpha(), 0.001f);
++        assertEquals("松开后回到 52%", 0.52f, handle.getAlpha(), 0.001f);
+         assertNull(ShadowDialog.getLatestDialog()); assertFalse("拖动不展开 Dock",dockShown());
+         assertTrue(handle.getX()>=0 && handle.getY()+handle.getHeight()<=frame.getHeight());
+         layoutFrame(320,200); assertTrue(handle.getX()+handle.getWidth()<=320 && handle.getY()+handle.getHeight()<=200);

@@ -36,10 +36,14 @@
   --color-accent: #3e6d84;
   --color-accent-soft: #41738b;
 
-  /* 渐变卡两端 */
-  --color-grad-light: #f0f8f9;
-  --color-grad-mid: #f4fbfc;
-  --color-grad-dark: #d3e8ee;
+  /* 渐变卡三段 */
+  --color-grad-light: #bef7f7;
+  --color-grad-mid: #75d8e8;
+  --color-grad-dark: #5ac3e0;
+
+  /* 渐变卡专用深色文字：只在 .card.inverse 作用域使用，不参与全局四级文字 */
+  --color-grad-ink: #203137;
+  --color-grad-dim: #2b434c;
 
   /* 文字四级 */
   --color-ink: #203137;
@@ -114,6 +118,10 @@
   --grad-light: var(--color-grad-light);
   --grad-mid: var(--color-grad-mid);
   --grad-dark: var(--color-grad-dark);
+
+  /* 渐变卡专用深色文字（见 tokens.json color.gradient.ink / dim） */
+  --grad-ink: var(--color-grad-ink);
+  --grad-dim: var(--color-grad-dim);
 
   --ink: var(--color-ink);
   --body: var(--color-body);
@@ -365,7 +373,9 @@
     min-height: 28px;
   }
 
-  /* 主卡：唯一的主状态载体。主题色同色系渐变，靠面积 + 渐变 + 左侧状态条建立层级。 */
+  /* 主卡：唯一的主状态载体。主题色同色系渐变，靠面积 + 渐变 + 左侧状态条建立层级。
+     深端 #5AC3E0 上 --dim / --muted（2.8 / 2.4:1）掉出 AA，
+     卡内 12–13px 文字改用渐变卡专用深色 --grad-ink / --grad-dim；全局四级文字不变。 */
   .card.inverse {
     background: linear-gradient(
       118deg,
@@ -373,17 +383,29 @@
       var(--grad-mid) 44%,
       var(--grad-dark) 100%
     );
-    color: var(--ink);
+    color: var(--grad-ink);
     box-shadow: var(--shadow-card);
   }
-  .card.inverse .card-title {
-    color: var(--dim);
-  }
-  .card.inverse .muted {
-    color: var(--muted);
+  .card.inverse .card-title,
+  .card.inverse .metric .label,
+  .card.inverse .metric .foot,
+  .card.inverse .metric .value .unit,
+  .card.inverse .kv .k,
+  .card.inverse .muted,
+  .card.inverse .phase .name,
+  .card.inverse .phase[data-state="done"] .name {
+    color: var(--grad-dim);
   }
   .card.inverse .display {
     color: var(--water-6);
+  }
+  .card.inverse .phase[data-state="active"] .name {
+    color: var(--grad-ink);
+    font-weight: 500;
+  }
+  .card.inverse .latency .v .unit {
+    opacity: 1;
+    color: var(--grad-dim);
   }
 
   /* 凹陷卡：次级信息，形状即层级 */

@@ -364,6 +364,8 @@ export interface ConsoleSettings {
   binDir: string;
   consolePort: number;
   autoStart: boolean;
+  /** daemon 启动（含开机自启拉起）后是否自动上线；下次启动控制台生效。 */
+  autoOnline?: boolean;
   /** 串流时是否把系统默认播放设备切到虚拟声卡（关闭 = 保留本机扬声器）。 */
   audioTakeover?: boolean;
   /** 驱动下载源；旧 daemon 缺省按 auto。 */

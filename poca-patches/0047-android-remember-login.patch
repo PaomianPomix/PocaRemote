@@ -1,0 +1,909 @@
+diff --git a/app/build.gradle b/app/build.gradle
+index f620979..a516801 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -11,8 +11,8 @@ android {
+         minSdk 21
+         targetSdk 36
+ 
+-        versionName "12.2-poca.p2p.19"
+-        versionCode = 345
++        versionName "12.2-poca.p2p.20"
++        versionCode = 346
+ 
+         // Generate native debug symbols to allow Google Play to symbolicate our native crashes
+         ndk.debugSymbolLevel = 'FULL'
+diff --git a/app/src/main/java/com/limelight/poca/AccountActivity.java b/app/src/main/java/com/limelight/poca/AccountActivity.java
+index 872533c..d4a0fda 100644
+--- a/app/src/main/java/com/limelight/poca/AccountActivity.java
++++ b/app/src/main/java/com/limelight/poca/AccountActivity.java
+@@ -39,7 +39,7 @@ import java.util.concurrent.Future;
+  * 未登录 = hero（字标 + 吉祥物）+ 登录卡；已登录 = 账号标题行 + 设备卡 + 管理身份卡 + 动作条。
+  * 网络、会话、管理员角色探测与忙碌锁逻辑保持 v1 行为不变。
+  */
+-public final class AccountActivity extends Activity {
++public class AccountActivity extends Activity {
+     /** design 的 .dev .nm：14px medium ink。 */
+     private static final float DEVICE_NAME_SP = 14f;
+     /** hero 宽度 = 屏宽 × 0.618（design 的 61.8%）。 */
+@@ -61,6 +61,12 @@ public final class AccountActivity extends Activity {
+     private TextView statusText;
+     private boolean busy;
+     private boolean managing, openingStream;
++    /** 启动时最多自动登录一次；失败就停在登录页，不再反复尝试（避免输错密码后死循环）。 */
++    private boolean autoLoginTried;
++    /** 会话过期后的静默重登也最多一次，防止服务端持续 401 时形成重试环。 */
++    private boolean reloginTried;
++    /** 登录页的密码输入框；登录成功/切换页面时清空，避免明文留在视图里。 */
++    private EditText passwordField;
+ 
+     @Override public void onCreate(Bundle state) {
+         super.onCreate(state);
+@@ -70,7 +76,17 @@ public final class AccountActivity extends Activity {
+     @Override protected void onStart() {
+         super.onStart();
+         openingStream = false;
+-        if (!busy) { if (account.contains("bearer")) directory(); else loginForm(); }
++        if (busy) return;
++        if (account.contains("bearer")) {
++            directory();
++            return;
++        }
++        // 登录页先铺出来（失败时用户能直接改），再尝试一次自动登录。
++        loginForm();
++        if (!autoLoginTried) {
++            autoLoginTried = true;
++            tryAutoLogin("正在自动登录…");
++        }
+     }
+     @Override protected void onDestroy() { roles.shutdownNow(); worker.shutdownNow(); super.onDestroy(); }
+ 
+@@ -93,6 +109,7 @@ public final class AccountActivity extends Activity {
+         PocaTokens.applySystemBarInsets(scroll);
+         listBox = null; managementBox = null; headerTag = null;
+         statusLine = null; statusDot = null; statusText = null;
++        passwordField = null;
+     }
+ 
+     // ================= 状态行 =================
+@@ -242,9 +259,25 @@ public final class AccountActivity extends Activity {
+         server.setHint("https://…");
+         EditText user = field(card, "账号", account.getString("user", ""),
+                 InputType.TYPE_CLASS_TEXT);
+-        EditText password = field(card, "密码", "",
++        // 记住过密码就直接填回来；解不开（换机/清数据）时按没保存处理，不弹错。
++        String savedPassword = PocaLoginVault.rememberSupported() ? PocaLoginVault.password(this) : null;
++        EditText password = field(card, "密码", savedPassword == null ? "" : savedPassword,
+                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+         password.setSaveEnabled(false);
++        passwordField = password;
++
++        final boolean canRemember = PocaLoginVault.rememberSupported();
++        final PocaUi.PocaSwitch rememberSwitch = new PocaUi.PocaSwitch(this, PocaLoginVault.rememberSelected(this));
++        final PocaUi.PocaSwitch autoSwitch = new PocaUi.PocaSwitch(this, PocaLoginVault.autoLoginSelected(this));
++        // 标签只给 UI 自测与无障碍定位用（界面不显示）。
++        rememberSwitch.setTag("remember");
++        autoSwitch.setTag("auto-login");
++        if (!canRemember) {
++            rememberSwitch.setEnabled(false);
++            autoSwitch.setEnabled(false);
++            rememberSwitch.setAlpha(0.4f);
++            autoSwitch.setAlpha(0.4f);
++        }
+ 
+         Button login = PocaUi.btn(this, "登录", PocaTokens.PRIMARY);
+         LinearLayout.LayoutParams loginLp = new LinearLayout.LayoutParams(
+@@ -253,17 +286,20 @@ public final class AccountActivity extends Activity {
+         card.addView(login, loginLp);
+         login.setOnClickListener(v -> {
+             if (busy) return;
+-            String base = server.getText().toString().trim();
+-            String name = user.getText().toString().trim();
+-            String pass = password.getText().toString();
+-            run("正在登录…", () -> new PocaClient(base).login(name, pass), session -> {
+-                account.edit().putString("server", base).putString("user", name)
+-                        .putString("bearer", session.bearer).apply();
+-                password.setText("");
+-                directory(session.adminHint);
+-            });
++            submitLogin(server.getText().toString().trim(), user.getText().toString().trim(),
++                    password.getText().toString(), rememberSwitch.isChecked(), "正在登录…");
+         });
+ 
++        // 记住密码 / 自动登录：自动登录依赖记住密码，关掉一个就连带关掉另一个。
++        card.addView(PocaUi.switchRow(this, "记住密码", rememberSwitch, checked -> {
++            PocaLoginVault.setRemember(this, checked);
++            if (!checked) autoSwitch.setChecked(false);
++        }));
++        PocaUi.add(card, PocaUi.switchRow(this, "自动登录", autoSwitch, checked -> {
++            if (checked) rememberSwitch.setChecked(true);
++            PocaLoginVault.setAutoLogin(this, checked);
++        }), PocaTokens.SPACE_1);
++
+         LinearLayout quick = PocaUi.row(this);
+         Button ipv4 = secondaryChip("公网 IPv4");
+         Button probe = secondaryChip("测试服务");
+@@ -285,6 +321,46 @@ public final class AccountActivity extends Activity {
+         PocaUi.add(box, card, PocaTokens.SPACE_3);
+     }
+ 
++    /**
++     * 登录并落凭据。keepPassword = 「记住密码」开关；成功后进入设备列表。
++     * 保存失败（密钥库不可用）不影响本次登录，只是下次仍要手输密码。
++     */
++    private void submitLogin(String base, String name, String pass, boolean keepPassword, String message) {
++        run(message, () -> login(base, name, pass), session -> {
++            account.edit().putString("server", base).putString("user", name)
++                    .putString("bearer", session.bearer).apply();
++            if (keepPassword && !PocaLoginVault.save(this, pass)) {
++                PocaLoginVault.setRemember(this, false);
++            } else if (!keepPassword) {
++                PocaLoginVault.forget(this);
++            }
++            reloginTried = false;
++            if (passwordField != null) passwordField.setText("");
++            directory(session.adminHint);
++        });
++    }
++
++    /** 登录请求；单元测试替换成不发网络的实现（与 AccountStreamActivity.authorize 同一套接缝）。 */
++    PocaClient.Session login(String service, String name, String password) throws Exception {
++        return new PocaClient(service).login(name, password);
++    }
++
++    /** 设备列表请求；单元测试替换成不发网络的实现（与 login 同一套接缝）。 */
++    org.json.JSONArray devices(String service, String token) throws Exception {
++        return new PocaClient(service).devices(token);
++    }
++
++    /** 用已保存的凭据静默登录一次；条件不足（没开自动登录/没有密码）时什么都不做。 */
++    private void tryAutoLogin(String message) {
++        if (account.contains("bearer")) return;
++        if (!PocaLoginVault.autoLoginSelected(this) || !PocaLoginVault.passwordSaved(this)) return;
++        final String base = account.getString("server", "").trim();
++        final String name = account.getString("user", "").trim();
++        final String saved = PocaLoginVault.password(this);
++        if (base.isEmpty() || name.isEmpty() || saved == null || saved.isEmpty()) return;
++        submitLogin(base, name, saved, true, message);
++    }
++
+     // ================= 设备列表 =================
+ 
+     private void directory() { directory(null); }
+@@ -305,7 +381,7 @@ public final class AccountActivity extends Activity {
+                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+         dock(service, token);
+ 
+-        run("正在获取本账号设备…", () -> new PocaClient(service).devices(token), rows -> {
++        run("正在获取本账号设备…", () -> devices(service, token), rows -> {
+             if (statusLine != null) statusLine.setVisibility(View.GONE);
+             if (Boolean.TRUE.equals(adminFromLogin)) adminCard();
+             int online = 0;
+@@ -526,6 +602,10 @@ public final class AccountActivity extends Activity {
+         addChip(bar, actionChip("测试服务", PocaTokens.SECONDARY), () -> testService(service));
+         addChip(bar, actionChip("退出", PocaTokens.DANGER), () -> {
+             account.edit().remove("bearer").apply();
++            // 退出登录连保存的密码一起清掉：共用设备时不该留下还能自动登录的凭据。
++            PocaLoginVault.forget(this);
++            autoLoginTried = true;
++            reloginTried = true;
+             worker.execute(() -> {
+                 try { new PocaClient(service).logout(token); }
+                 catch (IOException ignored) { /* expires server-side */ }
+@@ -535,6 +615,20 @@ public final class AccountActivity extends Activity {
+         PocaUi.add(box, scroller, PocaTokens.SPACE_3);
+     }
+ 
++    /**
++     * 令牌失效（过期/被顶掉）：开了自动登录且还有保存的密码时静默重登一次，
++     * 否则回到登录页手动登录。重登本身再失败就停在登录页，不再重试。
++     */
++    private void sessionExpired() {
++        if (reloginTried) {
++            loginForm();
++            return;
++        }
++        reloginTried = true;
++        loginForm();
++        tryAutoLogin("登录状态已过期，正在重新登录…");
++    }
++
+     // ================= 网络动作（行为与 v1 一致） =================
+ 
+     private interface Result<T> { void show(T value); }
+@@ -550,7 +644,8 @@ public final class AccountActivity extends Activity {
+                     if (isDestroyed() || isFinishing()) return;
+                     busy = false;
+                     if (ex instanceof PocaClient.ApiError && ((PocaClient.ApiError)ex).code == 401 && account.contains("bearer")) {
+-                        account.edit().remove("bearer").apply(); loginForm();
++                        account.edit().remove("bearer").apply();
++                        sessionExpired();
+                     }
+                     setStatus(ex instanceof org.json.JSONException ? "服务响应格式不正确"
+                             : ex.getMessage() != null ? ex.getMessage() : "请求失败", PocaTokens.TONE_DANGER);
+diff --git a/app/src/main/java/com/limelight/poca/PocaLoginVault.java b/app/src/main/java/com/limelight/poca/PocaLoginVault.java
+new file mode 100644
+index 0000000..3108b15
+--- /dev/null
++++ b/app/src/main/java/com/limelight/poca/PocaLoginVault.java
+@@ -0,0 +1,213 @@
++package com.limelight.poca;
++
++import android.annotation.TargetApi;
++import android.content.Context;
++import android.content.SharedPreferences;
++import android.os.Build;
++import android.util.Base64;
++
++import java.nio.charset.StandardCharsets;
++import java.security.KeyStore;
++
++import javax.crypto.Cipher;
++import javax.crypto.KeyGenerator;
++import javax.crypto.SecretKey;
++import javax.crypto.spec.GCMParameterSpec;
++
++/**
++ * 登录凭据库：主控端登录页「记住密码 / 自动登录」的落盘与读取。
++ *
++ * 密码不写明文：用 AndroidKeyStore 里不可导出的 AES-256-GCM 密钥加密后存进 poca_account；
++ * 服务地址与账号本来就不是秘密，沿用明文键。密钥只存在于系统密钥库，随 App 卸载销毁，
++ * 换机/清数据后旧密文解不开，按「没保存过」处理并清掉，不阻塞登录。
++ *
++ * Android 6.0（API 23）以下没有 AndroidKeyStore 对称密钥，保存能力直接不可用：
++ * 界面用 {@link #rememberSupported()} 给出原因并禁用开关，而不是静默失败。
++ */
++final class PocaLoginVault {
++    static final String PREFS = "poca_account";
++    private static final String KEY_REMEMBER = "remember_password";
++    private static final String KEY_AUTO_LOGIN = "auto_login";
++    private static final String KEY_SEALED = "password_sealed";
++    /** 密钥别名；换算法或格式时改版本后缀，旧密文自然作废。 */
++    private static final String KEY_ALIAS = "poca.login.v1";
++    /** 密文格式：v1:base64(iv[12] || AES-GCM 密文+tag)。改格式必须换前缀。 */
++    private static final String SEALED_PREFIX = "v1:";
++    private static final int GCM_TAG_BITS = 128;
++    private static final int GCM_IV_BYTES = 12;
++
++    private PocaLoginVault() {}
++
++    /** 加解密实现；独立成接口是为了让单元测试不依赖真实 AndroidKeyStore。 */
++    interface Sealer {
++        String seal(String plain) throws Exception;
++
++        String open(String sealed) throws Exception;
++    }
++
++    private static Sealer sealer;
++
++    private static Sealer sealer() {
++        if (sealer == null) {
++            sealer = rememberSupported() ? new KeystoreSealer() : new UnsupportedSealer();
++        }
++        return sealer;
++    }
++
++    /** 仅供单元测试替换（Robolectric 没有真实密钥库）；传 null 恢复系统实现。 */
++    static void useSealer(Sealer replacement) {
++        sealer = replacement;
++    }
++
++    static boolean rememberSupported() {
++        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.M;
++    }
++
++    private static SharedPreferences prefs(Context context) {
++        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
++    }
++
++    /** 「记住密码」开关的意图状态（勾上了但还没成功登录过时也返回 true）。 */
++    static boolean rememberSelected(Context context) {
++        return rememberSupported() && prefs(context).getBoolean(KEY_REMEMBER, false);
++    }
++
++    /** 是否已经保存过可用的密码（自动登录的前提）。 */
++    static boolean passwordSaved(Context context) {
++        return rememberSupported() && prefs(context).getString(KEY_SEALED, null) != null;
++    }
++
++    /** 已保存的密码；解不开就当作没保存并清掉旧密文，绝不抛出到界面。 */
++    static String password(Context context) {
++        if (!passwordSaved(context)) return null;
++        String sealed = prefs(context).getString(KEY_SEALED, null);
++        try {
++            return sealer().open(sealed);
++        } catch (Exception ignored) {
++            // 换机、清数据或系统密钥库重置后旧密文不可解：清掉，让用户重新输入一次。
++            forgetPassword(context);
++            return null;
++        }
++    }
++
++    /** 记录「记住密码」意图；关闭时同时清掉已保存的密码与自动登录。 */
++    static void setRemember(Context context, boolean enabled) {
++        if (!enabled) {
++            forget(context);
++            return;
++        }
++        prefs(context).edit().putBoolean(KEY_REMEMBER, true).apply();
++    }
++
++    /** 保存密码（登录成功后调用）；失败返回 false，由界面给提示，不抛异常。 */
++    static boolean save(Context context, String password) {
++        if (!rememberSupported() || password == null || password.isEmpty()) return false;
++        try {
++            String sealed = sealer().seal(password);
++            prefs(context).edit()
++                    .putString(KEY_SEALED, sealed)
++                    .putBoolean(KEY_REMEMBER, true)
++                    .apply();
++            return true;
++        } catch (Exception ignored) {
++            forget(context);
++            return false;
++        }
++    }
++
++    /** 只清密码与自动登录，保留「记住密码」意图以外的其它偏好（服务地址/账号不在这里）。 */
++    static void forgetPassword(Context context) {
++        prefs(context).edit()
++                .remove(KEY_SEALED)
++                .putBoolean(KEY_AUTO_LOGIN, false)
++                .apply();
++    }
++
++    /** 退出登录、关闭记住密码：清密码 + 自动登录 + 意图，下次启动回到登录页。 */
++    static void forget(Context context) {
++        prefs(context).edit()
++                .remove(KEY_SEALED)
++                .putBoolean(KEY_REMEMBER, false)
++                .putBoolean(KEY_AUTO_LOGIN, false)
++                .apply();
++    }
++
++    /** 「自动登录」开关：没有可用的密码时不允许打开（调用方负责先把记住密码打开）。 */
++    static boolean autoLoginSelected(Context context) {
++        return rememberSelected(context) && prefs(context).getBoolean(KEY_AUTO_LOGIN, false);
++    }
++
++    static void setAutoLogin(Context context, boolean enabled) {
++        if (!enabled) {
++            prefs(context).edit().putBoolean(KEY_AUTO_LOGIN, false).apply();
++            return;
++        }
++        prefs(context).edit()
++                .putBoolean(KEY_REMEMBER, true)
++                .putBoolean(KEY_AUTO_LOGIN, true)
++                .apply();
++    }
++
++    /** 系统密钥库不可用时的占位实现：读写都失败，界面据此提示而不是假装保存成功。 */
++    private static final class UnsupportedSealer implements Sealer {
++        @Override public String seal(String plain) throws Exception {
++            throw new IllegalStateException("unsupported");
++        }
++
++        @Override public String open(String sealed) throws Exception {
++            throw new IllegalStateException("unsupported");
++        }
++    }
++
++    @TargetApi(23)
++    private static final class KeystoreSealer implements Sealer {
++        @Override public String seal(String plain) throws Exception {
++            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
++            cipher.init(Cipher.ENCRYPT_MODE, key());
++            byte[] iv = cipher.getIV();
++            byte[] body = cipher.doFinal(plain.getBytes(StandardCharsets.UTF_8));
++            if (iv == null || iv.length < GCM_IV_BYTES) throw new IllegalStateException("iv");
++            byte[] out = new byte[GCM_IV_BYTES + body.length];
++            System.arraycopy(iv, 0, out, 0, GCM_IV_BYTES);
++            System.arraycopy(body, 0, out, GCM_IV_BYTES, body.length);
++            return SEALED_PREFIX + Base64.encodeToString(out, Base64.NO_WRAP);
++        }
++
++        @Override public String open(String sealed) throws Exception {
++            if (sealed == null || !sealed.startsWith(SEALED_PREFIX)) {
++                throw new IllegalStateException("format");
++            }
++            byte[] raw = Base64.decode(sealed.substring(SEALED_PREFIX.length()), Base64.NO_WRAP);
++            if (raw.length <= GCM_IV_BYTES) throw new IllegalStateException("short");
++            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
++            cipher.init(Cipher.DECRYPT_MODE, key(),
++                    new GCMParameterSpec(GCM_TAG_BITS, raw, 0, GCM_IV_BYTES));
++            byte[] plain = cipher.doFinal(raw, GCM_IV_BYTES, raw.length - GCM_IV_BYTES);
++            return new String(plain, StandardCharsets.UTF_8);
++        }
++
++        /** 取（或首次生成）不可导出的 AES-256-GCM 密钥；用户不认证即可用，否则无法后台自动登录。 */
++        private static SecretKey key() throws Exception {
++            KeyStore store = KeyStore.getInstance("AndroidKeyStore");
++            store.load(null);
++            if (store.containsAlias(KEY_ALIAS)) {
++                KeyStore.Entry entry = store.getEntry(KEY_ALIAS, null);
++                if (entry instanceof KeyStore.SecretKeyEntry) {
++                    return ((KeyStore.SecretKeyEntry) entry).getSecretKey();
++                }
++                store.deleteEntry(KEY_ALIAS);
++            }
++            KeyGenerator generator = KeyGenerator.getInstance("AES", "AndroidKeyStore");
++            generator.init(new android.security.keystore.KeyGenParameterSpec.Builder(
++                    KEY_ALIAS, android.security.keystore.KeyProperties.PURPOSE_ENCRYPT
++                            | android.security.keystore.KeyProperties.PURPOSE_DECRYPT)
++                    .setBlockModes(android.security.keystore.KeyProperties.BLOCK_MODE_GCM)
++                    .setEncryptionPaddings(android.security.keystore.KeyProperties.ENCRYPTION_PADDING_NONE)
++                    .setKeySize(256)
++                    .setRandomizedEncryptionRequired(true)
++                    .setUserAuthenticationRequired(false)
++                    .build());
++            return generator.generateKey();
++        }
++    }
++}
+diff --git a/app/src/main/java/com/limelight/poca/PocaUi.java b/app/src/main/java/com/limelight/poca/PocaUi.java
+index 1e0d8f4..e0e65fc 100644
+--- a/app/src/main/java/com/limelight/poca/PocaUi.java
++++ b/app/src/main/java/com/limelight/poca/PocaUi.java
+@@ -349,11 +349,15 @@ public final class PocaUi {
+ 
+     /** 开关行：左侧名称 + 右侧 36×20 开关，最小高 44dp。 */
+     public static LinearLayout switchRow(Context c, CharSequence name, boolean checked, PocaSwitch.OnCheckedChange listener) {
++        return switchRow(c, name, new PocaSwitch(c, checked), listener);
++    }
++
++    /** 开关行的另一种写法：复用调用方持有的开关（两个开关需要互相联动时用这个重载）。 */
++    public static LinearLayout switchRow(Context c, CharSequence name, PocaSwitch toggle, PocaSwitch.OnCheckedChange listener) {
+         LinearLayout row = row(c);
+         row.setMinimumHeight(dp(c, 44));
+         TextView label = text(c, name, PocaTokens.TYPE_BODY, PocaTokens.TEXT_PRIMARY, false);
+         row.addView(label, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+-        PocaSwitch toggle = new PocaSwitch(c, checked);
+         toggle.setOnCheckedChange(listener);
+         row.addView(toggle, new LinearLayout.LayoutParams(
+                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+diff --git a/app/src/test/java/com/limelight/poca/AccountLoginRememberTest.java b/app/src/test/java/com/limelight/poca/AccountLoginRememberTest.java
+new file mode 100644
+index 0000000..74b47fc
+--- /dev/null
++++ b/app/src/test/java/com/limelight/poca/AccountLoginRememberTest.java
+@@ -0,0 +1,294 @@
++package com.limelight.poca;
++
++import android.app.Application;
++import android.content.Context;
++import android.content.SharedPreferences;
++import android.os.Looper;
++import android.view.View;
++import android.view.ViewGroup;
++import android.widget.Button;
++import android.widget.EditText;
++
++import org.junit.After;
++import org.junit.Before;
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.Robolectric;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.RuntimeEnvironment;
++import org.robolectric.annotation.Config;
++
++import java.io.IOException;
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.List;
++import java.util.concurrent.atomic.AtomicInteger;
++import java.util.function.BooleanSupplier;
++
++import static org.junit.Assert.*;
++import static org.robolectric.Shadows.shadowOf;
++
++/**
++ * 登录页「记住密码 / 自动登录」的行为：登录请求换成不发网络的假实现（与
++ * AccountStreamActivity.authorize 同一套接缝），其余 UI、凭据落盘与开关联动都是真实代码。
++ */
++@RunWith(RobolectricTestRunner.class)
++@Config(sdk = 28, application = Application.class)
++public class AccountLoginRememberTest {
++    /** 计数登录/设备列表调用；failing / rejectDevices 用来模拟服务不可达与会话失效。 */
++    public static class Fixture extends AccountActivity {
++        static volatile Exception failing;
++        /** 第一次设备列表请求返回 401（模拟令牌过期），之后正常返回空列表。 */
++        static volatile boolean rejectDevices;
++        final AtomicInteger logins = new AtomicInteger();
++        final AtomicInteger deviceCalls = new AtomicInteger();
++        final List<String> seen = Collections.synchronizedList(new ArrayList<>());
++
++        @Override PocaClient.Session login(String service, String name, String password) throws Exception {
++            logins.incrementAndGet();
++            seen.add(service + "|" + name + "|" + password);
++            if (failing != null) throw failing;
++            return new PocaClient.Session("fixture-token", Boolean.FALSE);
++        }
++
++        @Override org.json.JSONArray devices(String service, String token) throws Exception {
++            if (rejectDevices && deviceCalls.incrementAndGet() == 1) {
++                throw new PocaClient.ApiError(401, "设备列表：HTTP 401，此请求未获身份认证");
++            }
++            return new org.json.JSONArray();
++        }
++    }
++
++    private static final class PlainSealer implements PocaLoginVault.Sealer {
++        @Override public String seal(String plain) {
++            return "fake:" + java.util.Base64.getEncoder().encodeToString(
++                    plain.getBytes(java.nio.charset.StandardCharsets.UTF_8));
++        }
++
++        @Override public String open(String sealed) {
++            return new String(java.util.Base64.getDecoder().decode(sealed.substring("fake:".length())),
++                    java.nio.charset.StandardCharsets.UTF_8);
++        }
++    }
++
++    private Context context;
++    private Fixture activity;
++
++    @Before public void setUp() {
++        context = RuntimeEnvironment.getApplication();
++        prefs().edit().clear().commit();
++        Fixture.failing = null;
++        Fixture.rejectDevices = false;
++        PocaLoginVault.useSealer(new PlainSealer());
++    }
++
++    @After public void tearDown() {
++        Fixture.failing = null;
++        Fixture.rejectDevices = false;
++        if (activity != null) {
++            activity.finish();
++            activity = null;
++        }
++        PocaLoginVault.useSealer(null);
++        prefs().edit().clear().commit();
++    }
++
++    private SharedPreferences prefs() {
++        return context.getSharedPreferences("poca_account", Context.MODE_PRIVATE);
++    }
++
++    private Fixture start() {
++        activity = Robolectric.buildActivity(Fixture.class).create().start().get();
++        return activity;
++    }
++
++    private void until(BooleanSupplier check) {
++        for (int i = 0; i < 250; i++) {
++            shadowOf(Looper.getMainLooper()).idle();
++            if (check.getAsBoolean()) return;
++            try {
++                Thread.sleep(8);
++            } catch (InterruptedException ignored) {
++                Thread.currentThread().interrupt();
++                break;
++            }
++        }
++        fail("等待条件超时");
++    }
++
++    private void settle(int ms) {
++        long deadline = System.currentTimeMillis() + ms;
++        while (System.currentTimeMillis() < deadline) {
++            shadowOf(Looper.getMainLooper()).idle();
++            try {
++                Thread.sleep(8);
++            } catch (InterruptedException ignored) {
++                Thread.currentThread().interrupt();
++                return;
++            }
++        }
++        shadowOf(Looper.getMainLooper()).idle();
++    }
++
++    private View decor() {
++        return activity.getWindow().getDecorView();
++    }
++
++    private static View byTag(View root, String tag) {
++        if (root == null) return null;
++        if (tag.equals(root.getTag())) return root;
++        if (root instanceof ViewGroup) {
++            ViewGroup group = (ViewGroup) root;
++            for (int i = 0; i < group.getChildCount(); i++) {
++                View found = byTag(group.getChildAt(i), tag);
++                if (found != null) return found;
++            }
++        }
++        return null;
++    }
++
++    private static Button button(View root, String text) {
++        List<View> views = new ArrayList<>();
++        collect(root, Button.class, views);
++        for (View view : views) {
++            if (text.contentEquals(((Button) view).getText())) return (Button) view;
++        }
++        return null;
++    }
++
++    private static void collect(View root, Class<? extends View> type, List<View> out) {
++        if (root == null) return;
++        if (type.isInstance(root)) out.add(root);
++        if (root instanceof ViewGroup) {
++            ViewGroup group = (ViewGroup) root;
++            for (int i = 0; i < group.getChildCount(); i++) collect(group.getChildAt(i), type, out);
++        }
++    }
++
++    @Test public void 开启自动登录后启动即用保存的密码登录() {
++        prefs().edit().putString("server", "https://account.invalid").putString("user", "member").commit();
++        PocaLoginVault.setAutoLogin(context, true);
++        assertTrue(PocaLoginVault.save(context, "member-pass"));
++
++        Fixture screen = start();
++        until(() -> "fixture-token".equals(prefs().getString("bearer", "")));
++        assertEquals(1, screen.logins.get());
++        assertEquals("https://account.invalid|member|member-pass", screen.seen.get(0));
++        // 登录成功进入设备列表，不会再停在登录页。
++        assertNull(byTag(decor(), "auto-login"));
++    }
++
++    @Test public void 未开启自动登录时停在登录页并把密码填回来() {
++        prefs().edit().putString("server", "https://account.invalid").putString("user", "member").commit();
++        PocaLoginVault.setRemember(context, true);
++        assertTrue(PocaLoginVault.save(context, "member-pass"));
++
++        Fixture screen = start();
++        settle(250);
++        assertEquals(0, screen.logins.get());
++        assertFalse(prefs().contains("bearer"));
++        List<View> fields = new ArrayList<>();
++        collect(decor(), EditText.class, fields);
++        assertEquals(3, fields.size());
++        assertEquals("member-pass", ((EditText) fields.get(2)).getText().toString());
++    }
++
++    @Test public void 自动登录开关会同时打开记住密码并互相联动() {
++        Fixture screen = start();
++        View autoSwitch = byTag(decor(), "auto-login");
++        View rememberSwitch = byTag(decor(), "remember");
++        assertNotNull(autoSwitch);
++        assertNotNull(rememberSwitch);
++
++        autoSwitch.performClick();
++        assertTrue(PocaLoginVault.autoLoginSelected(context));
++        assertTrue(PocaLoginVault.rememberSelected(context));
++        assertTrue(((PocaUi.PocaSwitch) rememberSwitch).isChecked());
++        assertTrue(((PocaUi.PocaSwitch) autoSwitch).isChecked());
++
++        rememberSwitch.performClick();
++        assertFalse(PocaLoginVault.rememberSelected(context));
++        assertFalse(PocaLoginVault.autoLoginSelected(context));
++        assertFalse(((PocaUi.PocaSwitch) autoSwitch).isChecked());
++    }
++
++    @Test public void 勾选记住密码后手动登录会保存密码() {
++        Fixture screen = start();
++        byTag(decor(), "remember").performClick();
++
++        List<View> fields = new ArrayList<>();
++        collect(decor(), EditText.class, fields);
++        assertEquals(3, fields.size());
++        ((EditText) fields.get(0)).setText("https://account.invalid");
++        ((EditText) fields.get(1)).setText("member");
++        ((EditText) fields.get(2)).setText("typed-pass");
++
++        Button login = button(decor(), "登录");
++        assertNotNull(login);
++        login.performClick();
++
++        until(() -> screen.logins.get() == 1);
++        until(() -> "fixture-token".equals(prefs().getString("bearer", "")));
++        assertTrue(PocaLoginVault.passwordSaved(context));
++        assertEquals("typed-pass", PocaLoginVault.password(context));
++        assertEquals("https://account.invalid", prefs().getString("server", ""));
++    }
++
++    @Test public void 自动登录失败后停在登录页且只尝试一次() {
++        prefs().edit().putString("server", "https://account.invalid").putString("user", "member").commit();
++        PocaLoginVault.setAutoLogin(context, true);
++        assertTrue(PocaLoginVault.save(context, "member-pass"));
++        Fixture.failing = new IOException("网络不可达");
++
++        Fixture screen = start();
++        until(() -> screen.logins.get() == 1);
++        settle(300);
++        assertEquals("自动登录失败后不应循环重试", 1, screen.logins.get());
++        assertFalse("登录失败不应写入 token", prefs().contains("bearer"));
++        // 停在登录页，用户可以直接改密码再登录。
++        assertNotNull(byTag(decor(), "remember"));
++        assertEquals("https://account.invalid", prefs().getString("server", ""));
++    }
++
++    @Test public void 退出登录会清掉保存的密码与自动登录() {
++        prefs().edit().putString("server", "https://account.invalid").putString("user", "member")
++                .putString("bearer", "old-token").commit();
++        PocaLoginVault.setAutoLogin(context, true);
++        assertTrue(PocaLoginVault.save(context, "member-pass"));
++
++        Fixture screen = start();
++        Button logout = button(decor(), "退出");
++        assertNotNull("设备列表动作条应有退出", logout);
++        // 设备列表请求进行中动作条会被忙碌锁住：重试点击直到这次退出生效。
++        until(() -> {
++            logout.performClick();
++            return !prefs().contains("bearer");
++        });
++
++        assertFalse(PocaLoginVault.passwordSaved(context));
++        assertFalse(PocaLoginVault.autoLoginSelected(context));
++        settle(200);
++        assertEquals("退出后不应自动重新登录", 0, screen.logins.get());
++        // 回到登录页：密码框是空的，不会把保存的密码再填回来。
++        List<View> fields = new ArrayList<>();
++        collect(decor(), EditText.class, fields);
++        assertEquals(3, fields.size());
++        assertEquals("", ((EditText) fields.get(2)).getText().toString());
++    }
++
++    @Test public void 会话过期后用保存的密码静默重登一次() {
++        prefs().edit().putString("server", "https://account.invalid").putString("user", "member")
++                .putString("bearer", "expired-token").commit();
++        PocaLoginVault.setAutoLogin(context, true);
++        assertTrue(PocaLoginVault.save(context, "member-pass"));
++        Fixture.rejectDevices = true;
++
++        Fixture screen = start();
++        until(() -> screen.logins.get() == 1);
++        until(() -> "fixture-token".equals(prefs().getString("bearer", "")));
++        assertEquals("https://account.invalid|member|member-pass", screen.seen.get(0));
++        settle(200);
++        assertEquals("静默重登只做一次", 1, screen.logins.get());
++        assertEquals("fixture-token", prefs().getString("bearer", ""));
++    }
++}
+diff --git a/app/src/test/java/com/limelight/poca/PocaLoginVaultTest.java b/app/src/test/java/com/limelight/poca/PocaLoginVaultTest.java
+new file mode 100644
+index 0000000..f3fb0a6
+--- /dev/null
++++ b/app/src/test/java/com/limelight/poca/PocaLoginVaultTest.java
+@@ -0,0 +1,140 @@
++package com.limelight.poca;
++
++import android.content.Context;
++import android.content.SharedPreferences;
++
++import org.junit.After;
++import org.junit.Before;
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.RuntimeEnvironment;
++import org.robolectric.annotation.Config;
++
++import static org.junit.Assert.*;
++
++/**
++ * 「记住密码 / 自动登录」的落盘契约：只在测试里换掉加解密实现（Robolectric 没有真实
++ * AndroidKeyStore），开关语义、清理规则与明文不外泄都按真实实现走。
++ */
++@RunWith(RobolectricTestRunner.class)
++@Config(sdk = 28, application = android.app.Application.class)
++public class PocaLoginVaultTest {
++    /** 可读但不可反推的假加解密（base64 + 前缀），便于断言落盘不是明文。 */
++    private static final class FakeSealer implements PocaLoginVault.Sealer {
++        boolean broken;
++
++        @Override public String seal(String plain) throws Exception {
++            if (broken) throw new IllegalStateException("keystore unavailable");
++            return "fake:" + java.util.Base64.getEncoder().encodeToString(
++                    plain.getBytes(java.nio.charset.StandardCharsets.UTF_8));
++        }
++
++        @Override public String open(String sealed) throws Exception {
++            if (broken || sealed == null || !sealed.startsWith("fake:")) {
++                throw new IllegalStateException("cannot open");
++            }
++            return new String(java.util.Base64.getDecoder().decode(sealed.substring("fake:".length())),
++                    java.nio.charset.StandardCharsets.UTF_8);
++        }
++    }
++
++    private Context context;
++    private FakeSealer sealer;
++
++    @Before public void setUp() {
++        context = RuntimeEnvironment.getApplication();
++        prefs().edit().clear().commit();
++        sealer = new FakeSealer();
++        PocaLoginVault.useSealer(sealer);
++    }
++
++    @After public void tearDown() {
++        PocaLoginVault.useSealer(null);
++        prefs().edit().clear().commit();
++    }
++
++    private SharedPreferences prefs() {
++        return context.getSharedPreferences(PocaLoginVault.PREFS, Context.MODE_PRIVATE);
++    }
++
++    @Test public void 默认不保存密码也不自动登录() {
++        assertTrue(PocaLoginVault.rememberSupported());
++        assertFalse(PocaLoginVault.rememberSelected(context));
++        assertFalse(PocaLoginVault.passwordSaved(context));
++        assertFalse(PocaLoginVault.autoLoginSelected(context));
++        assertNull(PocaLoginVault.password(context));
++    }
++
++    @Test public void 保存后能读回且落盘不是明文() {
++        assertTrue(PocaLoginVault.save(context, "member-pass"));
++        assertTrue(PocaLoginVault.rememberSelected(context));
++        assertTrue(PocaLoginVault.passwordSaved(context));
++        assertEquals("member-pass", PocaLoginVault.password(context));
++        String stored = String.valueOf(prefs().getAll());
++        assertFalse("保存的密码不应以明文落盘", stored.contains("member-pass"));
++        assertTrue(stored.contains("password_sealed"));
++    }
++
++    @Test public void 自动登录会同时打开记住密码() {
++        PocaLoginVault.setAutoLogin(context, true);
++        assertTrue(PocaLoginVault.rememberSelected(context));
++        assertTrue(PocaLoginVault.autoLoginSelected(context));
++        PocaLoginVault.save(context, "member-pass");
++        assertEquals("member-pass", PocaLoginVault.password(context));
++    }
++
++    @Test public void 关闭记住密码会连保存的密码与自动登录一起清掉() {
++        PocaLoginVault.setAutoLogin(context, true);
++        PocaLoginVault.save(context, "member-pass");
++        PocaLoginVault.setRemember(context, false);
++        assertFalse(PocaLoginVault.rememberSelected(context));
++        assertFalse(PocaLoginVault.autoLoginSelected(context));
++        assertFalse(PocaLoginVault.passwordSaved(context));
++        assertNull(PocaLoginVault.password(context));
++    }
++
++    @Test public void 只关自动登录时保留已保存的密码() {
++        PocaLoginVault.setAutoLogin(context, true);
++        PocaLoginVault.save(context, "member-pass");
++        PocaLoginVault.setAutoLogin(context, false);
++        assertFalse(PocaLoginVault.autoLoginSelected(context));
++        assertTrue(PocaLoginVault.passwordSaved(context));
++        assertEquals("member-pass", PocaLoginVault.password(context));
++    }
++
++    @Test public void 退出登录清掉密码与自动登录意图() {
++        PocaLoginVault.setAutoLogin(context, true);
++        PocaLoginVault.save(context, "member-pass");
++        PocaLoginVault.forget(context);
++        assertFalse(PocaLoginVault.rememberSelected(context));
++        assertFalse(PocaLoginVault.autoLoginSelected(context));
++        assertFalse(PocaLoginVault.passwordSaved(context));
++        assertNull(PocaLoginVault.password(context));
++    }
++
++    @Test public void 密钥不可用时保存失败且不留下半截状态() {
++        sealer.broken = true;
++        assertFalse(PocaLoginVault.save(context, "member-pass"));
++        assertFalse(PocaLoginVault.passwordSaved(context));
++        PocaLoginVault.setRemember(context, true);
++        assertTrue(PocaLoginVault.rememberSelected(context));
++        assertFalse(PocaLoginVault.passwordSaved(context));
++        assertNull(PocaLoginVault.password(context));
++    }
++
++    @Test public void 密文解不开时当作没保存并清理旧数据() {
++        PocaLoginVault.setAutoLogin(context, true);
++        assertTrue(PocaLoginVault.save(context, "member-pass"));
++        sealer.broken = true;
++        assertNull(PocaLoginVault.password(context));
++        assertFalse("解不开的密文应被清掉", PocaLoginVault.passwordSaved(context));
++        assertFalse(PocaLoginVault.autoLoginSelected(context));
++    }
++
++    @Test public void 空密码不保存() {
++        assertFalse(PocaLoginVault.save(context, ""));
++        assertFalse(PocaLoginVault.save(context, null));
++        assertFalse(PocaLoginVault.passwordSaved(context));
++    }
++}

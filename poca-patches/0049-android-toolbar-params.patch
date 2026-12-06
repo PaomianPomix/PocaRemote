@@ -1,0 +1,1014 @@
+diff --git a/app/build.gradle b/app/build.gradle
+index cc0ecad..7de3e78 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -11,8 +11,8 @@ android {
+         minSdk 21
+         targetSdk 36
+ 
+-        versionName "12.2-poca.p2p.21"
+-        versionCode = 347
++        versionName "12.2-poca.p2p.22"
++        versionCode = 348
+ 
+         // Generate native debug symbols to allow Google Play to symbolicate our native crashes
+         ndk.debugSymbolLevel = 'FULL'
+diff --git a/app/src/main/java/com/limelight/Game.java b/app/src/main/java/com/limelight/Game.java
+index 21cf051..8424d2b 100644
+--- a/app/src/main/java/com/limelight/Game.java
++++ b/app/src/main/java/com/limelight/Game.java
+@@ -2573,6 +2573,16 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+         if (trackpad != null) trackpad.setSensitivity(level);
+     }
+ 
++    /** 触控板线性灵敏度 0–100（默认 50）；工具栏参数页滑块读写它，未 attach 时返回默认值。 */
++    public final int trackpadSensitivityPercent() {
++        return trackpad == null ? TrackpadMode.SENSITIVITY_PERCENT_DEFAULT : trackpad.sensitivityPercent();
++    }
++
++    /** 设置触控板线性灵敏度；越界值由 TrackpadMode 钳制到 0..100。 */
++    public final void setTrackpadSensitivityPercent(int percent) {
++        if (trackpad != null) trackpad.setSensitivityPercent(percent);
++    }
++
+     public final String trackpadStatus() {
+         if (trackpad == null) return "触控板模式不可用";
+         String text = trackpad.status();
+diff --git a/app/src/main/java/com/limelight/poca/SessionToolbar.java b/app/src/main/java/com/limelight/poca/SessionToolbar.java
+index 0677703..3558c23 100644
+--- a/app/src/main/java/com/limelight/poca/SessionToolbar.java
++++ b/app/src/main/java/com/limelight/poca/SessionToolbar.java
+@@ -6,6 +6,7 @@ import com.limelight.poca.vk.VkPlanStore;
+ 
+ import android.app.Dialog;
+ import android.content.Context;
++import android.content.res.ColorStateList;
+ import android.graphics.Canvas;
+ import android.graphics.Color;
+ import android.graphics.ColorFilter;
+@@ -37,6 +38,7 @@ import android.widget.FrameLayout;
+ import android.widget.ImageView;
+ import android.widget.LinearLayout;
+ import android.widget.ScrollView;
++import android.widget.SeekBar;
+ import android.widget.Spinner;
+ import android.widget.TextView;
+ 
+@@ -47,12 +49,15 @@ import java.util.concurrent.ExecutorService;
+ import java.util.concurrent.Executors;
+ import java.util.concurrent.Future;
+ import java.util.function.BooleanSupplier;
++import java.util.function.IntConsumer;
+ 
+ /**
+  * 会话内串流工具箱，三态：
+  * 1. 收起：38dp 玻璃圆钮（纯图标、默认 alpha 0.52、按下/拖动 0.86），可拖动并吸附在安全区内；
+  * 2. Dock：底部居中玻璃条（高 52dp、圆角 22dp、图标 + 11sp 文字），开关项选中态近实心白；
+  * 3. 抽屉：右侧 348dp 玻璃面板（圆角 24dp），Dock 让位，遮罩或收起按钮关闭。
++ * 抽屉首页（主菜单）只保留开关、状态与入口；触控板/视角灵敏度滑块、虚拟键位编辑与方案在
++ * 同一 Dialog 内切到二级「参数」页，标题行返回入口恢复主菜单，不叠加第二个 Dialog。
+  *
+  * 玻璃层 = PocaTokens.GLASS_* 三层底（18% 暗底衬 + 白渐变填充 + 1.5dp 52% 白描边）+ 14–18dp
+  * elevation 投影 + 玻璃文字 1dp 暗投影。Android 无法对 SurfaceView 视频做背景模糊，用暗底衬与
+@@ -89,6 +94,9 @@ final class SessionToolbar {
+         default void toggleTrackpad() {}
+         default int trackpadSensitivity() { return TrackpadMode.SENSITIVITY_STANDARD; }
+         default void setTrackpadSensitivity(int level) {}
++        // 工具栏使用 0–100 线性灵敏度；旧三档 level 接口保留兼容，不再由工具栏调用。
++        default int trackpadSensitivityPercent() { return TrackpadMode.SENSITIVITY_PERCENT_DEFAULT; }
++        default void setTrackpadSensitivityPercent(int percent) {}
+         default String trackpadStatus() { return "触控板模式不可用"; }
+         default void centerTrackpad() {}
+         default void resetTrackpadPad() {}
+@@ -141,9 +149,7 @@ final class SessionToolbar {
+     private static final int ICON_SLIDERS = 0, ICON_TRACKPAD = 1, ICON_MOUSE = 2,
+             ICON_KEYBOARD = 3, ICON_VOLUME = 4, ICON_GAUGE = 5, ICON_MORE = 6;
+ 
+-    /** 视角灵敏度三档（chip 文案 慢/标准/快）与按住鼠标键四档（无/左/右/中）。 */
+-    private static final int[] LOOK_SENSITIVITIES = {25, 50, 100};
+-    private static final String[] LOOK_SENSITIVITY_LABELS = {"慢", "标准", "快"};
++    /** 按住鼠标键四档（无/左/右/中），参数页 chip 用。 */
+     private static final int[] LOOK_BUTTONS = {0, 1, 2, 3};
+     private static final String[] LOOK_BUTTON_LABELS = {"无", "左", "右", "中"};
+ 
+@@ -161,9 +167,21 @@ final class SessionToolbar {
+     private SessionKeyboard keyboard;
+     private TextView stats;
+     private TextView inputState;
++    /** 主菜单状态行；参数页另有一份同文案的状态行，两个页面各自刷新。 */
+     private TextView trackpadState;
+     private TextView nativeTouchState;
+-    private final List<Button> trackpadSensitivityChips = new ArrayList<>();
++    /** 参数页（二级菜单）：同一 Dialog 内与主菜单互换显示。 */
++    private LinearLayout mainPage;
++    private LinearLayout paramsPage;
++    private TextView sheetTitle;
++    private Button backButton;
++    private ScrollView sheetScroll;
++    private SensitivitySlider trackpadSlider;
++    private SensitivitySlider lookSlider;
++    private TextView paramsTrackpadState;
++    private TextView paramsNativeTouchState;
++    private TextView paramsVirtualKeysState;
++    private TextView paramsViewLookState;
+     private final ExecutorService displayIO = Executors.newSingleThreadExecutor();
+     private final Handler main = new Handler(Looper.getMainLooper());
+     private Future<?> displayQuery;
+@@ -176,7 +194,6 @@ final class SessionToolbar {
+     private TextView viewLookState;
+     private Button viewLookToggle;
+     private Button viewLookTapClickToggle;
+-    private final List<Button> viewLookSensitivityChips = new ArrayList<>();
+     private final List<Button> viewLookButtonChips = new ArrayList<>();
+     private VkPlanDialog planDialog;
+     private float xFraction = 1f, yFraction = 0.35f;
+@@ -671,6 +688,73 @@ final class SessionToolbar {
+         }
+     }
+ 
++    /**
++     * 玻璃内线性灵敏度滑块：左侧名称、中间 SeekBar、右侧实时百分比，行高 ≥44dp。
++     * tokens.json 的玻璃分组不新增滑杆令牌，颜色复用 GLASS_* 现有值；拖动中即时写回。
++     */
++    private final class SensitivitySlider {
++        final SeekBar bar;
++        final TextView value;
++        final int min;
++        final String contentPrefix;
++
++        SensitivitySlider(LinearLayout card, String name, int min, int max, int initial,
++                          String contentPrefix, IntConsumer onChange) {
++            this.min = min;
++            this.contentPrefix = contentPrefix;
++            Context context = card.getContext();
++            LinearLayout row = PocaUi.row(context);
++            row.setMinimumHeight(dp(CONTROL_H_DP));
++            TextView label = PocaUi.text(context, name, PocaTokens.TYPE_CAPTION,
++                    PocaTokens.GLASS_TEXT_DIM, false);
++            glassShadow(label, true);
++            row.addView(label, new LinearLayout.LayoutParams(
++                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
++            bar = new SeekBar(context);
++            bar.setMax(max - min);
++            bar.setSplitTrack(false);
++            bar.setPadding(0, 0, 0, 0);
++            if (Build.VERSION.SDK_INT >= 21) {
++                bar.setProgressTintList(ColorStateList.valueOf(PocaTokens.GLASS_ACTIVE_ACCENT));
++                bar.setThumbTintList(ColorStateList.valueOf(PocaTokens.GLASS_TEXT));
++                bar.setProgressBackgroundTintList(ColorStateList.valueOf(PocaTokens.GLASS_TILE));
++            }
++            LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(0,
++                    LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
++            barLp.leftMargin = dp(8);
++            barLp.rightMargin = dp(8);
++            row.addView(bar, barLp);
++            value = PocaUi.mono(context, "", PocaTokens.TYPE_CAPTION, PocaTokens.GLASS_TEXT);
++            glassShadow(value, true);
++            value.setGravity(Gravity.END);
++            row.addView(value, new LinearLayout.LayoutParams(dp(44),
++                    LinearLayout.LayoutParams.WRAP_CONTENT));
++            card.addView(row);
++            set(initial);
++            bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
++                @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
++                    int percent = progress + min;
++                    update(percent);
++                    onChange.accept(percent);
++                }
++                @Override public void onStartTrackingTouch(SeekBar seekBar) { }
++                @Override public void onStopTrackingTouch(SeekBar seekBar) { }
++            });
++        }
++
++        /** 同步外部值；程序化 setProgress 会触发一次同值写回，对存储无副作用。 */
++        void set(int percent) {
++            int clamped = Math.max(min, Math.min(min + bar.getMax(), percent));
++            bar.setProgress(clamped - min);
++            update(clamped);
++        }
++
++        private void update(int percent) {
++            value.setText(percent + "%");
++            bar.setContentDescription(contentPrefix + " " + percent + "%");
++        }
++    }
++
+     /** 状态行：6dp 语义色点 + 13sp 白字；返回可继续刷新文字的状态 View。 */
+     private TextView statusRow(LinearLayout parent, String text, int tone) {
+         Context context = parent.getContext();
+@@ -718,22 +802,25 @@ final class SessionToolbar {
+         if (!text.contentEquals(inputState.getText())) inputState.setText(text);
+     }
+ 
+-    /** 触控板模式状态行与灵敏度选中态；抽屉关闭后不再写视图。 */
++    /** 触控板模式状态行；参数页里同文案的状态行一起刷新。抽屉关闭后不再写视图。 */
+     private void refreshTrackpad() {
+-        if (trackpadState == null) return;
+-        String text = actions.trackpadStatus();
+-        if (!text.contentEquals(trackpadState.getText())) trackpadState.setText(text);
+-        int current = actions.trackpadSensitivity();
+-        for (int i = 0; i < trackpadSensitivityChips.size(); i++) {
+-            refreshChip(trackpadSensitivityChips.get(i), i == current);
+-        }
++        String trackpad = actions.trackpadStatus();
++        setTextIfChanged(trackpadState, trackpad);
++        setTextIfChanged(paramsTrackpadState, trackpad);
+     }
+ 
+     /** 默认触控状态行（原生触摸/回退直点），抽屉关闭后不再写视图。 */
+     private void refreshNativeTouch() {
+-        if (nativeTouchState == null) return;
+         String text = actions.nativeTouchStatus();
+-        if (!text.contentEquals(nativeTouchState.getText())) nativeTouchState.setText(text);
++        setTextIfChanged(nativeTouchState, text);
++        setTextIfChanged(paramsNativeTouchState, text);
++    }
++
++    /** 状态行只在文字变化时重设，避免每秒刷新触发多余布局。 */
++    private static void setTextIfChanged(TextView view, String text) {
++        if (view == null) return;
++        if (text == null) text = "";
++        if (!text.contentEquals(view.getText())) view.setText(text);
+     }
+ 
+     /** 会话内热切画质的状态行：“目标 → 生效/被拒绝(原因)/未响应”。 */
+@@ -758,13 +845,12 @@ final class SessionToolbar {
+             String label = actions.virtualKeysEditing() ? "编辑中" : "编辑键位";
+             if (!label.contentEquals(virtualKeysEdit.getText())) virtualKeysEdit.setText(label);
+         }
+-        if (virtualKeysState == null) return;
+         String text = actions.virtualKeysStatus();
+-        if (text == null) text = "";
+-        if (!text.contentEquals(virtualKeysState.getText())) virtualKeysState.setText(text);
++        setTextIfChanged(virtualKeysState, text);
++        setTextIfChanged(paramsVirtualKeysState, text);
+     }
+ 
+-    /** 视角移动分节：两个开关文案、灵敏度/按住键 chip 选中态与状态行。 */
++    /** 视角移动分节：两个开关文案、按住键 chip 选中态与状态行。 */
+     private void refreshLook() {
+         if (viewLookToggle != null) {
+             boolean on = actions.viewLook();
+@@ -782,18 +868,13 @@ final class SessionToolbar {
+                 styleGlassToggle(viewLookTapClickToggle, on);
+             }
+         }
+-        int sensitivity = actions.viewLookSensitivity();
+-        for (int i = 0; i < viewLookSensitivityChips.size() && i < LOOK_SENSITIVITIES.length; i++) {
+-            refreshChip(viewLookSensitivityChips.get(i), LOOK_SENSITIVITIES[i] == sensitivity);
+-        }
+         int button = actions.viewLookButton();
+         for (int i = 0; i < viewLookButtonChips.size() && i < LOOK_BUTTONS.length; i++) {
+             refreshChip(viewLookButtonChips.get(i), LOOK_BUTTONS[i] == button);
+         }
+-        if (viewLookState == null) return;
+         String status = actions.viewLookStatus();
+-        if (status == null) status = "";
+-        if (!status.contentEquals(viewLookState.getText())) viewLookState.setText(status);
++        setTextIfChanged(viewLookState, status);
++        setTextIfChanged(paramsViewLookState, status);
+     }
+ 
+     // ================= 屏幕（CaptureDisplays 异步，generation 防陈旧回调） =================
+@@ -960,14 +1041,32 @@ final class SessionToolbar {
+         box.setPadding(dp(12), dp(12), dp(12), dp(12));
+         scroll.addView(box, new ScrollView.LayoutParams(
+                 ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
++        sheetScroll = scroll;
+ 
+-        // 标题 + 遮罩关闭入口
++        // 标题行：参数页左侧「‹ 返回」，主菜单隐藏返回；右侧固定关闭入口。
+         LinearLayout header = PocaUi.row(themed);
+-        TextView sheetTitle = PocaUi.text(themed, "会话工具", PocaTokens.TYPE_HEADING,
++        backButton = new Button(themed, null, android.R.attr.borderlessButtonStyle);
++        backButton.setText("‹ 返回");
++        backButton.setContentDescription("返回主菜单");
++        PocaTokens.type(backButton, PocaTokens.TYPE_CAPTION, PocaTokens.FONT_SANS_MEDIUM);
++        backButton.setTextColor(PocaTokens.GLASS_TEXT);
++        glassShadow(backButton, true);
++        backButton.setBackground(PocaTokens.ripple(themed, PocaUi.glassTile(themed, R_CHIP), RIPPLE_WHITE));
++        backButton.setMinWidth(0);
++        backButton.setMinimumWidth(0);
++        backButton.setPadding(dp(8), 0, dp(8), 0);
++        if (Build.VERSION.SDK_INT >= 21) backButton.setStateListAnimator(null);
++        backButton.setOnClickListener(v -> showMainPage());
++        backButton.setVisibility(View.GONE);
++        header.addView(backButton, new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.WRAP_CONTENT, dp(36)));
++        sheetTitle = PocaUi.text(themed, "会话工具", PocaTokens.TYPE_HEADING,
+                 PocaTokens.GLASS_TEXT, true);
+         glassShadow(sheetTitle, true);
+-        header.addView(sheetTitle, new LinearLayout.LayoutParams(0,
+-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
++        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(0,
++                LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
++        titleLp.leftMargin = dp(6);
++        header.addView(sheetTitle, titleLp);
+         Button closeButton = new Button(themed, null, android.R.attr.borderlessButtonStyle);
+         closeButton.setText("×");
+         closeButton.setContentDescription("收起");
+@@ -990,8 +1089,17 @@ final class SessionToolbar {
+         ruleLp.topMargin = dp(8);
+         box.addView(rule, ruleLp);
+ 
++        // 主菜单 / 参数页：同一 Dialog 内互换显示，共用玻璃卡组件与标题行。
++        mainPage = PocaUi.column(themed);
++        paramsPage = PocaUi.column(themed);
++        box.addView(mainPage, new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
++        box.addView(paramsPage, new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
++        paramsPage.setVisibility(View.GONE);
++
+         // 状态：metrics 每秒刷新（含票据信息与实时码率/延迟），等宽数值。
+-        LinearLayout statusCard = card(box, "状态");
++        LinearLayout statusCard = card(mainPage, "状态");
+         LinearLayout stateRow = cardRow(statusCard, 5);
+         View live = PocaUi.dot(themed, PocaTokens.TONE_INFO, false);
+         stateRow.addView(live, new LinearLayout.LayoutParams(dp(6), dp(6)));
+@@ -1005,7 +1113,7 @@ final class SessionToolbar {
+         stateRow.addView(stats, statsLp);
+ 
+         // 操作：静音 / 键盘 / 性能
+-        LinearLayout actionCard = card(box, "操作");
++        LinearLayout actionCard = card(mainPage, "操作");
+         LinearLayout actionRow = cardRow(actionCard, 6);
+         Button mute = newControl(actionRow);
+         Runnable muteLabel = () -> {
+@@ -1026,7 +1134,7 @@ final class SessionToolbar {
+         perf.setOnClickListener(v -> { actions.togglePerf(); perfLabel.run(); refreshDock(); });
+ 
+         // 键鼠直通
+-        LinearLayout inputCard = card(box, "键鼠直通");
++        LinearLayout inputCard = card(mainPage, "键鼠直通");
+         LinearLayout inputToggles = cardRow(inputCard, 6);
+         toggle(inputToggles, "键鼠直通", actions::inputPassthrough, actions::toggleInputPassthrough);
+         if (actions.inputMice() > 0) toggle(inputToggles, "鼠标", actions::mouseCaptured, actions::toggleMouseCapture);
+@@ -1035,56 +1143,36 @@ final class SessionToolbar {
+         toggle(keyToggles, "按键替代", actions::keySubstitutions, actions::toggleKeySubstitutions);
+         inputState = statusRow(inputCard, actions.inputStatus(), PocaTokens.TONE_INFO);
+ 
+-        // 触控板模式：三档灵敏度 + 指针居中 / 复位
+-        LinearLayout trackpadCard = card(box, "触控板模式");
++        // 触控板模式：主菜单只留开关与状态行，灵敏度/居中/复位移到参数页。
++        LinearLayout trackpadCard = card(mainPage, "触控板模式");
+         LinearLayout trackpadRow = cardRow(trackpadCard, 6);
+         toggle(trackpadRow, "触控板模式", actions::trackpad, actions::toggleTrackpad);
+-        LinearLayout sensitivityRow = cardRow(trackpadCard, 6);
+-        trackpadSensitivityChips.clear();
+-        for (int level = 0; level < 3; level++) trackpadSensitivityChip(sensitivityRow, level);
+         trackpadState = statusRow(trackpadCard, actions.trackpadStatus(), PocaTokens.TONE_INFO);
+         nativeTouchState = statusRow(trackpadCard, actions.nativeTouchStatus(), PocaTokens.TONE_INFO);
+-        LinearLayout centerRow = cardRow(trackpadCard, 6);
+-        glassAction(centerRow, "指针居中", actions::centerTrackpad);
+-        glassAction(centerRow, "复位位置", actions::resetTrackpadPad);
+ 
+-        // 虚拟键位：开关 / 编辑 / 方案
+-        LinearLayout virtualCard = card(box, "虚拟键位");
++        // 虚拟键位：主菜单只留开关与状态行，编辑/方案移到参数页。
++        LinearLayout virtualCard = card(mainPage, "虚拟键位");
+         LinearLayout virtualKeysRow = cardRow(virtualCard, 6);
+         virtualKeysToggle = toggle(virtualKeysRow, "虚拟键位", actions::virtualKeys,
+                 () -> { actions.toggleVirtualKeys(); refreshVirtualKeys(); });
+-        virtualKeysEdit = glassAction(virtualKeysRow, "编辑键位",
+-                () -> { close(); actions.editVirtualKeys(); });
+-        glassAction(virtualKeysRow, "方案", this::openVirtualPlans);
+         virtualKeysState = statusRow(virtualCard, actions.virtualKeysStatus(), PocaTokens.TONE_INFO);
+ 
+-        // 视角移动（v3）：全屏空区按下/拖动即转视角，不再是独立小视角盘。
+-        LinearLayout lookCard = card(box, "视角移动");
++        // 视角移动（v3）：主菜单只留两个开关与状态行，灵敏度/按住键移到参数页。
++        LinearLayout lookCard = card(mainPage, "视角移动");
+         LinearLayout viewLookRow = cardRow(lookCard, 6);
+         viewLookToggle = toggle(viewLookRow, "视角移动", actions::viewLook,
+                 () -> { actions.toggleViewLook(); refreshLook(); });
+         viewLookTapClickToggle = toggle(viewLookRow, "点按左键", actions::viewLookTapClick,
+                 () -> { actions.toggleViewLookTapClick(); refreshLook(); });
+-        LinearLayout viewLookSensitivityRow = cardRow(lookCard, 6);
+-        viewLookSensitivityChips.clear();
+-        for (int i = 0; i < LOOK_SENSITIVITIES.length; i++) {
+-            final int value = LOOK_SENSITIVITIES[i];
+-            viewLookSensitivityChips.add(lookChip(viewLookSensitivityRow, LOOK_SENSITIVITY_LABELS[i],
+-                    "视角灵敏度 · " + LOOK_SENSITIVITY_LABELS[i], () -> actions.setViewLookSensitivity(value)));
+-        }
+-        LinearLayout viewLookButtonRow = cardRow(lookCard, 6);
+-        viewLookButtonChips.clear();
+-        for (int i = 0; i < LOOK_BUTTONS.length; i++) {
+-            final int value = LOOK_BUTTONS[i];
+-            viewLookButtonChips.add(lookChip(viewLookButtonRow, LOOK_BUTTON_LABELS[i],
+-                    "按住鼠标键 · " + LOOK_BUTTON_LABELS[i], () -> actions.setViewLookButton(value)));
+-        }
+         viewLookState = statusRow(lookCard, actions.viewLookStatus(), PocaTokens.TONE_INFO);
+-        refreshVirtualKeys();
+-        refreshLook();
++
++        // 参数入口：灵敏度与键位方案在二级菜单（同一 Dialog 页面切换）。
++        LinearLayout paramsCard = card(mainPage, "参数");
++        LinearLayout paramsRow = cardRow(paramsCard, 6);
++        glassAction(paramsRow, "参数 · 灵敏度与方案", this::showParamsPage);
+ 
+         // 屏幕：切换屏幕 / 隐私屏 / 显示器
+-        LinearLayout screenCard = card(box, "屏幕");
++        LinearLayout screenCard = card(mainPage, "屏幕");
+         LinearLayout screens = PocaUi.column(themed);
+         glassAction(screenCard, "切换屏幕", () -> showDisplays(dialog, screens));
+         LinearLayout.LayoutParams screensLp = new LinearLayout.LayoutParams(
+@@ -1093,7 +1181,7 @@ final class SessionToolbar {
+         screenCard.addView(screens, screensLp);
+ 
+         // 画质：picker + 应用不重连 / 短暂重连 + 状态行
+-        LinearLayout qualityCard = card(box, "画质");
++        LinearLayout qualityCard = card(mainPage, "画质");
+         size = actions.profile().size;
+         rate = actions.profile().rate;
+         fps = actions.profile().fps;
+@@ -1144,7 +1232,41 @@ final class SessionToolbar {
+         });
+         changed.run();
+ 
+-        glassSolidAction(box, "收起工具栏", this::collapseAll);
++        glassSolidAction(mainPage, "收起工具栏", this::collapseAll);
++
++        // ===== 参数页（二级菜单）：灵敏度线性滑块与键位方案 =====
++        LinearLayout paramsTrackpadCard = card(paramsPage, "触控板");
++        trackpadSlider = new SensitivitySlider(paramsTrackpadCard, "灵敏度", 0, 100,
++                actions.trackpadSensitivityPercent(), "触控板灵敏度", actions::setTrackpadSensitivityPercent);
++        LinearLayout centerRow = cardRow(paramsTrackpadCard, 6);
++        glassAction(centerRow, "指针居中", actions::centerTrackpad);
++        glassAction(centerRow, "复位位置", actions::resetTrackpadPad);
++        paramsTrackpadState = statusRow(paramsTrackpadCard, actions.trackpadStatus(), PocaTokens.TONE_INFO);
++        paramsNativeTouchState = statusRow(paramsTrackpadCard, actions.nativeTouchStatus(), PocaTokens.TONE_INFO);
++
++        LinearLayout paramsVirtualCard = card(paramsPage, "虚拟键位");
++        LinearLayout paramsVirtualRow = cardRow(paramsVirtualCard, 6);
++        virtualKeysEdit = glassAction(paramsVirtualRow, "编辑键位",
++                () -> { close(); actions.editVirtualKeys(); });
++        glassAction(paramsVirtualRow, "方案", this::openVirtualPlans);
++        paramsVirtualKeysState = statusRow(paramsVirtualCard, actions.virtualKeysStatus(), PocaTokens.TONE_INFO);
++
++        LinearLayout paramsLookCard = card(paramsPage, "视角移动");
++        lookSlider = new SensitivitySlider(paramsLookCard, "灵敏度", 1, 100,
++                actions.viewLookSensitivity(), "视角灵敏度", actions::setViewLookSensitivity);
++        LinearLayout viewLookButtonRow = cardRow(paramsLookCard, 6);
++        viewLookButtonChips.clear();
++        for (int i = 0; i < LOOK_BUTTONS.length; i++) {
++            final int value = LOOK_BUTTONS[i];
++            viewLookButtonChips.add(lookChip(viewLookButtonRow, LOOK_BUTTON_LABELS[i],
++                    "按住鼠标键 · " + LOOK_BUTTON_LABELS[i], () -> actions.setViewLookButton(value)));
++        }
++        label(paramsLookCard, "视角灵敏度同时用于虚拟键位拖动转视角", PocaTokens.TYPE_TINY,
++                PocaTokens.GLASS_TEXT_DIM);
++        paramsViewLookState = statusRow(paramsLookCard, actions.viewLookStatus(), PocaTokens.TONE_INFO);
++
++        refreshVirtualKeys();
++        refreshLook();
+ 
+         dialog.setContentView(shell);
+         dialog.setCanceledOnTouchOutside(true);
+@@ -1161,16 +1283,25 @@ final class SessionToolbar {
+                 inputState = null;
+                 trackpadState = null;
+                 nativeTouchState = null;
++                paramsTrackpadState = null;
++                paramsNativeTouchState = null;
+                 liveQualityState = null;
+                 virtualKeysState = null;
++                paramsVirtualKeysState = null;
+                 virtualKeysToggle = null;
+                 virtualKeysEdit = null;
+                 viewLookState = null;
++                paramsViewLookState = null;
+                 viewLookToggle = null;
+                 viewLookTapClickToggle = null;
+-                trackpadSensitivityChips.clear();
+-                viewLookSensitivityChips.clear();
+                 viewLookButtonChips.clear();
++                mainPage = null;
++                paramsPage = null;
++                sheetTitle = null;
++                backButton = null;
++                sheetScroll = null;
++                trackpadSlider = null;
++                lookSlider = null;
+                 panel = null;
+                 handle.setAlpha(HANDLE_ALPHA_IDLE);
+                 if (restoreDockOnDismiss && handle.isShown()) showDock();
+@@ -1190,16 +1321,38 @@ final class SessionToolbar {
+         close();
+     }
+ 
+-    private Button trackpadSensitivityChip(LinearLayout row, int level) {
+-        Button button = newControl(row);
+-        button.setText(TrackpadMode.sensitivityLabel(level));
+-        button.setTag(null);
+-        button.setOnClickListener(v -> { actions.setTrackpadSensitivity(level); refreshTrackpad(); });
+-        trackpadSensitivityChips.add(button);
+-        return button;
++    /** 抽屉首页：主菜单只保留开关、状态与入口，返回栈清空。 */
++    private void showMainPage() {
++        if (mainPage == null || paramsPage == null) return;
++        paramsPage.setVisibility(View.GONE);
++        mainPage.setVisibility(View.VISIBLE);
++        if (sheetTitle != null) sheetTitle.setText("会话工具");
++        if (backButton != null) backButton.setVisibility(View.GONE);
++        if (sheetScroll != null) sheetScroll.scrollTo(0, 0);
++    }
++
++    /** 参数页（二级菜单）：灵敏度滑块与键位方案；返回入口恢复主菜单，不叠加第二个 Dialog。 */
++    private void showParamsPage() {
++        if (mainPage == null || paramsPage == null) return;
++        syncSensitivitySliders();
++        mainPage.setVisibility(View.GONE);
++        paramsPage.setVisibility(View.VISIBLE);
++        if (sheetTitle != null) sheetTitle.setText("参数");
++        if (backButton != null) backButton.setVisibility(View.VISIBLE);
++        if (sheetScroll != null) sheetScroll.scrollTo(0, 0);
++        refreshTrackpad();
++        refreshNativeTouch();
++        refreshVirtualKeys();
++        refreshLook();
++    }
++
++    /** 进入参数页时把滑块同步到当前生效值（外部状态可能已变，例如恢复会话后）。 */
++    private void syncSensitivitySliders() {
++        if (trackpadSlider != null) trackpadSlider.set(actions.trackpadSensitivityPercent());
++        if (lookSlider != null) lookSlider.set(actions.viewLookSensitivity());
+     }
+ 
+-    /** 视角分节里的一档 chip（灵敏度或按住鼠标键）：点击写回后立刻刷新选中态。 */
++    /** 参数页里按住鼠标键的 chip：点击写回后刷新选中态。 */
+     private Button lookChip(LinearLayout row, String label, String description, Runnable action) {
+         Button button = newControl(row);
+         button.setText(label);
+diff --git a/app/src/main/java/com/limelight/poca/TrackpadLayer.java b/app/src/main/java/com/limelight/poca/TrackpadLayer.java
+index cebaf52..7af8e72 100644
+--- a/app/src/main/java/com/limelight/poca/TrackpadLayer.java
++++ b/app/src/main/java/com/limelight/poca/TrackpadLayer.java
+@@ -162,6 +162,16 @@ public final class TrackpadLayer extends FrameLayout {
+         mode.setSensitivity(level);
+     }
+ 
++    /** 线性灵敏度 0–100（工具栏参数页滑块用）。 */
++    public int sensitivityPercent() {
++        return mode.sensitivityPercent();
++    }
++
++    /** 设置线性灵敏度；越界值由 TrackpadMode 钳制到 0..100。 */
++    public void setSensitivityPercent(int percent) {
++        mode.setSensitivityPercent(percent);
++    }
++
+     public String status() {
+         return mode.status();
+     }
+diff --git a/app/src/main/java/com/limelight/poca/TrackpadMode.java b/app/src/main/java/com/limelight/poca/TrackpadMode.java
+index 23558cd..5dea667 100644
+--- a/app/src/main/java/com/limelight/poca/TrackpadMode.java
++++ b/app/src/main/java/com/limelight/poca/TrackpadMode.java
+@@ -55,10 +55,17 @@ public final class TrackpadMode {
+     public static final int SENSITIVITY_STANDARD = 1;
+     public static final int SENSITIVITY_FAST = 2;
+ 
++    /** 线性灵敏度百分比（0–100，默认 50）；旧三档 level 只保留为兼容旧 API 的折算视图。 */
++    public static final int SENSITIVITY_PERCENT_MIN = 0;
++    public static final int SENSITIVITY_PERCENT_MAX = 100;
++    public static final int SENSITIVITY_PERCENT_DEFAULT = 50;
++
+     static final String PREFS = "poca_trackpad";
+     /** 335 的旧偏好文件名；重命名/改版后沿用用户已经选过的灵敏度。 */
+     static final String LEGACY_PREFS = "poca_virtual_mouse";
+     static final String KEY_SENSITIVITY = "sensitivity";
++    /** 线性灵敏度（0–100）；缺失时用旧三档折算并写回。 */
++    static final String KEY_SENSITIVITY_LINEAR = "sensitivity_linear";
+ 
+     /** 轻点判定：按下后位移不超过这个距离才算点击（同时是滑动死区）。 */
+     private static final int TAP_SLOP_DP = 4;
+@@ -85,7 +92,7 @@ public final class TrackpadMode {
+ 
+     private Listener listener;
+     private boolean enabled;
+-    private int sensitivity;
++    private int sensitivityLinear;
+ 
+     private int viewportWidth;
+     private int viewportHeight;
+@@ -139,8 +146,20 @@ public final class TrackpadMode {
+         this.prefs = prefs;
+         this.slopPx = Math.max(1, slopPx);
+         this.multiSlopPx = Math.max(this.slopPx, multiSlopPx);
+-        this.sensitivity = prefs.getInt(KEY_SENSITIVITY, SENSITIVITY_STANDARD);
+-        if (sensitivity < SENSITIVITY_SLOW || sensitivity > SENSITIVITY_FAST) sensitivity = SENSITIVITY_STANDARD;
++        this.sensitivityLinear = migrateLinearPercent(prefs);
++    }
++
++    /**
++     * 线性灵敏度：新键缺失时用旧三档折算（0→20 / 1→50 / 2→80）并写回，之后以 linear 为准。
++     * 旧的 {@code KEY_SENSITIVITY} 不再作为事实来源，只在迁移时读一次。
++     */
++    private static int migrateLinearPercent(SharedPreferences prefs) {
++        if (prefs.contains(KEY_SENSITIVITY_LINEAR)) {
++            return clampPercent(prefs.getInt(KEY_SENSITIVITY_LINEAR, SENSITIVITY_PERCENT_DEFAULT));
++        }
++        int percent = percentForLevel(prefs.getInt(KEY_SENSITIVITY, SENSITIVITY_STANDARD));
++        prefs.edit().putInt(KEY_SENSITIVITY_LINEAR, percent).apply();
++        return percent;
+     }
+ 
+     private static int dp(Context context, int dp) {
+@@ -157,18 +176,62 @@ public final class TrackpadMode {
+         return enabled;
+     }
+ 
++    /** 旧三档视图：由线性值折算最近档位（&lt;35 慢、&lt;65 标准、其余快）。 */
+     public int sensitivity() {
+-        return sensitivity;
++        return levelForPercent(sensitivityLinear);
+     }
+ 
+-    /** 灵敏度在下次滑动时生效，并写入偏好；不影响已按下的键。 */
++    /** 线性灵敏度 0–100（工具栏滑块用的就是它）。 */
++    public int sensitivityPercent() {
++        return sensitivityLinear;
++    }
++
++    /** 旧三档 API：折算成线性值写回；保留给未迁移的调用方与既有测试。 */
+     public void setSensitivity(int level) {
+         if (level < SENSITIVITY_SLOW || level > SENSITIVITY_FAST) return;
+-        sensitivity = level;
+-        prefs.edit().putInt(KEY_SENSITIVITY, level).apply();
++        setSensitivityPercent(percentForLevel(level));
++    }
++
++    /** 线性灵敏度：越界钳制，下次滑动生效并写入偏好；不影响已按下的键。 */
++    public void setSensitivityPercent(int percent) {
++        int next = clampPercent(percent);
++        if (sensitivityLinear == next) return;
++        sensitivityLinear = next;
++        prefs.edit().putInt(KEY_SENSITIVITY_LINEAR, next).apply();
+         changed();
+     }
+ 
++    /** 旧三档 level → 线性百分比：0→20 / 1→50 / 2→80。 */
++    public static int percentForLevel(int level) {
++        switch (level) {
++            case SENSITIVITY_SLOW: return 20;
++            case SENSITIVITY_FAST: return 80;
++            default: return 50;
++        }
++    }
++
++    /** 线性百分比 → 最近的三档 level（仅为旧 API 折算，不参与手势计算）。 */
++    public static int levelForPercent(int percent) {
++        int value = clampPercent(percent);
++        if (value < 35) return SENSITIVITY_SLOW;
++        if (value < 65) return SENSITIVITY_STANDARD;
++        return SENSITIVITY_FAST;
++    }
++
++    static int clampPercent(int percent) {
++        return Math.max(SENSITIVITY_PERCENT_MIN, Math.min(SENSITIVITY_PERCENT_MAX, percent));
++    }
++
++    /** 线性灵敏度 → 基础增益：在 (0, 0.55)、(50, 1.00)、(100, 1.70) 三点间线性插值。 */
++    static float gainForPercent(int percent) {
++        int value = clampPercent(percent);
++        if (value <= SENSITIVITY_PERCENT_DEFAULT) {
++            return 0.55f + (1.00f - 0.55f) * value / (float) SENSITIVITY_PERCENT_DEFAULT;
++        }
++        return 1.00f + (1.70f - 1.00f) * (value - SENSITIVITY_PERCENT_DEFAULT)
++                / (float) (SENSITIVITY_PERCENT_MAX - SENSITIVITY_PERCENT_DEFAULT);
++    }
++
+     public static String sensitivityLabel(int level) {
+         switch (level) {
+             case SENSITIVITY_SLOW: return "慢";
+@@ -608,14 +671,9 @@ public final class TrackpadMode {
+         changed();
+     }
+ 
+-    /** 慢速移动做低增益微调，快速滑动给加速；灵敏度只缩放整体比例。 */
++    /** 慢速移动做低增益微调，快速滑动给加速；灵敏度只按线性百分比缩放整体比例。 */
+     private float gainForSpeed(float speedPxPerMs) {
+-        float base;
+-        switch (sensitivity) {
+-            case SENSITIVITY_SLOW: base = 0.55f; break;
+-            case SENSITIVITY_FAST: base = 1.7f; break;
+-            default: base = 1f; break;
+-        }
++        float base = gainForPercent(sensitivityLinear);
+         float boost = 1f + Math.min(speedPxPerMs, 1.8f) * 0.5f;
+         return base * boost;
+     }
+diff --git a/app/src/test/java/com/limelight/poca/SessionToolbarTest.java b/app/src/test/java/com/limelight/poca/SessionToolbarTest.java
+index f31ca84..3551dce 100644
+--- a/app/src/test/java/com/limelight/poca/SessionToolbarTest.java
++++ b/app/src/test/java/com/limelight/poca/SessionToolbarTest.java
+@@ -12,6 +12,7 @@ import android.view.ViewGroup;
+ import android.view.WindowManager;
+ import android.widget.Button;
+ import android.widget.FrameLayout;
++import android.widget.SeekBar;
+ import android.widget.Spinner;
+ import android.widget.TextView;
+ 
+@@ -53,6 +54,7 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+     private int mice = 1;
+     private boolean trackpad;
+     private int virtualSensitivity = TrackpadMode.SENSITIVITY_STANDARD;
++    private int trackpadSensitivityPercent = TrackpadMode.SENSITIVITY_PERCENT_DEFAULT;
+     private int virtualCenters;
+     private int virtualResets;
+     private final String nativeTouchStatus = "默认触控 · 原生触摸";
+@@ -89,6 +91,8 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+     @Override public void toggleTrackpad() { trackpad = !trackpad; }
+     @Override public int trackpadSensitivity() { return virtualSensitivity; }
+     @Override public void setTrackpadSensitivity(int level) { virtualSensitivity = level; }
++    @Override public int trackpadSensitivityPercent() { return trackpadSensitivityPercent; }
++    @Override public void setTrackpadSensitivityPercent(int percent) { trackpadSensitivityPercent = percent; }
+     @Override public String trackpadStatus() { return trackpad ? "触控板 · 开" : "触控板 · 关"; }
+     @Override public void centerTrackpad() { virtualCenters++; }
+     @Override public void resetTrackpadPad() { virtualResets++; }
+@@ -180,6 +184,16 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+         }
+         return null;
+     }
++    /** 只在可见视图里找：主菜单/参数页各有一份同文案状态行时用。 */
++    static View findShown(View v,String name) {
++        if (v == null || !v.isShown()) return null;
++        if (v instanceof TextView && name.contentEquals(((TextView)v).getText())) return v;
++        if (v.getContentDescription()!=null && name.contentEquals(v.getContentDescription())) return v;
++        if (v instanceof ViewGroup) for (int i=0;i<((ViewGroup)v).getChildCount();i++) {
++            View r=findShown(((ViewGroup)v).getChildAt(i),name); if (r!=null) return r;
++        }
++        return null;
++    }
+     static Spinner picker(View v,String desc) {
+         if (v instanceof Spinner && desc.contentEquals(v.getContentDescription())) return (Spinner)v;
+         if (v instanceof ViewGroup) for (int i=0;i<((ViewGroup)v).getChildCount();i++) {
+@@ -220,6 +234,16 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+         shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(300));
+     }
+ 
++    /** 抽屉 → 参数页（二级菜单，同一 Dialog 内切换）。 */
++    private View openParams() {
++        View card = open();
++        View entry = find(card, "参数 · 灵敏度与方案");
++        assertNotNull("主菜单缺少参数入口", entry);
++        assertTrue(entry.performClick());
++        shadowOf(Looper.getMainLooper()).idle();
++        return card;
++    }
++
+     // ---- 三态 ----
+ 
+     @Test public void collapsedHandleIsAGlassCircleAndExpandsTheDock() {
+@@ -333,13 +357,59 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+         }
+     }
+ 
+-    @Test public void virtualKeysSectionShowsToggleEditAndCurrentPlan() {
++    /** 主菜单只保留开关、状态与入口：灵敏度 / 居中 / 编辑 / 方案 / 按住键都在参数页。 */
++    @Test public void mainMenuKeepsOnlySwitchesAndTheParamsEntry() {
++        View card = open();
++        assertNotNull(find(card, "触控板模式 · 关"));
++        assertNotNull(find(card, "虚拟键位 · 关"));
++        assertNotNull(find(card, "视角移动 · 关"));
++        assertNotNull(find(card, "参数 · 灵敏度与方案"));
++        for (String moved : new String[]{"指针居中", "复位位置", "编辑键位", "方案",
++                "按住鼠标键 · 无", "视角灵敏度同时用于虚拟键位拖动转视角"}) {
++            View view = find(card, moved);
++            assertNotNull(moved + " 应在参数页", view);
++            assertFalse(moved + " 不应在主菜单可见", view.isShown());
++        }
++        assertNull("主菜单不再有三档灵敏度 chip", find(card, "慢"));
++        assertNull(find(card, "标准"));
++        assertNull(find(card, "快"));
++        assertNull("主菜单不显示参数页滑块", findShown(card, "触控板灵敏度 50%"));
++    }
++
++    /** 参数页与主菜单在同一个 Dialog 内切换，返回入口恢复主菜单，不叠加第二个 Dialog。 */
++    @Test public void paramsPageSwitchesInTheSameDialogAndBackReturnsToTheMainMenu() {
++        View card = open();
++        Dialog mainDialog = ShadowDialog.getLatestDialog();
++        assertNotNull(mainDialog);
++        find(card, "参数 · 灵敏度与方案").performClick();
++        shadowOf(Looper.getMainLooper()).idle();
++        assertSame("页面切换不新开 Dialog", mainDialog, ShadowDialog.getLatestDialog());
++        assertTrue(mainDialog.isShowing());
++        assertTrue(find(card, "指针居中").isShown());
++        assertTrue(find(card, "编辑键位").isShown());
++        assertNotNull(find(card, "触控板灵敏度 50%"));
++        assertNotNull(find(card, "视角灵敏度 50%"));
++        assertFalse("参数页不显示主菜单的收起按钮", find(card, "收起工具栏").isShown());
++        find(card, "返回主菜单").performClick();
++        shadowOf(Looper.getMainLooper()).idle();
++        assertTrue(find(card, "收起工具栏").isShown());
++        assertFalse(find(card, "指针居中").isShown());
++        assertNotNull(find(card, "参数 · 灵敏度与方案"));
++        assertSame("返回不新开 Dialog", mainDialog, ShadowDialog.getLatestDialog());
++    }
++
++    @Test public void virtualKeysSectionKeepsTheSwitchInMainAndMovesEditAndPlansToParams() {
+         View card = open();
+         assertNotNull(find(card, "虚拟键位"));
+         assertNotNull(find(card, "虚拟键位 · 关"));
+-        assertNotNull(find(card, "编辑键位"));
+-        assertNotNull(find(card, "方案"));
+         assertNotNull(find(card, "默认方案 · 15 键 · 关"));
++        assertFalse("主菜单不显示编辑键位", find(card, "编辑键位").isShown());
++        assertFalse("主菜单不显示方案", find(card, "方案").isShown());
++        find(card, "参数 · 灵敏度与方案").performClick();
++        shadowOf(Looper.getMainLooper()).idle();
++        assertTrue(find(card, "编辑键位").isShown());
++        assertTrue(find(card, "方案").isShown());
++        assertNotNull("参数页显示虚拟键位状态", findShown(card, "默认方案 · 15 键 · 关"));
+     }
+ 
+     @Test public void virtualKeysToggleUpdatesChipAndStatusRow() {
+@@ -355,7 +425,7 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+     }
+ 
+     @Test public void editVirtualKeysClosesThePanelBeforeEnteringEditor() {
+-        View card = open();
++        View card = openParams();
+         find(card, "编辑键位").performClick();
+         shadowOf(Looper.getMainLooper()).idle();
+         assertEquals(1, virtualKeyEditCalls);
+@@ -366,7 +436,7 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+         virtualKeyStore.save(new VkPlan("方案二", java.util.Collections.emptyList()));
+         String defaultPlan = virtualKeyStore.active().name;
+         assertNotNull(defaultPlan);
+-        View card = open();
++        View card = openParams();
+         find(card, "方案").performClick();
+         shadowOf(Looper.getMainLooper()).idle();
+         Dialog plans = ShadowDialog.getLatestDialog();
+@@ -416,7 +486,7 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+         assertNull(applied);
+         assertTrue(ShadowDialog.getLatestDialog().isShowing());
+     }
+-    @Test public void trackpadSectionTogglesSensitivityAndCentersWithoutReconnect() {
++    @Test public void trackpadSectionTogglesAndParamsPageCentersWithoutReconnect() {
+         View card = open();
+         assertNotNull(find(card, "触控板模式 · 关"));
+         assertNotNull(find(card, "触控板 · 关"));
+@@ -425,10 +495,13 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+         assertNotNull(find(card, "触控板模式 · 开"));
+         assertNotNull(find(card, "触控板 · 开"));
+         assertNotNull(find(card, nativeTouchStatus));
+-        find(card, "快").performClick();
+-        assertEquals(TrackpadMode.SENSITIVITY_FAST, virtualSensitivity);
+-        find(card, "慢").performClick();
+-        assertEquals(TrackpadMode.SENSITIVITY_SLOW, virtualSensitivity);
++        assertFalse("主菜单不显示指针居中", find(card, "指针居中").isShown());
++        find(card, "参数 · 灵敏度与方案").performClick();
++        shadowOf(Looper.getMainLooper()).idle();
++        SeekBar bar = (SeekBar) find(card, "触控板灵敏度 50%");
++        assertNotNull("参数页缺少触控板灵敏度滑块", bar);
++        bar.setProgress(70);
++        assertEquals(70, trackpadSensitivityPercent);
+         find(card, "指针居中").performClick();
+         assertEquals(1, virtualCenters);
+         find(card, "复位位置").performClick();
+@@ -556,17 +629,19 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+ 
+     // ---- v3 视角移动分节 ----
+ 
+-    @Test public void viewLookSectionShowsTogglesChipsAndStatus() {
++    @Test public void viewLookSectionKeepsSwitchesInMainAndSlidersChipsInParams() {
+         View card = open();
+         assertNotNull(find(card, "视角移动 · 关"));
+         assertNotNull(find(card, "点按左键 · 开"));
+-        assertNotNull(find(card, "视角灵敏度 · 慢"));
+-        assertNotNull(find(card, "视角灵敏度 · 标准"));
+-        assertNotNull(find(card, "视角灵敏度 · 快"));
++        assertNull("主菜单不再有灵敏度 chip", find(card, "视角灵敏度 · 标准"));
++        find(card, "参数 · 灵敏度与方案").performClick();
++        shadowOf(Looper.getMainLooper()).idle();
++        assertNotNull(find(card, "视角灵敏度 50%"));
+         assertNotNull(find(card, "按住鼠标键 · 无"));
+         assertNotNull(find(card, "按住鼠标键 · 左"));
+         assertNotNull(find(card, "按住鼠标键 · 右"));
+         assertNotNull(find(card, "按住鼠标键 · 中"));
++        assertNotNull(find(card, "视角灵敏度同时用于虚拟键位拖动转视角"));
+     }
+ 
+     @Test public void viewLookToggleUpdatesChipAndStatusRow() {
+@@ -591,24 +666,21 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+         assertNotNull(find(card, "点按左键 · 开"));
+     }
+ 
+-    @Test public void sensitivityChipsWriteThroughAndMarkSelection() {
+-        View card = open();
+-        Button standard = (Button) find(card, "视角灵敏度 · 标准");
+-        assertNotNull(standard);
+-        assertEquals("默认标准档选中", Boolean.TRUE, standard.getTag());
+-        Button fast = (Button) find(card, "视角灵敏度 · 快");
+-        fast.performClick();
+-        assertEquals(100, viewLookSensitivity);
+-        assertEquals(Boolean.TRUE, fast.getTag());
+-        assertEquals(Boolean.FALSE, standard.getTag());
+-        find(card, "视角灵敏度 · 慢").performClick();
+-        assertEquals(25, viewLookSensitivity);
+-        find(card, "视角灵敏度 · 标准").performClick();
+-        assertEquals(50, viewLookSensitivity);
++    @Test public void viewLookSliderWritesThroughWithOneBasedRange() {
++        View card = openParams();
++        SeekBar bar = (SeekBar) find(card, "视角灵敏度 50%");
++        assertNotNull("参数页缺少视角灵敏度滑块", bar);
++        assertEquals("视角灵敏度滑块范围 1–100", 99, bar.getMax());
++        bar.setProgress(0);
++        assertEquals("最左端映射 1", 1, viewLookSensitivity);
++        assertNotNull(find(card, "视角灵敏度 1%"));
++        bar.setProgress(99);
++        assertEquals("最右端映射 100", 100, viewLookSensitivity);
++        assertNotNull(find(card, "视角灵敏度 100%"));
+     }
+ 
+     @Test public void buttonChipsWriteThrough() {
+-        View card = open();
++        View card = openParams();
+         find(card, "按住鼠标键 · 左").performClick();
+         assertEquals(1, viewLookButton);
+         find(card, "按住鼠标键 · 右").performClick();
+diff --git a/app/src/test/java/com/limelight/poca/TrackpadModeTest.java b/app/src/test/java/com/limelight/poca/TrackpadModeTest.java
+index ba8ef93..f0b967f 100644
+--- a/app/src/test/java/com/limelight/poca/TrackpadModeTest.java
++++ b/app/src/test/java/com/limelight/poca/TrackpadModeTest.java
+@@ -496,4 +496,76 @@ public class TrackpadModeTest {
+             context.getSharedPreferences(TrackpadMode.LEGACY_PREFS, Context.MODE_PRIVATE).edit().clear().commit();
+         }
+     }
++
++    @Test
++    public void legacyLevelsMigrateToLinearPercentAndAreWrittenBack() {
++        // setUp 的实例已经写过 linear 键；迁移用例要先清掉它再放旧档位。
++        prefs.edit().putInt(TrackpadMode.KEY_SENSITIVITY, TrackpadMode.SENSITIVITY_SLOW)
++                .remove(TrackpadMode.KEY_SENSITIVITY_LINEAR).commit();
++        TrackpadMode slow = new TrackpadMode(sink, prefs, (int) SLOP, (int) MULTI_SLOP);
++        assertEquals(20, slow.sensitivityPercent());
++        assertEquals(TrackpadMode.SENSITIVITY_SLOW, slow.sensitivity());
++        assertEquals("迁移写回 linear 键", 20,
++                prefs.getInt(TrackpadMode.KEY_SENSITIVITY_LINEAR, -1));
++
++        prefs.edit().putInt(TrackpadMode.KEY_SENSITIVITY, TrackpadMode.SENSITIVITY_FAST)
++                .remove(TrackpadMode.KEY_SENSITIVITY_LINEAR).commit();
++        TrackpadMode fast = new TrackpadMode(sink, prefs, (int) SLOP, (int) MULTI_SLOP);
++        assertEquals(80, fast.sensitivityPercent());
++        assertEquals(TrackpadMode.SENSITIVITY_FAST, fast.sensitivity());
++
++        prefs.edit().putInt(TrackpadMode.KEY_SENSITIVITY, 99)
++                .remove(TrackpadMode.KEY_SENSITIVITY_LINEAR).commit();
++        assertEquals("非法旧档位回落到标准 50%", 50,
++                new TrackpadMode(sink, prefs, (int) SLOP, (int) MULTI_SLOP).sensitivityPercent());
++    }
++
++    @Test
++    public void linearSensitivityClampsAndPersists() {
++        mouse.setSensitivityPercent(-20);
++        assertEquals(0, mouse.sensitivityPercent());
++        mouse.setSensitivityPercent(180);
++        assertEquals(100, mouse.sensitivityPercent());
++        mouse.setSensitivityPercent(35);
++        assertEquals(35, mouse.sensitivityPercent());
++        assertEquals("线性值写入偏好", 35,
++                new TrackpadMode(sink, prefs, (int) SLOP, (int) MULTI_SLOP).sensitivityPercent());
++        // 旧三档 API 仍可用：折算成线性值写回。
++        mouse.setSensitivity(TrackpadMode.SENSITIVITY_FAST);
++        assertEquals(80, mouse.sensitivityPercent());
++        mouse.setSensitivity(TrackpadMode.SENSITIVITY_SLOW);
++        assertEquals(20, mouse.sensitivityPercent());
++        mouse.setSensitivity(9);
++        assertEquals("非法档位忽略", 20, mouse.sensitivityPercent());
++    }
++
++    @Test
++    public void gainCurveInterpolatesThroughTheThreeAnchorPoints() {
++        assertEquals(0.55f, TrackpadMode.gainForPercent(0), 0.0001f);
++        assertEquals(1.00f, TrackpadMode.gainForPercent(50), 0.0001f);
++        assertEquals(1.70f, TrackpadMode.gainForPercent(100), 0.0001f);
++        assertEquals("0–50 段线性插值", 0.775f, TrackpadMode.gainForPercent(25), 0.0001f);
++        assertEquals("50–100 段线性插值", 1.35f, TrackpadMode.gainForPercent(75), 0.0001f);
++        assertEquals("越界钳制到 0.55", 0.55f, TrackpadMode.gainForPercent(-10), 0.0001f);
++        assertEquals("越界钳制到 1.70", 1.70f, TrackpadMode.gainForPercent(120), 0.0001f);
++    }
++
++    @Test
++    public void linearSensitivityScalesPointerTravelBetweenTheOldStops() {
++        enable();
++        mouse.centerPointer();
++        mouse.setSensitivityPercent(50);
++        moveBy(24);
++        int mid = mouse.pointerX();
++        mouse.centerPointer();
++        mouse.setSensitivityPercent(0);
++        moveBy(24);
++        int low = mouse.pointerX();
++        mouse.centerPointer();
++        mouse.setSensitivityPercent(100);
++        moveBy(24);
++        int high = mouse.pointerX();
++        assertTrue("low " + low + " < mid " + mid, low < mid);
++        assertTrue("high " + high + " > mid " + mid, high > mid);
++    }
+ }

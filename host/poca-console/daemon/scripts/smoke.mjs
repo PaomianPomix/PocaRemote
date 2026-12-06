@@ -20,6 +20,7 @@ import {
   summarizePorts,
 } from '../lib/parsers.mjs';
 import { EventStore } from '../lib/events.mjs';
+import { AutoOnline } from '../lib/autoonline.mjs';
 import { ensureSunshineConf, ensureSunshinePenTouch, writeAudioTakeoverPolicy } from '../lib/bootstrap.mjs';
 import { readTail, runCommand } from '../lib/util.mjs';
 
@@ -157,11 +158,12 @@ async function waitForDriver(port, predicate, timeoutMs = 9000) {
   throw new Error(`driver 未在 ${timeoutMs}ms 内满足条件（当前 state=${driver?.state} op=${driver?.operation?.phase}）`);
 }
 
-function startDaemon(extraArgs) {
+function startDaemon(extraArgs, extraEnv = undefined) {
   const child = spawn(process.execPath, [MAIN_FILE, ...extraArgs], {
     cwd: DAEMON_DIR,
     windowsHide: true,
     stdio: ['ignore', 'pipe', 'pipe'],
+    env: extraEnv ? { ...process.env, ...extraEnv } : process.env,
   });
   child.output = '';
   child.stdout.on('data', (chunk) => {
@@ -465,6 +467,75 @@ async function runUnitChecks() {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+  await check('自动上线：设置关闭不排期 / 未登记跳过 / 成功 / 重试用尽 / 取消', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poca-console-smoke-auto-online-unit-'));
+    const events = [];
+    const runtime = {
+      dryRun: false,
+      settings: { autoOnline: false },
+      paths: {
+        deviceFile: path.join(root, 'device.json'),
+        sunshineConf: path.join(root, 'sunshine.conf'),
+      },
+      events: { add: (event) => events.push(event.message) },
+    };
+    let calls = 0;
+    const controller = {
+      phase: 'idle',
+      async start() {
+        calls += 1;
+        return { ok: true, phase: 'online' };
+      },
+    };
+    try {
+      // 1) 设置关闭：不排期，也不调用 controller。
+      const off = new AutoOnline({ runtime, controller, delayMs: 0, retryMs: 0 });
+      assert.equal(off.start(), false);
+      await sleep(20);
+      assert.equal(calls, 0);
+
+      // 2) 真实模式缺设备身份：写一条跳过事件，不尝试上线。
+      runtime.settings.autoOnline = true;
+      const skipped = new AutoOnline({ runtime, controller, delayMs: 0, retryMs: 0 });
+      assert.equal(skipped.start(), true);
+      await sleep(20);
+      assert.equal(calls, 0);
+      assert.ok(events.some((message) => message.includes('已跳过')), '缺少跳过事件');
+
+      // 3) 文件齐备：调用一次 controller.start 并记录完成。
+      fs.writeFileSync(runtime.paths.deviceFile, '{}', 'utf8');
+      fs.writeFileSync(runtime.paths.sunshineConf, 'port = 47989\n', 'utf8');
+      const done = new AutoOnline({ runtime, controller, delayMs: 0, retryMs: 0 });
+      done.start();
+      await sleep(20);
+      assert.equal(calls, 1);
+      assert.ok(events.some((message) => message.includes('自动上线完成')), '缺少完成事件');
+
+      // 4) 失败重试到上限后停在错误事件。
+      let failing = 0;
+      const failingController = {
+        phase: 'error',
+        async start() {
+          failing += 1;
+          throw new Error('服务不可达');
+        },
+      };
+      const retry = new AutoOnline({ runtime, controller: failingController, delayMs: 0, retryMs: 0, attempts: 2 });
+      retry.start();
+      await sleep(60);
+      assert.equal(failing, 2, '重试次数不等于上限');
+      assert.ok(events.some((message) => message.includes('自动上线失败')), '缺少失败事件');
+
+      // 5) 关闭设置/退出时取消等待中的尝试。
+      const cancelled = new AutoOnline({ runtime, controller, delayMs: 30, retryMs: 0 });
+      cancelled.start();
+      cancelled.cancel('测试取消');
+      await sleep(60);
+      assert.equal(calls, 1, '取消后仍执行了上线');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 }
 
 async function runServerChecks() {
@@ -576,9 +647,10 @@ async function runServerChecks() {
     await check('GET /api/settings 字段齐全且不含令牌', async () => {
       const res = await request(port, 'GET', '/api/settings');
       assert.equal(res.status, 200);
-      for (const key of ['serverUrl', 'deviceName', 'port', 'binDir', 'consolePort', 'autoStart', 'audioTakeover', 'driverSource', 'driverMirror']) {
+      for (const key of ['serverUrl', 'deviceName', 'port', 'binDir', 'consolePort', 'autoStart', 'autoOnline', 'audioTakeover', 'driverSource', 'driverMirror']) {
         assert.ok(Object.hasOwn(res.json, key), `缺少字段 ${key}`);
       }
+      assert.equal(res.json.autoOnline, false);
       assert.equal(res.json.audioTakeover, true);
       assert.ok(!JSON.stringify(res.json).includes(FAKE_TOKEN));
       // 启动时把默认策略写入状态目录，Sunshine 每次新串流读取。
@@ -599,6 +671,8 @@ async function runServerChecks() {
         [{ binDir: 'relative/path' }, 'invalid_bin_dir'],
         [{ consolePort: 80 }, 'invalid_console_port'],
         [{ autoStart: 'yes' }, 'invalid_auto_start'],
+        [{ autoOnline: 'yes' }, 'invalid_auto_online'],
+        [{ autoOnline: 1 }, 'invalid_auto_online'],
         [{ audioTakeover: 'yes' }, 'invalid_audio_takeover'],
         [{ audioTakeover: 1 }, 'invalid_audio_takeover'],
         [{ deviceName: '' }, 'invalid_device_name'],
@@ -614,20 +688,25 @@ async function runServerChecks() {
     });
 
     await check('PUT /api/settings 保存合法值并持久化', async () => {
-      const body = { deviceName: 'SMOKE-HOST', autoStart: true };
+      const body = { deviceName: 'SMOKE-HOST', autoStart: true, autoOnline: true };
       if (fs.existsSync(path.join(REAL_BIN_DIR, 'sunshine.exe'))) body.binDir = REAL_BIN_DIR;
       const res = await request(port, 'PUT', '/api/settings', { body });
       assert.equal(res.status, 200);
       assert.equal(res.json.deviceName, 'SMOKE-HOST');
       assert.equal(res.json.autoStart, true);
+      assert.equal(res.json.autoOnline, true);
       const again = await request(port, 'GET', '/api/settings');
       assert.equal(again.json.deviceName, 'SMOKE-HOST');
+      assert.equal(again.json.autoOnline, true);
       const file = path.join(setup.data, 'console.json');
       assert.ok(fs.existsSync(file), 'console.json 未写入');
       const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
       assert.equal(saved.deviceName, 'SMOKE-HOST');
+      assert.equal(saved.autoOnline, true);
       const state = await request(port, 'GET', '/api/state');
       assert.equal(state.json.host.name, 'SMOKE-HOST');
+      // 恢复关闭，避免影响后续用例（本 daemon 已启动，不会再自动上线）。
+      await request(port, 'PUT', '/api/settings', { body: { autoOnline: false } });
     });
 
     await check('PUT /api/settings 音频接管切换写入策略文件', async () => {
@@ -1105,6 +1184,97 @@ async function runServerChecks() {
  * 本地 mock 账号服务：只实现控制台消费的管理 API 子集（PocaServer api.go 的契约），
  * 用来在隔离端口验证登录/转发/错误映射/权限矩阵，不连接真实线上服务。
  */
+// 启动后自动上线（开机自启场景）：daemon 起来后按 autoOnline 自动进入 online。
+async function runAutoOnlineChecks() {
+  await check('启动后自动上线：autoOnline 开启时 daemon 就绪后自动上线（dry-run）', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poca-console-smoke-auto-online-'));
+    const state = path.join(root, 'state');
+    const data = path.join(root, 'data');
+    fs.mkdirSync(state, { recursive: true });
+    fs.mkdirSync(data, { recursive: true });
+    fs.writeFileSync(
+      path.join(data, 'console.json'),
+      JSON.stringify({ serverUrl: 'https://account.example.com', autoOnline: true }),
+      'utf8',
+    );
+    const autoPort = await freePort();
+    let child = null;
+    try {
+      child = startDaemon(
+        ['--dry-run', '--port', String(autoPort), '--state-dir', state, '--data-dir', data],
+        // 自测加速：默认 4s 等待 + 20s 重试对 smoke 太慢。
+        { POCA_CONSOLE_AUTO_ONLINE_DELAY_MS: '120', POCA_CONSOLE_AUTO_ONLINE_RETRY_MS: '120' },
+      );
+      await waitForHealth(autoPort);
+      const settings = await request(autoPort, 'GET', '/api/settings');
+      assert.equal(settings.json.autoOnline, true);
+      const stateView = await waitForState(autoPort, (value) => value.host?.phase === 'online', 8000);
+      assert.equal(stateView.host.phase, 'online');
+      const logs = await request(autoPort, 'GET', '/api/logs?source=console&lines=80');
+      const texts = logs.json.lines.map((line) => line.text).join('\n');
+      assert.match(texts, /自动上线/, '缺少自动上线事件');
+      assert.match(texts, /自动上线完成/);
+    } finally {
+      await stopDaemon(child);
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  await check('启动后自动上线：关闭时保持 idle，等待中关闭开关会取消', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poca-console-smoke-auto-online-off-'));
+    const state = path.join(root, 'state');
+    const data = path.join(root, 'data');
+    fs.mkdirSync(state, { recursive: true });
+    fs.mkdirSync(data, { recursive: true });
+    const offPort = await freePort();
+    const cancelPort = await freePort();
+    let offChild = null;
+    let cancelChild = null;
+    try {
+      // 1) autoOnline 关闭：daemon 启动后保持离线。
+      fs.writeFileSync(
+        path.join(data, 'console.json'),
+        JSON.stringify({ serverUrl: 'https://account.example.com', autoOnline: false }),
+        'utf8',
+      );
+      offChild = startDaemon(
+        ['--dry-run', '--port', String(offPort), '--state-dir', state, '--data-dir', data],
+        { POCA_CONSOLE_AUTO_ONLINE_DELAY_MS: '60' },
+      );
+      await waitForHealth(offPort);
+      await sleep(500);
+      const idle = await request(offPort, 'GET', '/api/state');
+      assert.equal(idle.json.host.phase, 'idle');
+      await stopDaemon(offChild);
+      offChild = null;
+
+      // 2) 等待中关掉 autoOnline：这次尝试必须被撤销（否则用户关了开关仍会自动上线）。
+      fs.writeFileSync(
+        path.join(data, 'console.json'),
+        JSON.stringify({ serverUrl: 'https://account.example.com', autoOnline: true }),
+        'utf8',
+      );
+      cancelChild = startDaemon(
+        ['--dry-run', '--port', String(cancelPort), '--state-dir', state, '--data-dir', data],
+        { POCA_CONSOLE_AUTO_ONLINE_DELAY_MS: '2500' },
+      );
+      await waitForHealth(cancelPort);
+      const put = await request(cancelPort, 'PUT', '/api/settings', { body: { autoOnline: false } });
+      assert.equal(put.status, 200);
+      assert.equal(put.json.autoOnline, false);
+      await sleep(3200);
+      const stillIdle = await request(cancelPort, 'GET', '/api/state');
+      assert.equal(stillIdle.json.host.phase, 'idle', '关闭开关后仍然自动上线');
+      const logs = await request(cancelPort, 'GET', '/api/logs?source=console&lines=80');
+      assert.match(logs.json.lines.map((line) => line.text).join('\n'), /已取消自动上线|自动上线已关闭/);
+    } finally {
+      await stopDaemon(offChild);
+      await stopDaemon(cancelChild);
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+}
+
 function startMockAdminServer() {
   const now = Math.floor(Date.now() / 1000);
   const state = {
@@ -1825,6 +1995,7 @@ async function main() {
   process.stdout.write(`daemon 目录：${DAEMON_DIR}\n\n`);
   await runUnitChecks();
   await runServerChecks();
+  await runAutoOnlineChecks();
   await runAdminChecks();
   const failed = results.filter((item) => !item.ok);
   process.stdout.write(`\n通过 ${results.length - failed.length} / ${results.length}\n`);

@@ -43,6 +43,8 @@ await page.screenshot({ path: `${outDir}/settings-unenrolled.png` });
 
 await step("填写并登记 → 显示设备 ID 与已登记", async () => {
   await page.locator('input[type="url"]').fill("https://account.example.com");
+  // 设备名固定为示例值：截图会进文档，不能用本机计算机名。
+  await page.getByLabel("设备名称").fill("DESKTOP-EXAMPLE");
   await page.locator('input[autocomplete="username"]').fill("console-demo");
   await page.locator('input[type="password"]').fill("demo-password");
   const before = await page.getByRole("button", { name: "登记", exact: true }).isDisabled();
@@ -68,6 +70,24 @@ await step("保存设置后自启标签反映注册表事实（dry-run 不注册
   const settings = await (await page.request.get(`${base}/api/settings`)).json();
   return { autoStart: settings.autoStart, autoStartActive: settings.autoStartActive, tag: body.includes("已注册") };
 });
+
+await step("启动后自动上线开关保存到设置", async () => {
+  const toggle = page.getByRole("switch", { name: "启动后自动上线" });
+  const before = await toggle.getAttribute("aria-checked");
+  await toggle.click();
+  await page.getByRole("button", { name: "保存", exact: true }).click();
+  await page.waitForTimeout(1500);
+  const body = await page.locator("main").innerText();
+  const settings = await (await page.request.get(`${base}/api/settings`)).json();
+  return {
+    before,
+    autoOnline: settings.autoOnline,
+    ariaChecked: await toggle.getAttribute("aria-checked"),
+    registryTag: body.includes("已注册") || body.includes("未注册"),
+  };
+});
+
+await page.screenshot({ path: `${outDir}/settings-auto-online.png` });
 
 await step("音频接管开关保存为 false 并显示保留本机", async () => {
   const toggle = page.getByRole("switch", { name: "音频接管" });

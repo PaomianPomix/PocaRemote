@@ -4,6 +4,7 @@
 // 只绑定 127.0.0.1；控制台端口被占用时退出（单实例）。
 import { EventStore } from './lib/events.mjs';
 import { AdminSession } from './lib/admin.mjs';
+import { AutoOnline } from './lib/autoonline.mjs';
 import { DryRunController } from './lib/dry.mjs';
 import { HostController } from './lib/controller.mjs';
 import { writeAudioTakeoverPolicy } from './lib/bootstrap.mjs';
@@ -149,6 +150,7 @@ async function main() {
     controller: null,
     driver: null,
     displayMode: null,
+    autoOnline: null,
   };
 
   // 开机自启注册表是本机事实：设置里开启但没有注册项时补写，关闭时移除。
@@ -246,11 +248,20 @@ async function main() {
   ];
   process.stdout.write(`${lines.join('\n')}\n`);
 
+  // 启动后自动上线：开机自启/登录自启把控制台拉起来后，按设置自动上线一次，
+  // 不需要用户再点「上线」。设置关闭时不排期；设备未登记时只写事件并跳过。
+  const autoOnline = new AutoOnline({ runtime, controller });
+  runtime.autoOnline = autoOnline;
+  if (autoOnline.start()) {
+    process.stdout.write('[console] 自动上线：已排期（autoOnline 开启）\n');
+  }
+
   let shuttingDown = false;
   async function shutdown(reason) {
     if (shuttingDown) return;
     shuttingDown = true;
     process.stdout.write(`[console] 收到 ${reason}，正在清理...\n`);
+    autoOnline.cancel('控制台退出');
     collector.stop();
     try {
       await runtime.driver?.shutdown?.();
