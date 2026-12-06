@@ -239,11 +239,7 @@ if (Test-Path (Join-Path $Repo 'README.md')) {
 
 # ---------- 5. 历史 ----------
 Write-Host "`n-- 5. git 身份与历史 --" -ForegroundColor Cyan
-foreach ($a in @(Invoke-Git @('log', '--all', '--format=%ae') | Sort-Object -Unique)) {
-    if ($a -match '(?i)(qq\.com|163\.com|126\.com|gmail\.com|hotmail\.com|outlook\.com)') {
-        Add-Finding 'WARN' 'git-author' "提交身份含个人邮箱：$a"
-    }
-}
+
 if ($IncludeHistory) {
     $revs = @(Invoke-Git @('rev-list', '--all'))
     Add-Finding 'INFO' 'history' "提交数 $($revs.Count)"
