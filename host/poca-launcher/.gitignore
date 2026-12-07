@@ -1,0 +1,2 @@
+# 本模块的构建产物（安装包封包时由 tools/build-host-package.ps1 直接产出到 stage）
+/poca-launcher.exe

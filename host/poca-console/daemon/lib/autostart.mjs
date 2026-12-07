@@ -1,6 +1,11 @@
-// Windows 开机自启：写 HKCU\...\Run 的 PocaConsole 值，指向控制台启动脚本。
+// Windows 开机自启：写 HKCU\...\Run 的 PocaConsole 值。
+// 优先指向安装根目录的静默启动器 poca-launcher.exe --autostart：GUI 子系统 + CREATE_NO_WINDOW，
+// 登录时不会闪 PowerShell 控制台；启动器不存在时回退到 Windows PowerShell 5.1 直接跑脚本
+// （旧安装/开发树）。两个入口都带 -NoElevate：登录自启不弹 UAC，保持普通权限。
+// P1 的受保护服务化自启（Program Files + 服务/计划任务）尚未实现，这里不创建任务或服务。
 // 只动自己的值；读取失败按「未启用」处理，不抛出。--dry-run 下不写注册表。
 import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { runCommand } from './util.mjs';
 
@@ -17,12 +22,21 @@ export function launcherScriptPath() {
   return path.resolve(path.dirname(process.argv[1] ?? __filename), '..', 'start-console.ps1');
 }
 
-/** 注册表里写入的命令行：隐藏窗口启动同一控制台，不重复构建。 */
+/** 安装根目录的静默启动器：<安装根>\poca-launcher.exe（脚本在它旁边的 poca-console\ 下）。 */
+export function launcherExePath() {
+  return path.resolve(path.dirname(process.argv[1] ?? __filename), '..', '..', 'poca-launcher.exe');
+}
+
+/** 注册表里写入的命令行：优先无控制台窗口的 GUI 启动器，缺失时回退到隐藏的 PowerShell。 */
 export function autostartCommand() {
+  const launcher = launcherExePath();
+  if (existsSync(launcher)) {
+    return `"${launcher}" --autostart`;
+  }
   const ps = powershellExe();
   const script = launcherScriptPath();
-  // 登录自启不弹 UAC：用 -NoElevate 保持普通权限（桌面远程可用）。需要给原神等
-  // requireAdministrator 游戏注入输入时，由用户手动以管理员身份运行 start-console.ps1。
+  // 旧安装/开发树没有启动器时才走这里：-NoElevate 保证登录不弹 UAC；需要给原神等
+  // requireAdministrator 游戏注入输入时，由用户手动以管理员身份运行一次控制台。
   return `"${ps}" -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "${script}" -NoElevate`;
 }
 

@@ -52,7 +52,7 @@ jobs:
       - name: Go 单测
         run: |
           set -euo pipefail
-          for dir in server cli/pocactl cli/pocatun host/pocahost-agent common/p2p; do
+          for dir in server cli/pocactl cli/pocatun host/pocahost-agent host/poca-launcher host/poca-host-svc common/p2p; do
             echo "::group::go test $dir"
             (cd "$dir" && go test ./...)
             echo "::endgroup::"
@@ -92,6 +92,12 @@ jobs:
 
       - name: 控制台守护自检（dry-run 整链）
         run: node host/poca-console/daemon/scripts/smoke.mjs
+
+      - name: 受保护服务客户端/控制器单测
+        run: node --test host/poca-console/daemon/scripts/host-service.test.mjs
+
+      - name: 服务缺失时旧 spawn 回退冒烟（临时目录/端口，不安装服务）
+        run: node host/poca-console/daemon/scripts/host-service-smoke.mjs
 
       - name: 虚拟屏驱动逻辑自检
         run: node host/poca-console/daemon/scripts/check-driver.mjs

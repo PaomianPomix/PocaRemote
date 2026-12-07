@@ -5,8 +5,9 @@
 #   .\start-console.ps1 -DryRun          # 模拟模式（不启动真实 Sunshine/代理，用于演示/验收 UI）
 #   .\start-console.ps1 -NoWindow        # 只起守护与托盘，不打开窗口（托盘里可随时打开主界面）
 #   .\start-console.ps1 -NoTray          # 不启动托盘（只起守护；配合 -NoWindow 做后台服务）
-#   .\start-console.ps1 -Stop            # 优雅停止守护（含下线），并关闭托盘与窗口
+#   .\start-console.ps1 -Stop            # 优雅停止守护（含下线），并关闭托盘与窗口（-Stop 不再请求提权）
 #   .\start-console.ps1 -NoElevate       # 不请求管理员权限（默认会请求：原神等 requireAdministrator 游戏需要高完整性进程注入输入）
+# 安装版的快捷方式/自启走 poca-launcher.exe（GUI 子系统，用 CREATE_NO_WINDOW 起本脚本，不创建控制台窗口）。
 [CmdletBinding()]
 param(
     [int]$Port = 47800,
@@ -24,7 +25,7 @@ $ErrorActionPreference = 'Stop'
 
 # 原神等 requireAdministrator 游戏运行在高完整性级别；Windows UIPI 会丢弃中完整性进程的 SendInput。
 # 被控端（Sunshine）由本脚本拉起，因此在启动控制台时统一请求管理员权限，让 Sunshine 也以高完整性运行。
-# 已提权时不会再请求；-DryRun 不启动真实被控端，不需要提权。
+# 已提权时不会再请求；-DryRun 不启动真实被控端、-Stop 只做下线清理，两者都不需要提权。
 function Test-IsElevated {
     try {
         $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -35,8 +36,9 @@ function Test-IsElevated {
     }
 }
 
-if (!$NoElevate -and !$DryRun -and !(Test-IsElevated)) {
-    $relaunchArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath)
+if (!$NoElevate -and !$DryRun -and !$Stop -and !(Test-IsElevated)) {
+    # 提权副本必须隐藏：它是控制台子系统程序，-WindowStyle Hidden 让 UAC 同意后不再持续显示 PowerShell 窗口。
+    $relaunchArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', $PSCommandPath)
     foreach ($name in $PSBoundParameters.Keys) {
         if ($name -eq 'NoElevate') { continue }
         $value = $PSBoundParameters[$name]

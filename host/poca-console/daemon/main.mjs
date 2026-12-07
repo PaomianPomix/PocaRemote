@@ -2,6 +2,7 @@
 // poca-console daemon 入口。
 // 用法：node main.mjs [--dry-run] [--dev] [--port 47800] [--state-dir ...] [--data-dir ...] [--dist ...] [--bin-dir ...]
 // 只绑定 127.0.0.1；控制台端口被占用时退出（单实例）。
+import path from 'node:path';
 import { EventStore } from './lib/events.mjs';
 import { AdminSession } from './lib/admin.mjs';
 import { AutoOnline } from './lib/autoonline.mjs';
@@ -11,9 +12,11 @@ import { writeAudioTakeoverPolicy } from './lib/bootstrap.mjs';
 import { DriverManager } from './lib/driver.mjs';
 import { StateCollector } from './lib/state.mjs';
 import { createConsoleServer } from './lib/server.mjs';
+import { DEFAULT_PROBE_PATH, SecureDesktopMonitor } from './lib/secure-desktop.mjs';
 import {
   DAEMON_VERSION,
   DEFAULT_CONSOLE_PORT,
+  defaultDataDir,
   loadSettings,
   makePaths,
 } from './lib/settings.mjs';
@@ -151,14 +154,20 @@ async function main() {
     driver: null,
     displayMode: null,
     autoOnline: null,
+    secureDesktop: null,
   };
 
   // 开机自启注册表是本机事实：设置里开启但没有注册项时补写，关闭时移除。
+  // 只有默认数据目录才代表“本机控制台”；--data-dir 临时目录（测试/联调）不能拿
+  // 自己的默认 autoStart=false 去删用户真实的 HKCU Run 值。
   try {
-    const { isAutoStartEnabled, setAutoStart } = await import('./lib/autostart.mjs');
-    const active = await isAutoStartEnabled();
-    if (Boolean(settings.autoStart) !== active && !dryRun) {
-      await setAutoStart(Boolean(settings.autoStart), { dryRun });
+    const usingDefaultDataDir = path.resolve(paths.dataDir) === path.resolve(defaultDataDir());
+    if (usingDefaultDataDir) {
+      const { isAutoStartEnabled, setAutoStart } = await import('./lib/autostart.mjs');
+      const active = await isAutoStartEnabled();
+      if (Boolean(settings.autoStart) !== active && !dryRun) {
+        await setAutoStart(Boolean(settings.autoStart), { dryRun });
+      }
     }
   } catch {
     /* 自启是可选能力，失败不阻塞控制台启动 */
@@ -203,12 +212,24 @@ async function main() {
   runtime.collector = collector;
   await collector.init();
 
+  // 安全桌面（UAC/锁屏）检测（P2）：只读 PowerShell 探针 + 两样本去抖。
+  // 只把 active 暴露给状态与事件流，用于本机控制台提示；不做 SYSTEM helper、
+  // GDI 采集、输入注入或 HID（P3/P4 待定）。探针缺失/失败只降级，不影响启动。
+  const secureDesktop = new SecureDesktopMonitor({
+    probePath: DEFAULT_PROBE_PATH,
+    eventStore: events,
+    logger: (detail) => process.stderr.write(`[console] 安全桌面检测降级：${detail}\n`),
+  });
+  runtime.secureDesktop = secureDesktop;
+  if (!dryRun) secureDesktop.start();
+
   const server = createConsoleServer({ runtime, collector, controller });
   let port;
   try {
     port = resolvePort(cli, process.env, settings);
   } catch (error) {
     process.stderr.write(`[console] ${errorText(error)}\n`);
+    secureDesktop.stop();
     collector.stop();
     events.close();
     process.exit(2);
@@ -221,6 +242,7 @@ async function main() {
           `[console] 无法监听 ${BIND_HOST}:${port}：端口已被占用。` +
             '可能已有 poca-console 实例在运行（一次只允许一个 daemon），请先关闭旧实例。\n',
         );
+        secureDesktop.stop();
         collector.stop();
         events.close();
         process.exit(3);
@@ -230,6 +252,9 @@ async function main() {
     server.listen(port, BIND_HOST, resolve);
   }).catch((error) => {
     process.stderr.write(`[console] 监听失败：${errorText(error)}\n`);
+    secureDesktop.stop();
+    collector.stop();
+    events.close();
     process.exit(1);
   });
 
@@ -262,6 +287,11 @@ async function main() {
     shuttingDown = true;
     process.stdout.write(`[console] 收到 ${reason}，正在清理...\n`);
     autoOnline.cancel('控制台退出');
+    try {
+      runtime.secureDesktop?.stop?.();
+    } catch {
+      /* 探针清理失败不影响退出 */
+    }
     collector.stop();
     try {
       await runtime.driver?.shutdown?.();
@@ -306,6 +336,14 @@ async function main() {
   });
   process.on('unhandledRejection', (error) => {
     process.stderr.write(`[console] 未处理的 Promise 拒绝：${errorText(error)}\n`);
+  });
+  // 兜底：任何退出路径（含未捕获异常）都回收探针子进程，避免留下隐藏的 powershell。
+  process.on('exit', () => {
+    try {
+      runtime.secureDesktop?.stop?.();
+    } catch {
+      /* ignore */
+    }
   });
 }
 

@@ -51,6 +51,34 @@ function emptySession() {
   };
 }
 
+/** 安全桌面检测的最小快照：探针未启用/旧调用时使用（reason=unknown，不猜测）。 */
+export function defaultSecureDesktopState() {
+  return {
+    active: false,
+    desktop: null,
+    reason: 'unknown',
+    since: null,
+    checkedAt: null,
+    error: null,
+  };
+}
+
+/** 运行时安全桌面快照（lib/secure-desktop.mjs 的 SecureDesktopMonitor）；失败降级为最小快照。 */
+function secureDesktopSnapshot(runtime) {
+  return safe(() => {
+    const snap = runtime?.secureDesktop?.snapshot?.();
+    if (!snap || typeof snap !== 'object') return defaultSecureDesktopState();
+    return {
+      active: Boolean(snap.active),
+      desktop: typeof snap.desktop === 'string' ? snap.desktop : null,
+      reason: typeof snap.reason === 'string' ? snap.reason : 'unknown',
+      since: typeof snap.since === 'string' ? snap.since : null,
+      checkedAt: typeof snap.checkedAt === 'string' ? snap.checkedAt : null,
+      error: Number.isInteger(snap.error) ? snap.error : null,
+    };
+  }, defaultSecureDesktopState());
+}
+
 function normalizeSessionId(value) {
   if (value === null || value === undefined) return null;
   if (typeof value === 'number') return Number.isFinite(value) ? value : null;
@@ -141,6 +169,8 @@ export function defaultState(runtime) {
       startedAt: isoAt(runtime?.startedAt ?? Date.now()),
       pid: process.pid,
       dryRun: Boolean(runtime?.dryRun),
+      // P1 服务模式：true = Sunshine 由受保护服务 PocaHostSvc 以 SYSTEM 托管。
+      serviceMode: false,
     },
     host: {
       name: runtime?.settings?.deviceName ?? os.hostname(),
@@ -155,6 +185,7 @@ export function defaultState(runtime) {
     driver: null,
     network: emptyNetwork(),
     session: emptySession(),
+    secureDesktop: secureDesktopSnapshot(runtime),
     admin: adminSummary(runtime),
     events: [],
   };
@@ -488,6 +519,8 @@ export class StateCollector {
         startedAt: isoAt(this.runtime.startedAt),
         pid: process.pid,
         dryRun: Boolean(this.runtime.dryRun),
+        // 组件状态以 controller 为准：服务模式下 Sunshine 由 PocaHostSvc 托管。
+        serviceMode: Boolean(this.controller?.serviceMode),
       },
     };
     try {
@@ -580,6 +613,7 @@ export class StateCollector {
       driver: driverSnap,
       network: snap.network ?? emptyNetwork(),
       session: sanitizeSession(snap.session),
+      secureDesktop: secureDesktopSnapshot(this.runtime),
       events: mergeEvents(this.runtime.events.list(100), snap.events ?? []),
     };
     return state;
@@ -632,6 +666,7 @@ export class StateCollector {
       driver: driverSnap,
       network: safe(() => this.buildNetwork(port), emptyNetwork()),
       session: safe(() => this.buildSession(snap, port), emptySession()),
+      secureDesktop: secureDesktopSnapshot(this.runtime),
       events: safe(
         () => mergeEvents(this.runtime.events.list(100), this.cache.agentEvents, this.cache.sunshineEvents),
         [],

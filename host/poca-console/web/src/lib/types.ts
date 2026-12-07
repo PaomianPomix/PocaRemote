@@ -245,14 +245,50 @@ export interface ConsoleEvent {
   message: string;
 }
 
+/* ---------- 安全桌面（UAC/锁屏）检测（state.secureDesktop） ---------- */
+
+/** 探针结论：default = 正常桌面；winlogon / access-denied = 安全桌面；unknown = 无法判定；unavailable = 探针不可用。 */
+export type SecureDesktopReason =
+  | "default"
+  | "winlogon"
+  | "access-denied"
+  | "unknown"
+  | "unavailable";
+
+/** 被控端当前输入桌面快照。仅用于本机控制台提示；客户端通知/暂停需协议改动（未实现）。 */
+export interface SecureDesktopInfo {
+  /** true = 当前输入桌面不是 Default（UAC / 锁屏安全桌面）。 */
+  active: boolean;
+  /** 探针读到的桌面名（Default / Winlogon）；access-denied、探针不可用或未检测时为 null。 */
+  desktop: string | null;
+  reason: SecureDesktopReason;
+  /** 当前 active 状态的开始时间（ISO）；从未切换为 null。 */
+  since: string | null;
+  /** 最近一次有效样本时间（ISO）或探针降级时间。 */
+  checkedAt: string | null;
+  /** Win32 错误码（access-denied = 5）；正常为 0，探针不可用为 null。 */
+  error: number | null;
+}
+
 export interface ConsoleState {
   updatedAt: string;
-  console: { version: string; startedAt: string; pid?: number; dryRun?: boolean };
+  console: {
+    version: string;
+    startedAt: string;
+    pid?: number;
+    dryRun?: boolean;
+    /** P1：true = 受保护服务模式（Sunshine 由 PocaHostSvc 以 SYSTEM 托管）；旧 daemon 可能缺省。 */
+    serviceMode?: boolean;
+    /** P1：服务模式不可用/回退原因，供设置页展示；可能为 null。 */
+    serviceDetail?: string | null;
+  };
   host: HostInfo;
   components: ComponentInfo[];
   display: DisplayInfo;
   network: NetworkInfo;
   session: SessionInfo;
+  /** 安全桌面（UAC/锁屏）检测快照；旧 daemon 可能没有该字段，前端必须按缺省降级。 */
+  secureDesktop?: SecureDesktopInfo | null;
   /** 非敏感的管理员会话摘要（旧 daemon 可能缺省）。 */
   admin?: ConsoleAdminSummary | null;
   events: ConsoleEvent[];

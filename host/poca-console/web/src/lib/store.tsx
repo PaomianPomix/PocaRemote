@@ -43,6 +43,19 @@ function readDemoDriver(): DemoDriverState | null {
     : null;
 }
 
+/** 仅演示模式：?demo=...&secure=1 强制显示「安全桌面」全局提示条，便于视觉验收。 */
+function readDemoSecure(): boolean | null {
+  const read = (search: URLSearchParams) => search.get("secure");
+  const fromSearch = read(new URLSearchParams(window.location.search));
+  const hash = window.location.hash;
+  const qIndex = hash.indexOf("?");
+  const fromHash =
+    qIndex >= 0 ? read(new URLSearchParams(hash.slice(qIndex + 1))) : null;
+  const raw = fromSearch ?? fromHash;
+  if (!raw) return null;
+  return raw === "1" || raw === "true";
+}
+
 interface ConsoleContextValue {
   state: ConsoleState | null;
   source: ConnectionSource;
@@ -79,7 +92,12 @@ function normalizeState(raw: ConsoleState): ConsoleState {
 export function ConsoleProvider({ children }: { children: React.ReactNode }) {
   const [demoMode] = useState<DemoMode | null>(() => readDemoMode());
   const demoRef = useRef<DemoStore | null>(
-    demoMode ? createDemoStore(demoMode, { driver: readDemoDriver() ?? undefined }) : null,
+    demoMode
+      ? createDemoStore(demoMode, {
+          driver: readDemoDriver() ?? undefined,
+          secureDesktop: readDemoSecure() ?? undefined,
+        })
+      : null,
   );
   const [state, setState] = useState<ConsoleState | null>(() =>
     demoRef.current ? demoRef.current.getState() : null,

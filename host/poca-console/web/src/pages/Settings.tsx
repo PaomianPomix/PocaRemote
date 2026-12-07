@@ -544,8 +544,16 @@ export function SettingsPage() {
         </div>
         <CardFoot>
           <span className="min-w-0 flex-1 truncate">
+            {state?.console?.serviceMode ? (
+              <Tag tone="ok">受保护服务模式</Tag>
+            ) : (
+              <Tag tone="idle">普通权限</Tag>
+            )}
             {saved ? (
-              <Tag tone="ok">已保存</Tag>
+              <>
+                {" "}
+                <Tag tone="ok">已保存</Tag>
+              </>
             ) : actionError ? (
               <span className="text-[11px] text-danger" title={actionError}>
                 {actionError}

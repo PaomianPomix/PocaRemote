@@ -52,6 +52,7 @@ client-qt/
 host/pocahost-agent/*.exe
 host/pocahost-agent/pocahost-agent-linux*
 host/pocahost-agent/test-state/
+host/poca-host-svc/*.exe
 
 # cli binaries
 cli/pocactl/*.exe

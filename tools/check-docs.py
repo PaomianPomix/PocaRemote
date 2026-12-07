@@ -25,7 +25,16 @@ SKIP_DIRS = {"node_modules", ".git", ".work", "analysis"}
 
 
 def git_md(args):
-    out = subprocess.run(["git"] + args, cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
+    # core.quotepath=false keeps non-ASCII filenames (e.g. untracked Chinese design
+    # docs) as UTF-8 instead of C-style escaped octal, which would not resolve on
+    # disk. This only changes path rendering, not which files git reports.
+    out = subprocess.run(
+        ["git", "-c", "core.quotepath=false"] + args,
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
     if out.returncode != 0:
         sys.exit("git 不可用：" + out.stderr.strip())
     return [p.strip().replace("\\", "/") for p in out.stdout.splitlines() if p.strip()]

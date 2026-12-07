@@ -27,6 +27,8 @@ param(
     [string]$OutDir,
     [string]$SunshineBuild,
     [string]$AgentExe,
+    # Sunshine 的虚拟屏 helper：必须与 sunshine.exe 同目录（poca_virtual.cpp 的 helper()）。
+    [string]$GuardExe,
     [switch]$BuildAgent,
     [switch]$BuildConsole,
     [bool]$Strip = $true,
@@ -169,6 +171,26 @@ if ($BuildAgent) {
 $AgentExe = [IO.Path]::GetFullPath($AgentExe)
 if (-not (Test-Path -LiteralPath $AgentExe)) { throw "缺少 pocahost-agent.exe：$AgentExe" }
 
+# Sunshine 虚拟屏 helper 必须与 sunshine.exe 同目录（poca_virtual.cpp 的 helper() 按自身
+# exe 目录解析 poca-display-guard.exe）。缺它时虚拟/隐私显示会静默不可用，因此封包阶段
+# 直接报错；服务模式会把该文件与 sunshine.exe 一起复制到 %ProgramFiles%\PocaRemote。
+if (-not $GuardExe) {
+    $guardCandidates = @(
+        $env:POCA_GUARD_EXE,
+        (Join-Path $root 'dist\guard-326-build\poca-display-guard.exe'),
+        (Join-Path $root 'dist\m1\PocaRemote-Windows-Host-326\poca-display-guard.exe'),
+        (Join-Path $root 'dist\m1\poca-display-guard.exe'),
+        (Join-Path $sunshineDir 'poca-display-guard.exe')
+    ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
+    if ($guardCandidates.Count -eq 0) {
+        throw "缺少 poca-display-guard.exe（Sunshine 虚拟屏 helper）。请用 -GuardExe 或 POCA_GUARD_EXE 指定；默认候选：dist\guard-326-build\poca-display-guard.exe、dist\m1\PocaRemote-Windows-Host-326\poca-display-guard.exe"
+    }
+    $GuardExe = @($guardCandidates)[0]
+}
+$GuardExe = [IO.Path]::GetFullPath($GuardExe)
+if (-not (Test-Path -LiteralPath $GuardExe)) { throw "缺少 poca-display-guard.exe：$GuardExe" }
+Write-Note "虚拟屏 helper: $GuardExe ($(Measure-File $GuardExe) MB)"
+
 $iconPath = Join-Path $root 'assets\branding\windows\poca.ico'
 $trayIcon = Join-Path $root 'host\poca-console\brand\poca-tray-32.png'
 foreach ($required in @($iconPath, $trayIcon)) {
@@ -242,6 +264,9 @@ if ($runtimeDlls.Count) {
 } else {
     Write-Note 'sunshine.exe 不依赖额外的 MSYS2 DLL（全部静态链接）'
 }
+# 虚拟屏 helper：Sunshine 从自身 exe 所在目录加载 poca-display-guard.exe。
+Copy-Item -LiteralPath $GuardExe -Destination (Join-Path $stage 'poca-display-guard.exe') -Force
+Write-Note '已随包放置 poca-display-guard.exe（与 sunshine.exe 同目录）'
 
 if ($Strip) {
     $stripTool = $null
@@ -288,7 +313,36 @@ if ($nodeStage) {
     }
 }
 
-# 3.5 文档、许可证与图标
+# 3.5 静默 GUI 启动器（桌面/开始菜单快捷方式、安装完成页与开机自启的入口）
+Write-Step '构建静默启动器 poca-launcher'
+# 优先 PATH 里的 go（CI 用 actions/setup-go），开发机通常只有仓库自带的 tools\go。
+$go = Resolve-Tool -Candidates @($env:POCA_GO, 'go', (Join-Path $root 'tools\go\bin\go.exe')) `
+    -What ' go 工具链（安装 Go 1.24+，或使用仓库自带的 tools\go\bin\go.exe）'
+$launcherTarget = Join-Path $stage 'poca-launcher.exe'
+Push-Location (Join-Path $root 'host\poca-launcher')
+try {
+    # -H windowsgui：GUI 子系统，双击/自启都不创建控制台窗口；-s -w 与代理保持一致。
+    & $go build -trimpath -ldflags '-H windowsgui -s -w' -o $launcherTarget .
+    if ($LASTEXITCODE -ne 0) { throw 'go build 失败（poca-launcher）' }
+} finally { Pop-Location }
+Write-Note "poca-launcher.exe · $(Measure-File $launcherTarget) MB"
+
+# 3.5b 受保护服务（P1，可选安装）：poca-host-svc.exe 与安装脚本随包，但安装包不会自动提权
+# 调用脚本（避免从用户可写目录自动 UAC）；需要用户在管理员终端手动执行一次。
+Write-Step '构建受保护服务 poca-host-svc'
+$serviceTarget = Join-Path $stage 'poca-host-svc.exe'
+Push-Location (Join-Path $root 'host\poca-host-svc')
+try {
+    & $go build -trimpath -ldflags '-s -w' -o $serviceTarget ./cmd/poca-host-svc
+    if ($LASTEXITCODE -ne 0) { throw 'go build 失败（poca-host-svc）' }
+} finally { Pop-Location }
+$serviceScript = Join-Path $root 'tools\install-host-service.ps1'
+if (-not (Test-Path -LiteralPath $serviceScript)) { throw "缺少受保护服务安装脚本：$serviceScript" }
+[IO.Directory]::CreateDirectory((Join-Path $stage 'tools')) | Out-Null
+Copy-Item -LiteralPath $serviceScript -Destination (Join-Path $stage 'tools\install-host-service.ps1') -Force
+Write-Note "poca-host-svc.exe · $(Measure-File $serviceTarget) MB（安装脚本随包，需手动提权运行）"
+
+# 3.6 文档、许可证与图标
 [IO.Directory]::CreateDirectory((Join-Path $stage 'docs')) | Out-Null
 Copy-Item -LiteralPath (Join-Path $root 'docs\host-quickstart.md') -Destination (Join-Path $stage 'docs\host-quickstart.md') -Force
 foreach ($file in @('LICENSE', 'THIRD-PARTY-NOTICES.md', 'SECURITY.md')) {
@@ -304,23 +358,45 @@ PocaRemote 被控端 $Version
 这台 Windows 机器作为被控端，Android 客户端作为主控端；两端登录同一个自建账号服务。
 
 目录内容
+  poca-launcher.exe          静默启动器（无控制台窗口）：--open / --autostart / --stop
+  poca-host-svc.exe          受保护服务（可选 P1）：以 SYSTEM 在活动控制台会话启动 Sunshine
+  poca-display-guard.exe     Sunshine 虚拟屏 helper（必须与 sunshine.exe 同目录，勿单独移动）
   sunshine.exe / assets\     Sunshine 运行时（GPL-3.0，见 THIRD-PARTY-NOTICES.md）
   pocahost-agent.exe         账号代理（设备登记与会话授权）
   poca-console\              本地控制台：守护、Web 界面与托盘
   runtime\node.exe           控制台自带 Node 运行时，无需另装 Node.js
   docs\host-quickstart.md    部署与使用说明（先读这篇）
+  tools\install-host-service.ps1  受保护服务安装/卸载脚本（可选，需管理员手动运行）
   start-account-host.ps1     命令行启动方式（可选，控制台已覆盖）
 
 怎么启动
-  1. 双击「PocaRemote 控制台」快捷方式，或在 PowerShell 里执行：
-       poca-console\start-console.ps1
+  1. 双击「PocaRemote 控制台」快捷方式（内部是 poca-launcher.exe --open）。
+     需要管理员权限的游戏会弹一次 UAC；同意后不会再留下 PowerShell 控制台窗口。
+     命令行等价：.\poca-launcher.exe --open
+     （poca-console\start-console.ps1 仍可单独运行，主要用于调试/开发。）
   2. 在控制台窗口的「设置」里填账号服务地址并登录；控制台会拉起 Sunshine 与账号代理。
   3. 关闭窗口不等于退出：托盘常驻。托盘菜单可重新打开主界面、查看状态或退出程序。
-  4. 停止：poca-console\start-console.ps1 -Stop
+  4. 停止：.\poca-launcher.exe --stop（不弹 UAC，托盘与窗口一起退出）
+
+开机自启
+  安装包不再创建「启动」文件夹快捷方式（旧版那条会在登录时弹 UAC）。在控制台
+  「设置 → 开机自启」里打开「随 Windows 启动」即写入 HKCU Run，指向
+  poca-launcher.exe --autostart：普通权限、不弹 UAC。无人值守 + 高完整性（服务化）
+  仍未提供，受保护游戏需要在开机后手动以管理员身份启动一次控制台。
 
 日志与数据（不写进安装目录）
   %LOCALAPPDATA%\PocaRemote\Console\daemon.log   控制台守护日志
+  %LOCALAPPDATA%\PocaRemote\Console\launcher.log 启动器自身错误（启动器无法弹窗时看这里）
   %LOCALAPPDATA%\PocaRemote\AccountHost\         设备凭据与会话状态（含本机账号令牌）
+
+受保护服务模式（可选，P1）
+  默认不启用。需要「SYSTEM + 控制台会话」运行 Sunshine 时，在管理员 PowerShell 里手动执行一次：
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "<安装根目录>\tools\install-host-service.ps1" -SourceDir "<安装根目录>"
+  安装包不会自动提权调用该脚本（避免从用户可写目录自动 runas）；受保护文件只复制到
+  %ProgramFiles%\PocaRemote，控制 token 在 %ProgramData%\PocaRemote\service.json。
+  卸载受保护服务同样需要管理员手动运行该脚本并加 -Uninstall；未安装/不可用时控制台自动
+  回退旧模式（当前用户权限拉起 Sunshine）。UAC 画面串流还需要 P3 的 Winlogon 采集/输入，
+  本轮未实现。
 
 许可证
   本项目自有代码 GPL-3.0-or-later；上游 Sunshine 为 GPL-3.0-only，详见 LICENSE 与
@@ -328,10 +404,11 @@ PocaRemote 被控端 $Version
 "@
 Set-Content -LiteralPath (Join-Path $stage 'README.txt') -Value $readme -Encoding utf8
 
-# 3.6 交付前自检
+# 3.7 交付前自检
 Write-Step '自检封包内容'
 $expected = @(
-    'sunshine.exe', 'assets\apps.json', 'pocahost-agent.exe',
+    'poca-launcher.exe', 'poca-host-svc.exe', 'tools\install-host-service.ps1',
+    'poca-display-guard.exe', 'sunshine.exe', 'assets\apps.json', 'pocahost-agent.exe',
     'poca-console\start-console.ps1', 'poca-console\tray.ps1', 'poca-console\daemon\main.mjs',
     'poca-console\web\dist\index.html', 'poca-console\web\dist\favicon.svg',
     'poca-console\brand\poca-tray-32.png', 'docs\host-quickstart.md', 'LICENSE',

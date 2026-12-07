@@ -1316,6 +1316,22 @@
     min-width: 0;
   }
 
+  /* 安全桌面全局提示条（P2）：沿用 .confirm 的 warn 语义，插在顶栏与内容之间，
+     作为 flex 列里的普通块级元素，不覆盖内容、不参与 Bento 栅格。 */
+  .secure-banner {
+    flex: none;
+    margin: 0 var(--sp-6) var(--sp-3);
+    align-items: flex-start;
+    animation: rise var(--t-base) var(--ease) both;
+  }
+  .secure-banner .dot {
+    margin-top: 6px;
+  }
+  .secure-banner .msg {
+    line-height: 1.45;
+    white-space: normal;
+  }
+
   /* 行内错误条 */
   .inline-err {
     display: flex;
@@ -1877,6 +1893,10 @@
   }
   .top {
     padding: 0 var(--sp-4);
+  }
+  .secure-banner {
+    margin-left: var(--sp-4);
+    margin-right: var(--sp-4);
   }
   .content {
     padding: 0 var(--sp-4) var(--sp-4);

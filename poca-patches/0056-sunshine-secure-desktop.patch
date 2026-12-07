@@ -1,0 +1,1560 @@
+diff --git a/cmake/compile_definitions/windows.cmake b/cmake/compile_definitions/windows.cmake
+index 491e4d4..2f4315a 100644
+--- a/cmake/compile_definitions/windows.cmake
++++ b/cmake/compile_definitions/windows.cmake
+@@ -70,6 +70,8 @@
+         "${CMAKE_SOURCE_DIR}/src/platform/windows/input.cpp"
+         "${CMAKE_SOURCE_DIR}/src/platform/windows/display.h"
+         "${CMAKE_SOURCE_DIR}/src/platform/windows/display_base.cpp"
++        "${CMAKE_SOURCE_DIR}/src/platform/windows/display_secure.h"
++        "${CMAKE_SOURCE_DIR}/src/platform/windows/display_secure.cpp"
+         "${CMAKE_SOURCE_DIR}/src/platform/windows/display_vram.cpp"
+         "${CMAKE_SOURCE_DIR}/src/platform/windows/display_ram.cpp"
+         "${CMAKE_SOURCE_DIR}/src/platform/windows/display_wgc.cpp"
+diff --git a/src/platform/virtualhid_input.cpp b/src/platform/virtualhid_input.cpp
+index 70b3a08..4ab9b08 100644
+--- a/src/platform/virtualhid_input.cpp
++++ b/src/platform/virtualhid_input.cpp
+@@ -6,6 +6,7 @@
+ // standard includes
+ #include <algorithm>
+ #include <array>
++#include <chrono>
+ #include <cmath>
+ #include <cstddef>
+ #include <cstdint>
+@@ -15,8 +16,14 @@
+ #include <numbers>
+ #include <optional>
+ #include <random>
++#include <string>
+ #include <string_view>
+ #include <utility>
++
++#if defined(_WIN32)
++  // platform includes
++  #include <Windows.h>
++#endif
+ 
+ // lib includes
+ #include <lizardbyte/common/env.h>
+@@ -105,6 +112,100 @@
+           break;
+       }
+     }
++
++#if defined(_WIN32)
++    /**
++     * @brief Per-thread input desktop attachment state.
++     */
++    struct input_desktop_state_t {
++      std::string attached_name;  ///< Input desktop the calling thread was last attached to.
++      std::chrono::steady_clock::time_point last_check {};  ///< Last input desktop probe.
++      bool failure_logged = false;  ///< Whether a desktop attach failure was already logged.
++    };
++
++    /**
++     * @brief How often synthetic input is checked against the current input desktop.
++     */
++    constexpr auto input_desktop_check_interval = std::chrono::milliseconds {20};
++
++    /**
++     * @brief Read the name of an opened desktop object.
++     *
++     * @param desktop Opened desktop handle.
++     * @return Desktop name, or an empty string when it cannot be read.
++     */
++    std::string input_desktop_name(HDESK desktop) {
++      std::array<char, 256> name {};
++      DWORD needed = 0;
++      if (!GetUserObjectInformationA(desktop, UOI_NAME, name.data(), static_cast<DWORD>(name.size()), &needed)) {
++        return {};
++      }
++
++      return name.data();
++    }
++
++    /**
++     * @brief Attach the calling thread to the current input desktop before synthetic input.
++     *
++     * `SendInput` injects into the calling thread's desktop. During UAC and lock screen Windows
++     * switches the input desktop to Winlogon while this thread remains attached to the now
++     * inactive Default desktop, so events would be dropped. Only active when Sunshine was started
++     * by the protected host service; the probe is throttled and `SetThreadDesktop` only runs when
++     * the desktop actually changed.
++     */
++    void sync_input_desktop() {
++      static const bool enabled = []() {
++        std::array<char, 8> value {};
++        const auto length = GetEnvironmentVariableA("POCA_SERVICE_MODE", value.data(), static_cast<DWORD>(value.size()));
++        return length > 0 && std::string_view {value.data(), length} == "1"sv;
++      }();
++      if (!enabled) {
++        return;
++      }
++
++      thread_local input_desktop_state_t state;
++      const auto now = std::chrono::steady_clock::now();
++      if (now - state.last_check < input_desktop_check_interval) {
++        return;
++      }
++      state.last_check = now;
++
++      const auto desktop = OpenInputDesktop(DF_ALLOWOTHERACCOUNTHOOK, FALSE, GENERIC_ALL);
++      if (!desktop) {
++        if (!state.failure_logged) {
++          BOOST_LOG(warning) << "Failed to open the input desktop before synthetic input ["sv << GetLastError() << ']';
++          state.failure_logged = true;
++        }
++        return;
++      }
++
++      auto name = input_desktop_name(desktop);
++      if (name.empty() || name == state.attached_name) {
++        CloseDesktop(desktop);
++        return;
++      }
++
++      const auto attached = SetThreadDesktop(desktop) != FALSE;
++      const auto error = GetLastError();
++      CloseDesktop(desktop);
++      if (!attached) {
++        if (!state.failure_logged) {
++          BOOST_LOG(warning) << "Failed to attach the input thread to desktop ["sv << name << "] ["sv << error << ']';
++          state.failure_logged = true;
++        }
++        return;
++      }
++
++      state.attached_name = std::move(name);
++      state.failure_logged = false;
++      BOOST_LOG(info) << "Input thread attached to desktop ["sv << state.attached_name << ']';
++    }
++#else
++    /**
++     * @brief Attach the calling thread to the current input desktop before synthetic input.
++     */
++    inline void sync_input_desktop() {}
++#endif
+ 
+     /**
+      * @brief Scope a libvirtualhid profile name to the target seat.
+@@ -898,6 +999,7 @@
+   }
+ 
+   void move_mouse(input_context_t &context, int delta_x, int delta_y) {
++    sync_input_desktop();
+     if (context.mouse) {
+       log_failure("submit libvirtualhid mouse movement"sv, context.mouse->move_relative(delta_x, delta_y));
+     }
+@@ -913,6 +1015,7 @@
+   }
+ 
+   void abs_mouse(input_context_t &context, const touch_port_t &touch_port, float x, float y) {
++    sync_input_desktop();
+     if (!context.mouse) {
+       return;
+     }
+@@ -934,6 +1037,7 @@
+   }
+ 
+   void button_mouse(input_context_t &context, int button, bool release) {
++    sync_input_desktop();
+     if (context.mouse) {
+       const auto converted = mouse_button(button);
+       if (!converted) {
+@@ -945,24 +1049,28 @@
+   }
+ 
+   void scroll(input_context_t &context, int high_res_distance) {
++    sync_input_desktop();
+     if (context.mouse) {
+       log_failure("submit libvirtualhid vertical scroll"sv, context.mouse->vertical_scroll(high_res_distance));
+     }
+   }
+ 
+   void hscroll(input_context_t &context, int high_res_distance) {
++    sync_input_desktop();
+     if (context.mouse) {
+       log_failure("submit libvirtualhid horizontal scroll"sv, context.mouse->horizontal_scroll(high_res_distance));
+     }
+   }
+ 
+   void keyboard_update(input_context_t &context, std::uint16_t modcode, bool release, std::uint8_t flags, bool extended) {
++    sync_input_desktop();
+     if (context.keyboard) {
+       log_failure("submit libvirtualhid keyboard input"sv, context.keyboard->submit(keyboard_event(modcode, release, flags, extended)));
+     }
+   }
+ 
+   void unicode(input_context_t &context, const char *utf8, int size) {
++    sync_input_desktop();
+     if (context.keyboard && utf8 && size > 0) {
+       log_failure("submit libvirtualhid text input"sv, context.keyboard->type_text({.text = std::string {utf8, static_cast<std::size_t>(size)}}));
+     }
+diff --git a/src/platform/windows/display.h b/src/platform/windows/display.h
+index 3c3f7b5..8181486 100644
+--- a/src/platform/windows/display.h
++++ b/src/platform/windows/display.h
+@@ -5,6 +5,8 @@
+ #pragma once
+ 
+ // standard includes
++#include <chrono>
++#include <cstddef>
+ #include <cstdint>
+ #include <optional>
+ 
+@@ -19,6 +21,7 @@
+ #include <winrt/windows.graphics.capture.h>
+ 
+ // local includes
++#include "display_secure.h"
+ #include "src/platform/common.h"
+ #include "src/utility.h"
+ #include "src/video.h"
+@@ -362,9 +365,11 @@
+      *
+      * @param config Configuration values to apply.
+      * @param display_name Display name.
++     * @param require_desktop_duplication Whether the output must pass a Desktop Duplication test.
++     *        Secure desktop capture skips the test because Desktop Duplication cannot capture it.
+      * @return 0 on success; nonzero or negative platform status on failure.
+      */
+-    int init(const ::video::config_t &config, const std::string &display_name);
++    int init(const ::video::config_t &config, const std::string &display_name, bool require_desktop_duplication = true);
+ 
+     capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) override;
+ 
+@@ -628,6 +633,18 @@
+      * @return Capture status after finalizing the captured image.
+      */
+     int complete_img(img_t *img_base, bool dummy) override;
++
++    /**
++     * @brief Upload a tightly packed top-down BGRA frame into a shared VRAM image.
++     *
++     * Used by the GDI secure-desktop backend, which owns CPU pixels rather than a DXGI surface.
++     *
++     * @param img_base Image buffer previously allocated by alloc_img().
++     * @param pixels Top-down BGRA pixels with at least `row_pitch` bytes per row.
++     * @param row_pitch Source row pitch in bytes.
++     * @return 0 on success; nonzero when the image texture could not be prepared or locked.
++     */
++    int upload_bgra_image(img_t *img_base, const std::uint8_t *pixels, std::size_t row_pitch);
+     /**
+      * @brief Get supported capture formats.
+      *
+@@ -897,4 +914,120 @@
+      */
+     capture_e release_snapshot() override;
+   };
++
++  /**
++   * @brief Shared GDI secure-desktop capture state for the RAM and VRAM backends.
++   */
++  class display_gdi_common_t {
++  protected:
++    /**
++     * @brief Initialize shared D3D11 state and the GDI desktop capture worker.
++     *
++     * @param base Display object receiving the shared D3D11 state.
++     * @param config Configuration values to apply.
++     * @param display_name Display name.
++     * @return 0 on success; nonzero or negative platform status on failure.
++     */
++    int init_gdi(display_base_t &base, const ::video::config_t &config, const std::string &display_name);
++
++    /**
++     * @brief Wait for the next changed secure-desktop frame.
++     *
++     * @param timeout Maximum time to wait for a changed frame.
++     * @param cursor_visible Whether the cursor is composited into the pixels.
++     * @return Capture status; `reinit` once the input desktop is interactive again.
++     */
++    gdi_capture_status_e next_secure_frame(std::chrono::milliseconds timeout, bool cursor_visible);
++
++    gdi_capture_t gdi;  ///< GDI desktop capture worker.
++    gdi_frame_t frame;  ///< Frame storage reused between captures.
++  };
++
++  /**
++   * @brief Display backend that captures the secure desktop with GDI and a hardware encoder.
++   */
++  class display_gdi_vram_t: public display_vram_t, public display_gdi_common_t {
++  public:
++    /**
++     * @brief Initialize shared D3D11 resources for secure-desktop VRAM capture.
++     *
++     * @param config Configuration values to apply.
++     * @param display_name Display name.
++     * @return 0 on success; nonzero or negative platform status on failure.
++     */
++    int init(const ::video::config_t &config, const std::string &display_name);
++    /**
++     * @brief Capture a secure-desktop frame into the provided image object.
++     *
++     * @param pull_free_image_cb Callback that provides an available image buffer.
++     * @param img_out Captured image buffer returned to the streaming pipeline.
++     * @param timeout Maximum time to wait for the operation.
++     * @param cursor_visible Cursor visible.
++     * @return Capture status reported to the streaming pipeline.
++     */
++    capture_e snapshot(const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, std::chrono::milliseconds timeout, bool cursor_visible) override;
++    /**
++     * @brief Release resources associated with the last captured snapshot.
++     *
++     * @return Capture status after releasing the current snapshot.
++     */
++    capture_e release_snapshot() override;
++    /**
++     * @brief Report whether the captured display is HDR.
++     *
++     * @return Always false; the secure desktop is composed in SDR.
++     */
++    bool is_hdr() override;
++    /**
++     * @brief Read HDR metadata for the active display mode.
++     *
++     * @param metadata Output structure populated with HDR metadata.
++     * @return Always false; the secure desktop is composed in SDR.
++     */
++    bool get_hdr_metadata(SS_HDR_METADATA &metadata) override;
++  };
++
++  /**
++   * @brief Display backend that captures the secure desktop with GDI and a software encoder.
++   */
++  class display_gdi_ram_t: public display_ram_t, public display_gdi_common_t {
++  public:
++    /**
++     * @brief Initialize shared D3D11 resources for secure-desktop RAM capture.
++     *
++     * @param config Configuration values to apply.
++     * @param display_name Display name.
++     * @return 0 on success; nonzero or negative platform status on failure.
++     */
++    int init(const ::video::config_t &config, const std::string &display_name);
++    /**
++     * @brief Capture a secure-desktop frame into the provided image object.
++     *
++     * @param pull_free_image_cb Callback that provides an available image buffer.
++     * @param img_out Captured image buffer returned to the streaming pipeline.
++     * @param timeout Maximum time to wait for the operation.
++     * @param cursor_visible Cursor visible.
++     * @return Capture status reported to the streaming pipeline.
++     */
++    capture_e snapshot(const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, std::chrono::milliseconds timeout, bool cursor_visible) override;
++    /**
++     * @brief Release resources associated with the last captured snapshot.
++     *
++     * @return Capture status after releasing the current snapshot.
++     */
++    capture_e release_snapshot() override;
++    /**
++     * @brief Report whether the captured display is HDR.
++     *
++     * @return Always false; the secure desktop is composed in SDR.
++     */
++    bool is_hdr() override;
++    /**
++     * @brief Read HDR metadata for the active display mode.
++     *
++     * @param metadata Output structure populated with HDR metadata.
++     * @return Always false; the secure desktop is composed in SDR.
++     */
++    bool get_hdr_metadata(SS_HDR_METADATA &metadata) override;
++  };
+ }  // namespace platf::dxgi
+diff --git a/src/platform/windows/display_base.cpp b/src/platform/windows/display_base.cpp
+index 1654088..0f69b17 100644
+--- a/src/platform/windows/display_base.cpp
++++ b/src/platform/windows/display_base.cpp
+@@ -464,7 +464,7 @@
+     }
+   }
+ 
+-  int display_base_t::init(const ::video::config_t &config, const std::string &display_name) {
++  int display_base_t::init(const ::video::config_t &config, const std::string &display_name, bool require_desktop_duplication) {
+     std::once_flag windows_cpp_once_flag;
+ 
+     std::call_once(windows_cpp_once_flag, []() {
+@@ -528,7 +528,13 @@
+             continue;
+           }
+ 
+-          if (desc.AttachedToDesktop && test_dxgi_duplication(adapter_tmp, output_tmp, false)) {
++          // A secure desktop cannot be captured by Desktop Duplication, so the test is skipped
++          // there and any output of the selected adapter (preferably an attached one) is used.
++          if (desc.AttachedToDesktop || !require_desktop_duplication) {
++            if (require_desktop_duplication && !test_dxgi_duplication(adapter_tmp, output_tmp, false)) {
++              continue;
++            }
++
+             output = std::move(output_tmp);
+ 
+             offset_x = desc.DesktopCoordinates.left;
+@@ -1093,6 +1099,27 @@
+    * @param hwdevice_type enables possible use of hardware encoder
+    */
+   std::shared_ptr<display_t> display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config) {
++    // P3: Sunshine started by the protected host service runs as SYSTEM and must keep streaming
++    // while Windows shows the Winlogon secure desktop (UAC consent, lock screen). Only that launch
++    // mode uses the GDI backend; a regular per-user installation keeps the legacy behavior.
++    if (dxgi::service_mode() && dxgi::select_capture_source(true, dxgi::input_desktop_name()) == dxgi::capture_source_e::secure) {
++      if (hwdevice_type == mem_type_e::dxgi) {
++        auto disp = std::make_shared<dxgi::display_gdi_vram_t>();
++
++        if (!disp->init(config, display_name)) {
++          return disp;
++        }
++      } else if (hwdevice_type == mem_type_e::system) {
++        auto disp = std::make_shared<dxgi::display_gdi_ram_t>();
++
++        if (!disp->init(config, display_name)) {
++          return disp;
++        }
++      }
++
++      BOOST_LOG(warning) << "Secure desktop capture backend is unavailable; falling back to the interactive capture backends"sv;
++    }
++
+     if (config::video.capture == "ddx" || config::video.capture.empty()) {
+       if (hwdevice_type == mem_type_e::dxgi) {
+         auto disp = std::make_shared<dxgi::display_ddup_vram_t>();
+diff --git a/src/platform/windows/display_vram.cpp b/src/platform/windows/display_vram.cpp
+index 18e5d9f..ea92b8c 100644
+--- a/src/platform/windows/display_vram.cpp
++++ b/src/platform/windows/display_vram.cpp
+@@ -6,6 +6,7 @@
+ #include <algorithm>
+ #include <array>
+ #include <cmath>
++#include <cstddef>
+ #include <span>
+ 
+ // platform includes
+@@ -2094,6 +2095,29 @@
+     return 0;
+   }
+ 
++  /**
++   * @memberof platf::dxgi::display_vram_t
++   */
++  int display_vram_t::upload_bgra_image(platf::img_t *img_base, const std::uint8_t *pixels, std::size_t row_pitch) {
++    auto img = (img_d3d_t *) img_base;
++
++    // Finish creating the shared texture (if it hasn't happened already).
++    if (complete_img(img, false)) {
++      return -1;
++    }
++
++    // The image texture is shared with the encoder devices, so it must be locked while written.
++    texture_lock_helper lock_helper(img->capture_mutex.get());
++    if (!lock_helper.lock()) {
++      BOOST_LOG(error) << "Failed to lock capture texture for a GDI frame"sv;
++      return -1;
++    }
++
++    device_ctx->UpdateSubresource(img->capture_texture.get(), 0, nullptr, pixels, static_cast<UINT>(row_pitch), 0);
++    img->blank = false;
++    return 0;
++  }
++
+   // This cannot use ID3D11DeviceContext because it can be called concurrently by the encoding thread
+   /**
+    * @memberof platf::dxgi::display_vram_t
+diff --git a/src/video.cpp b/src/video.cpp
+index 8ce1e7c..62becd1 100644
+--- a/src/video.cpp
++++ b/src/video.cpp
+@@ -10,6 +10,7 @@
+ #include <chrono>
+ #include <deque>
+ #include <list>
++#include <string>
+ #include <thread>
+ #include <utility>
+ #include <vector>
+@@ -45,6 +46,11 @@
+ extern "C" {
+   #include <libavutil/hwcontext_d3d11va.h>
+ }
++#endif
++
++// platform includes
++#ifdef _WIN32
++  #include "platform/windows/display_secure.h"
+ #endif
+ 
+ using namespace std::literals;
+@@ -1587,6 +1593,23 @@
+     auto old_display_names = std::move(display_names);
+     display_names = platf::display_names(dev_type);
+ 
++#ifdef _WIN32
++    // DXGI cannot enumerate capture candidates while the secure desktop hides the interactive
++    // desktop, even though the secure GDI backend can capture the same physical output. Keep the
++    // session alive instead of ending it because the display list came back empty.
++    if (display_names.empty() && platf::dxgi::secure_desktop_capture_active()) {
++      if (!old_display_names.empty()) {
++        BOOST_LOG(info) << "Keeping the last known display list while capturing a secure desktop"sv;
++        display_names = std::move(old_display_names);
++      } else if (report && report->wanted) {
++        // A session started while the secure desktop is showing cannot enumerate outputs, but
++        // the explicitly requested native output name is deterministic and the GDI backend
++        // matches it against the DXGI output list.
++        display_names.emplace_back(R"(\\.\DISPLAY)" + std::to_string(report->wanted));
++      }
++    }
++#endif
++
+     if (report) {
+       if (!report->enumerate(display_names, current_display_index)) {
+         return false;
+@@ -3539,12 +3562,18 @@
+ 
+     auto touch_port_event = mail->event<input::touch_port_t>(mail::touch_port);
+     auto hdr_event = mail->event<hdr_info_t>(mail::hdr);
++    auto idr_event = mail->event<bool>(mail::idr);
+ 
+     // Live video parameter state survives encoder session rebuilds of this capture stream.
+     live_params_runtime_t live_params;
+ 
+     // Encoding takes place on this thread
+     platf::adjust_thread_priority(platf::thread_priority_e::high);
++
++    // A capture reinitialization rebuilds the encoder sessions below, which includes switching
++    // between Desktop Duplication and secure-desktop GDI capture. Request an IDR afterwards so
++    // clients resynchronize immediately instead of waiting for the next periodic keyframe.
++    bool reinitialized = false;
+ 
+     while (!shutdown_event->peek() && images->running()) {
+       // Wait for the main capture event when the display is being reinitialized
+@@ -3586,6 +3615,11 @@
+         }
+       }
+       hdr_event->raise(std::move(hdr_info));
++
++      if (reinitialized) {
++        idr_event->raise(true);
++      }
++      reinitialized = true;
+ 
+       encode_run(
+         frame_nr,
+diff --git a/src/platform/windows/display_secure.cpp b/src/platform/windows/display_secure.cpp
+new file mode 100644
+index 0000000..57419a2
+--- /dev/null
++++ b/src/platform/windows/display_secure.cpp
+@@ -0,0 +1,606 @@
++/**
++ * @file src/platform/windows/display_secure.cpp
++ * @brief Secure-desktop GDI capture for Sunshine running as a protected service.
++ *
++ * The protected host service starts Sunshine as SYSTEM with `POCA_SERVICE_MODE=1` so it can keep
++ * streaming while Windows shows the Winlogon secure desktop (UAC consent, lock screen). Desktop
++ * Duplication and Windows.Graphics.Capture cannot capture that desktop, so this backend copies the
++ * desktop through GDI on a dedicated thread and uploads each frame into the same shared D3D11
++ * texture the hardware encoders already consume.
++ */
++// standard includes
++#include <algorithm>
++#include <array>
++#include <cctype>
++#include <chrono>
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++#include <memory>
++#include <mutex>
++#include <string>
++#include <string_view>
++#include <utility>
++#include <vector>
++
++// platform includes
++#include <Windows.h>
++
++// local includes
++#include "display.h"
++#include "display_secure.h"
++#include "src/logging.h"
++#include "src/utility.h"
++#include "utf_utils.h"
++
++using namespace std::literals;
++
++namespace platf::dxgi {
++  namespace {
++    /**
++     * @brief Minimum delay between two diagnostics for repeated capture failures.
++     */
++    constexpr auto failure_log_interval = std::chrono::seconds {5};
++
++    /**
++     * @brief Read the name of an opened desktop object.
++     *
++     * @param desktop Desktop handle opened by the caller.
++     * @return Desktop name as UTF-8, or an empty string when it cannot be read.
++     */
++    std::string desktop_name(HDESK desktop) {
++      std::array<wchar_t, 256> name {};
++      DWORD needed = 0;
++      if (!GetUserObjectInformationW(desktop, UOI_NAME, name.data(), static_cast<DWORD>(name.size() * sizeof(wchar_t)), &needed)) {
++        return {};
++      }
++
++      return utf_utils::to_utf8(std::wstring {name.data()});
++    }
++
++    /**
++     * @brief Open the current input desktop and read its name.
++     *
++     * @param access Requested desktop access rights.
++     * @return Desktop name, or an empty string when the input desktop cannot be opened.
++     */
++    std::string open_input_desktop_name(DWORD access) {
++      HDESK desktop = OpenInputDesktop(0, FALSE, access);
++      if (!desktop) {
++        return {};
++      }
++
++      auto close_desktop = util::fail_guard([desktop]() {
++        CloseDesktop(desktop);
++      });
++
++      return desktop_name(desktop);
++    }
++
++    /**
++     * @brief Write one throttled capture failure diagnostic.
++     *
++     * @param operation Windows call that failed.
++     */
++    void log_capture_failure(std::string_view operation) {
++      static auto last_log = std::chrono::steady_clock::time_point {};
++      const auto now = std::chrono::steady_clock::now();
++      if (now - last_log < failure_log_interval) {
++        return;
++      }
++      last_log = now;
++
++      BOOST_LOG(warning) << "Secure desktop "sv << operation << " failed [0x"sv << util::hex(GetLastError()).to_string_view() << ']';
++    }
++
++    /**
++     * @brief Composite the current cursor into a captured desktop bitmap.
++     *
++     * @param desktop_dc Memory DC that already contains the desktop pixels.
++     * @param offset_x Virtual desktop coordinate of the captured region's left edge.
++     * @param offset_y Virtual desktop coordinate of the captured region's top edge.
++     */
++    void draw_cursor(HDC desktop_dc, int offset_x, int offset_y) {
++      CURSORINFO cursor_info {};
++      cursor_info.cbSize = sizeof(cursor_info);
++      if (!GetCursorInfo(&cursor_info) || !(cursor_info.flags & CURSOR_SHOWING) || !cursor_info.hCursor) {
++        return;
++      }
++
++      DrawIconEx(desktop_dc, cursor_info.ptScreenPos.x - offset_x, cursor_info.ptScreenPos.y - offset_y, cursor_info.hCursor, 0, 0, 0, nullptr, DI_NORMAL);
++    }
++
++    /**
++     * @brief Hash one frame for change detection.
++     *
++     * @param pixels Frame pixels.
++     * @return FNV-1a hash of the pixels.
++     */
++    std::uint64_t frame_hash(const std::vector<std::uint8_t> &pixels) {
++      constexpr std::uint64_t offset_basis = 14695981039346656037ULL;
++      constexpr std::uint64_t prime = 1099511628211ULL;
++
++      std::uint64_t hash = offset_basis;
++      for (const auto byte : pixels) {
++        hash ^= byte;
++        hash *= prime;
++      }
++      return hash;
++    }
++  }  // namespace
++
++  bool is_secure_desktop(std::string_view name) {
++    constexpr std::string_view winlogon = "Winlogon"sv;
++    if (name.size() != winlogon.size()) {
++      return false;
++    }
++
++    return std::equal(name.begin(), name.end(), winlogon.begin(), [](char left, char right) {
++      return std::tolower(static_cast<unsigned char>(left)) == std::tolower(static_cast<unsigned char>(right));
++    });
++  }
++
++  std::string input_desktop_name() {
++    return open_input_desktop_name(DESKTOP_READOBJECTS);
++  }
++
++  bool service_mode() {
++    static const bool enabled = []() {
++      std::array<char, 8> value {};
++      const auto length = GetEnvironmentVariableA("POCA_SERVICE_MODE", value.data(), static_cast<DWORD>(value.size()));
++      return length > 0 && std::string_view {value.data(), length} == "1"sv;
++    }();
++
++    return enabled;
++  }
++
++  capture_source_e select_capture_source(bool service_mode, std::string_view input_desktop) {
++    if (service_mode && is_secure_desktop(input_desktop)) {
++      return capture_source_e::secure;
++    }
++
++    return capture_source_e::interactive;
++  }
++
++  bool secure_desktop_capture_active() {
++    return service_mode() && is_secure_desktop(input_desktop_name());
++  }
++
++  /**
++   * @brief Pending capture request and its result.
++   */
++  struct gdi_capture_t::request_t {
++    std::mutex mutex;  ///< Protects the request state and its result.
++    std::condition_variable_any cv;  ///< Wakes the worker and the waiting caller.
++    bool requested = false;  ///< Whether the worker should service a capture request.
++    bool completed = false;  ///< Whether the current request produced a result.
++    bool stopped = false;  ///< Whether the owning capture object shuts down.
++    std::chrono::milliseconds timeout {0};  ///< Caller deadline for the next frame.
++    bool cursor_visible = true;  ///< Whether the cursor is composited into the frame.
++    gdi_capture_status_e status {gdi_capture_status_e::error};  ///< Result of the current request.
++    gdi_frame_t frame;  ///< Frame storage shared with the caller.
++  };
++
++  gdi_capture_t::gdi_capture_t():
++      request_ {std::make_unique<request_t>()},
++      worker_ {[this](std::stop_token stop) {
++        run(stop);
++      }} {}
++
++  gdi_capture_t::~gdi_capture_t() {
++    {
++      std::unique_lock lock {request_->mutex};
++      request_->stopped = true;
++    }
++
++    worker_.request_stop();
++    request_->cv.notify_all();
++    if (worker_.joinable()) {
++      worker_.join();
++    }
++  }
++
++  bool gdi_capture_t::valid() const {
++    return worker_.joinable();
++  }
++
++  void gdi_capture_t::set_frame_interval(std::chrono::milliseconds interval) {
++    frame_interval_ms_.store(std::max<long long>(interval.count(), 1));
++  }
++
++  void gdi_capture_t::set_capture_region(int x, int y, int width, int height) {
++    region_x_.store(x);
++    region_y_.store(y);
++    region_width_.store(width);
++    region_height_.store(height);
++  }
++
++  gdi_capture_status_e gdi_capture_t::capture(gdi_frame_t &frame, std::chrono::milliseconds timeout, bool cursor_visible) {
++    if (!worker_.joinable()) {
++      return gdi_capture_status_e::error;
++    }
++
++    {
++      std::unique_lock lock {request_->mutex};
++      if (request_->requested || request_->stopped) {
++        return gdi_capture_status_e::error;
++      }
++
++      // Hand the caller's buffer to the worker so a captured frame does not require an extra copy.
++      std::swap(request_->frame.pixels, frame.pixels);
++      request_->frame.width = 0;
++      request_->frame.height = 0;
++      request_->frame.desktop_name.clear();
++      request_->timeout = timeout;
++      request_->cursor_visible = cursor_visible;
++      request_->completed = false;
++      request_->requested = true;
++    }
++
++    request_->cv.notify_all();
++
++    std::unique_lock lock {request_->mutex};
++    request_->cv.wait(lock, [this]() {
++      return request_->completed;
++    });
++
++    std::swap(request_->frame.pixels, frame.pixels);
++    frame.width = request_->frame.width;
++    frame.height = request_->frame.height;
++    frame.desktop_name = std::move(request_->frame.desktop_name);
++    const auto status = request_->status;
++
++    request_->requested = false;
++    request_->completed = false;
++    return status;
++  }
++
++  void gdi_capture_t::run(std::stop_token stop) {
++    HDC memory_dc = nullptr;
++    HBITMAP bitmap = nullptr;
++    HGDIOBJ previous_bitmap = nullptr;
++    int buffer_width = 0;
++    int buffer_height = 0;
++    std::uint64_t previous_hash = 0;
++    bool has_previous_hash = false;
++    std::string attached_desktop;
++    auto next_frame_time = std::chrono::steady_clock::now();
++
++    auto destroy_buffers = [&]() {
++      if (memory_dc && previous_bitmap) {
++        SelectObject(memory_dc, previous_bitmap);
++      }
++      previous_bitmap = nullptr;
++      if (memory_dc) {
++        DeleteDC(memory_dc);
++        memory_dc = nullptr;
++      }
++      if (bitmap) {
++        DeleteObject(bitmap);
++        bitmap = nullptr;
++      }
++      buffer_width = 0;
++      buffer_height = 0;
++    };
++
++    auto cleanup = util::fail_guard([&]() {
++      destroy_buffers();
++    });
++
++    auto capture_frame = [&](std::chrono::milliseconds timeout, bool cursor_visible, gdi_frame_t &frame) -> gdi_capture_status_e {
++      using clock = std::chrono::steady_clock;
++
++      frame.width = 0;
++      frame.height = 0;
++      frame.desktop_name.clear();
++
++      // The secure desktop is mostly static, so capture at a fixed low rate instead of spinning.
++      const auto now = clock::now();
++      if (next_frame_time > now) {
++        const auto wait = std::chrono::duration_cast<std::chrono::milliseconds>(next_frame_time - now);
++        const auto sleep = timeout > 0ms ? std::min(wait, timeout) : 0ms;
++        if (sleep > 0ms) {
++          std::this_thread::sleep_for(sleep);
++        }
++        if (clock::now() < next_frame_time) {
++          return gdi_capture_status_e::timeout;
++        }
++      }
++
++      HDESK desktop = OpenInputDesktop(DF_ALLOWOTHERACCOUNTHOOK, FALSE, GENERIC_ALL);
++      if (!desktop) {
++        log_capture_failure("OpenInputDesktop"sv);
++        return gdi_capture_status_e::error;
++      }
++      auto close_desktop = util::fail_guard([desktop]() {
++        CloseDesktop(desktop);
++      });
++
++      auto name = desktop_name(desktop);
++      if (name.empty()) {
++        log_capture_failure("GetUserObjectInformation"sv);
++        return gdi_capture_status_e::error;
++      }
++      frame.desktop_name = name;
++
++      if (attached_desktop != name) {
++        if (!SetThreadDesktop(desktop)) {
++          log_capture_failure("SetThreadDesktop"sv);
++          return gdi_capture_status_e::error;
++        }
++
++        attached_desktop = name;
++        destroy_buffers();
++        BOOST_LOG(info) << "Secure desktop capture attached to desktop ["sv << name << ']';
++      }
++
++      HDC screen_dc = GetDC(nullptr);
++      if (!screen_dc) {
++        log_capture_failure("GetDC"sv);
++        return gdi_capture_status_e::error;
++      }
++      auto release_screen_dc = util::fail_guard([screen_dc]() {
++        ReleaseDC(nullptr, screen_dc);
++      });
++
++      const int region_width = region_width_.load();
++      const int region_height = region_height_.load();
++      const bool capture_region = region_width > 0 && region_height > 0;
++      const int width = capture_region ? region_width : GetSystemMetrics(SM_CXSCREEN);
++      const int height = capture_region ? region_height : GetSystemMetrics(SM_CYSCREEN);
++      const int source_x = capture_region ? region_x_.load() : 0;
++      const int source_y = capture_region ? region_y_.load() : 0;
++      if (width <= 0 || height <= 0) {
++        log_capture_failure("GetSystemMetrics"sv);
++        return gdi_capture_status_e::error;
++      }
++
++      if (capture_region) {
++        // The desktop can be reconfigured while capture is running. Ask the display backend to
++        // rebuild when the streamed output no longer fits inside the current desktop.
++        const int desktop_x = GetSystemMetrics(SM_XVIRTUALSCREEN);
++        const int desktop_y = GetSystemMetrics(SM_YVIRTUALSCREEN);
++        const int desktop_width = GetSystemMetrics(SM_CXVIRTUALSCREEN);
++        const int desktop_height = GetSystemMetrics(SM_CYVIRTUALSCREEN);
++        if (desktop_width <= 0 || desktop_height <= 0 || source_x < desktop_x || source_y < desktop_y || source_x + width > desktop_x + desktop_width || source_y + height > desktop_y + desktop_height) {
++          return gdi_capture_status_e::reinit;
++        }
++      }
++
++      if (buffer_width > 0 && (width != buffer_width || height != buffer_height)) {
++        // Let the display backend rebuild its images for the new secure desktop size.
++        return gdi_capture_status_e::reinit;
++      }
++
++      if (!memory_dc || !bitmap) {
++        memory_dc = CreateCompatibleDC(screen_dc);
++        bitmap = memory_dc ? CreateCompatibleBitmap(screen_dc, width, height) : nullptr;
++        if (!memory_dc || !bitmap) {
++          destroy_buffers();
++          log_capture_failure("CreateCompatibleBitmap"sv);
++          return gdi_capture_status_e::error;
++        }
++
++        previous_bitmap = SelectObject(memory_dc, bitmap);
++        buffer_width = width;
++        buffer_height = height;
++      }
++
++      if (!BitBlt(memory_dc, 0, 0, width, height, screen_dc, source_x, source_y, SRCCOPY | CAPTUREBLT)) {
++        log_capture_failure("BitBlt"sv);
++        return gdi_capture_status_e::error;
++      }
++
++      if (cursor_visible) {
++        draw_cursor(memory_dc, source_x, source_y);
++      }
++
++      frame.pixels.resize(static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4);
++
++      // GetDIBits requires the bitmap not to be selected into a DC.
++      SelectObject(memory_dc, previous_bitmap);
++      BITMAPINFO bitmap_info {};
++      auto &header = bitmap_info.bmiHeader;
++      header.biSize = sizeof(BITMAPINFOHEADER);
++      header.biWidth = width;
++      header.biHeight = -height;  // Top-down rows match the D3D11 texture layout.
++      header.biPlanes = 1;
++      header.biBitCount = 32;
++      header.biCompression = BI_RGB;
++      const auto lines = GetDIBits(memory_dc, bitmap, 0, static_cast<UINT>(height), frame.pixels.data(), &bitmap_info, DIB_RGB_COLORS);
++      SelectObject(memory_dc, bitmap);
++      if (lines != height) {
++        log_capture_failure("GetDIBits"sv);
++        return gdi_capture_status_e::error;
++      }
++
++      frame.width = width;
++      frame.height = height;
++      next_frame_time = clock::now() + std::chrono::milliseconds {frame_interval_ms_.load()};
++
++      const auto hash = frame_hash(frame.pixels);
++      if (has_previous_hash && hash == previous_hash) {
++        return gdi_capture_status_e::timeout;
++      }
++
++      previous_hash = hash;
++      has_previous_hash = true;
++      return gdi_capture_status_e::ok;
++    };
++
++    while (true) {
++      std::chrono::milliseconds timeout {0};
++      bool cursor_visible = true;
++      {
++        std::unique_lock lock {request_->mutex};
++        request_->cv.wait(lock, stop, [this]() {
++          return request_->requested || request_->stopped;
++        });
++        if (stop.stop_requested() || request_->stopped) {
++          request_->completed = true;
++          request_->requested = false;
++          request_->status = gdi_capture_status_e::error;
++          lock.unlock();
++          request_->cv.notify_all();
++          return;
++        }
++
++        timeout = request_->timeout;
++        cursor_visible = request_->cursor_visible;
++      }
++
++      const auto status = capture_frame(timeout, cursor_visible, request_->frame);
++
++      {
++        std::unique_lock lock {request_->mutex};
++        request_->status = status;
++        request_->requested = false;
++        request_->completed = true;
++      }
++      request_->cv.notify_all();
++    }
++  }
++
++  int display_gdi_common_t::init_gdi(display_base_t &base, const ::video::config_t &config, const std::string &display_name) {
++    // Desktop Duplication cannot be tested (and cannot capture) a secure desktop, so only the
++    // shared D3D11 device and output geometry are initialized here.
++    if (base.display_base_t::init(config, display_name, false)) {
++      return -1;
++    }
++
++    // A secure desktop is always composited in desktop orientation and always SDR.
++    base.display_rotation = DXGI_MODE_ROTATION_IDENTITY;
++    base.width_before_rotation = base.width;
++    base.height_before_rotation = base.height;
++    base.capture_format = DXGI_FORMAT_B8G8R8A8_UNORM;
++
++    // Capture the desktop region that belongs to the streamed output.
++    gdi.set_capture_region(base.offset_x, base.offset_y, base.width, base.height);
++
++    if (!gdi.valid()) {
++      BOOST_LOG(error) << "Failed to start the GDI secure desktop capture thread"sv;
++      return -1;
++    }
++
++    BOOST_LOG(info) << "Capturing secure desktop ["sv << input_desktop_name() << "] with GDI"sv;
++    return 0;
++  }
++
++  gdi_capture_status_e display_gdi_common_t::next_secure_frame(std::chrono::milliseconds timeout, bool cursor_visible) {
++    const auto status = gdi.capture(frame, timeout, cursor_visible);
++
++    // The input desktop returns to the interactive desktop when UAC or the lock screen closes.
++    // Report a reinitialization so the capture thread rebuilds the Desktop Duplication backend.
++    if (!frame.desktop_name.empty() && !is_secure_desktop(frame.desktop_name)) {
++      BOOST_LOG(info) << "Input desktop ["sv << frame.desktop_name << "] is interactive again; reinitializing capture"sv;
++      return gdi_capture_status_e::reinit;
++    }
++
++    return status;
++  }
++
++  int display_gdi_vram_t::init(const ::video::config_t &config, const std::string &display_name) {
++    return init_gdi(*this, config, display_name);
++  }
++
++  bool display_gdi_vram_t::is_hdr() {
++    // The secure desktop is composed in SDR even when the interactive desktop is HDR.
++    return false;
++  }
++
++  bool display_gdi_vram_t::get_hdr_metadata(SS_HDR_METADATA &) {
++    return false;
++  }
++
++  capture_e display_gdi_vram_t::snapshot(const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, std::chrono::milliseconds timeout, bool cursor_visible) {
++    switch (next_secure_frame(timeout, cursor_visible)) {
++      case gdi_capture_status_e::ok:
++        break;
++      case gdi_capture_status_e::timeout:
++        return capture_e::timeout;
++      case gdi_capture_status_e::reinit:
++        return capture_e::reinit;
++      case gdi_capture_status_e::error:
++      default:
++        return capture_e::capture_error;
++    }
++
++    if (frame.width != width || frame.height != height) {
++      BOOST_LOG(info) << "Secure desktop size changed ["sv << width << 'x' << height << " -> "sv << frame.width << 'x' << frame.height << "]; reinitializing capture"sv;
++      return capture_e::reinit;
++    }
++
++    std::shared_ptr<platf::img_t> img;
++    if (!pull_free_image_cb(img)) {
++      return capture_e::interrupted;
++    }
++
++    if (upload_bgra_image(img.get(), frame.pixels.data(), static_cast<std::size_t>(frame.width) * 4)) {
++      return capture_e::capture_error;
++    }
++
++    img->frame_timestamp = std::chrono::steady_clock::now();
++    img_out = std::move(img);
++    return capture_e::ok;
++  }
++
++  capture_e display_gdi_vram_t::release_snapshot() {
++    return capture_e::ok;
++  }
++
++  int display_gdi_ram_t::init(const ::video::config_t &config, const std::string &display_name) {
++    return init_gdi(*this, config, display_name);
++  }
++
++  bool display_gdi_ram_t::is_hdr() {
++    // The secure desktop is composed in SDR even when the interactive desktop is HDR.
++    return false;
++  }
++
++  bool display_gdi_ram_t::get_hdr_metadata(SS_HDR_METADATA &) {
++    return false;
++  }
++
++  capture_e display_gdi_ram_t::snapshot(const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, std::chrono::milliseconds timeout, bool cursor_visible) {
++    switch (next_secure_frame(timeout, cursor_visible)) {
++      case gdi_capture_status_e::ok:
++        break;
++      case gdi_capture_status_e::timeout:
++        return capture_e::timeout;
++      case gdi_capture_status_e::reinit:
++        return capture_e::reinit;
++      case gdi_capture_status_e::error:
++      default:
++        return capture_e::capture_error;
++    }
++
++    if (frame.width != width || frame.height != height) {
++      BOOST_LOG(info) << "Secure desktop size changed ["sv << width << 'x' << height << " -> "sv << frame.width << 'x' << frame.height << "]; reinitializing capture"sv;
++      return capture_e::reinit;
++    }
++
++    std::shared_ptr<platf::img_t> img;
++    if (!pull_free_image_cb(img)) {
++      return capture_e::interrupted;
++    }
++
++    if (complete_img(img.get(), false)) {
++      return capture_e::capture_error;
++    }
++
++    const auto row_pitch = static_cast<std::size_t>(img->row_pitch);
++    if (img->width != frame.width || img->height != frame.height || row_pitch != static_cast<std::size_t>(frame.width) * 4) {
++      BOOST_LOG(error) << "Secure desktop image geometry does not match the captured frame"sv;
++      return capture_e::reinit;
++    }
++
++    std::memcpy(img->data, frame.pixels.data(), row_pitch * static_cast<std::size_t>(frame.height));
++    img->frame_timestamp = std::chrono::steady_clock::now();
++    img_out = std::move(img);
++    return capture_e::ok;
++  }
++
++  capture_e display_gdi_ram_t::release_snapshot() {
++    return capture_e::ok;
++  }
++}  // namespace platf::dxgi
+diff --git a/src/platform/windows/display_secure.h b/src/platform/windows/display_secure.h
+new file mode 100644
+index 0000000..c984f32
+--- /dev/null
++++ b/src/platform/windows/display_secure.h
+@@ -0,0 +1,177 @@
++/**
++ * @file src/platform/windows/display_secure.h
++ * @brief Secure-desktop capture support for Sunshine running as a protected service.
++ */
++#pragma once
++
++// standard includes
++#include <atomic>
++#include <chrono>
++#include <condition_variable>
++#include <cstdint>
++#include <memory>
++#include <mutex>
++#include <stop_token>
++#include <string>
++#include <string_view>
++#include <thread>
++#include <vector>
++
++namespace platf::dxgi {
++  /**
++   * @brief Windows capture backend that can capture the current input desktop.
++   */
++  enum class capture_source_e {
++    interactive,  ///< The interactive desktop is captured with Desktop Duplication or WGC.
++    secure,  ///< A secure desktop (Winlogon) is captured through GDI.
++  };
++
++  /**
++   * @brief Check whether a desktop name identifies the Windows secure desktop.
++   *
++   * @param name Desktop name reported by `GetUserObjectInformationW(UOI_NAME)`.
++   * @return True for the Winlogon secure desktop.
++   */
++  bool is_secure_desktop(std::string_view name);
++
++  /**
++   * @brief Read the name of the current input desktop.
++   *
++   * @return Input desktop name, or an empty string when the input desktop cannot be opened.
++   */
++  std::string input_desktop_name();
++
++  /**
++   * @brief Check whether this process was started by the protected host service.
++   *
++   * The P1 host service launches Sunshine with `POCA_SERVICE_MODE=1`. Secure-desktop capture
++   * stays disabled in every other launch mode so a regular per-user installation keeps the
++   * legacy capture and input behavior.
++   *
++   * @return True when `POCA_SERVICE_MODE` is set to `1`.
++   */
++  bool service_mode();
++
++  /**
++   * @brief Select the capture backend for the current input desktop.
++   *
++   * @param service_mode Whether the process runs in protected service mode.
++   * @param input_desktop_name Name of the current input desktop, or an empty string on failure.
++   * @return Backend that must capture the current desktop.
++   */
++  capture_source_e select_capture_source(bool service_mode, std::string_view input_desktop_name);
++
++  /**
++   * @brief Report whether secure-desktop capture is required right now.
++   *
++   * @return True when the process runs in protected service mode and the input desktop is secure.
++   */
++  bool secure_desktop_capture_active();
++
++  /**
++   * @brief One desktop frame captured by `gdi_capture_t`.
++   */
++  struct gdi_frame_t {
++    std::vector<std::uint8_t> pixels;  ///< Top-down BGRA pixels, tightly packed.
++    int width = 0;  ///< Frame width in pixels.
++    int height = 0;  ///< Frame height in pixels.
++    std::string desktop_name;  ///< Desktop the frame was captured from.
++  };
++
++  /**
++   * @brief Result of waiting for a desktop frame.
++   */
++  enum class gdi_capture_status_e {
++    ok,  ///< A changed frame was captured.
++    timeout,  ///< No frame is due yet or the desktop did not change.
++    reinit,  ///< The desktop geometry changed and capture must be reinitialized.
++    error,  ///< The desktop could not be captured.
++  };
++
++  /**
++   * @brief GDI capture of a Windows desktop on a dedicated worker thread.
++   *
++   * The worker thread owns the GDI objects and the thread desktop attachment. `SetThreadDesktop`
++   * only succeeds on a thread without windows or hooks, so the video capture thread never
++   * switches desktops itself.
++   */
++  class gdi_capture_t {
++  public:
++    /**
++     * @brief Start the capture worker thread.
++     */
++    gdi_capture_t();
++
++    /**
++     * @brief Stop the capture worker thread.
++     */
++    ~gdi_capture_t();
++
++    gdi_capture_t(const gdi_capture_t &) = delete;
++    gdi_capture_t &operator=(const gdi_capture_t &) = delete;
++    gdi_capture_t(gdi_capture_t &&) = delete;
++    gdi_capture_t &operator=(gdi_capture_t &&) = delete;
++
++    /**
++     * @brief Check whether the capture worker thread is running.
++     *
++     * @return True when frames can be requested.
++     */
++    bool valid() const;
++
++    /**
++     * @brief Wait for the next changed desktop frame.
++     *
++     * The caller's pixel buffer is handed to the worker for reuse, so a captured frame does not
++     * require an extra copy.
++     *
++     * @param frame Frame storage updated with the captured pixels and geometry.
++     * @param timeout Maximum time to wait for a changed frame.
++     * @param cursor_visible Whether the cursor is composited into the pixels.
++     * @return Status of the capture attempt.
++     */
++    gdi_capture_status_e capture(gdi_frame_t &frame, std::chrono::milliseconds timeout, bool cursor_visible);
++
++    /**
++     * @brief Replace the smallest delay between two captured frames.
++     *
++     * @param interval Minimum frame interval.
++     */
++    void set_frame_interval(std::chrono::milliseconds interval);
++
++    /**
++     * @brief Select the desktop rectangle captured by every subsequent frame.
++     *
++     * The display Sunshine streams is not necessarily the primary display on multi-monitor
++     * desktops, so the captured rectangle is expressed in virtual desktop coordinates. Call this
++     * before the first capture.
++     *
++     * @param x Left edge in virtual desktop coordinates.
++     * @param y Top edge in virtual desktop coordinates.
++     * @param width Region width in pixels.
++     * @param height Region height in pixels.
++     */
++    void set_capture_region(int x, int y, int width, int height);
++
++  private:
++    /**
++     * @brief Pending capture request and its result.
++     */
++    struct request_t;
++
++    /**
++     * @brief Run the capture worker loop.
++     *
++     * @param stop Stop token that ends the worker loop.
++     */
++    void run(std::stop_token stop);
++
++    std::unique_ptr<request_t> request_;  ///< Shared request/result state.
++    std::jthread worker_;  ///< Thread that owns the desktop attachment and GDI objects.
++    std::atomic<long long> frame_interval_ms_ {100};  ///< Minimum delay between captured frames.
++    std::atomic<int> region_x_ {0};  ///< Captured region left edge in virtual desktop coordinates.
++    std::atomic<int> region_y_ {0};  ///< Captured region top edge in virtual desktop coordinates.
++    std::atomic<int> region_width_ {0};  ///< Captured region width in pixels; zero captures the primary display.
++    std::atomic<int> region_height_ {0};  ///< Captured region height in pixels; zero captures the primary display.
++  };
++}  // namespace platf::dxgi
+diff --git a/tests/unit/platform/windows/test_display_secure.cpp b/tests/unit/platform/windows/test_display_secure.cpp
+new file mode 100644
+index 0000000..b22be4d
+--- /dev/null
++++ b/tests/unit/platform/windows/test_display_secure.cpp
+@@ -0,0 +1,214 @@
++/**
++ * @file tests/unit/platform/windows/test_display_secure.cpp
++ * @brief Tests for the Windows secure-desktop GDI capture backend.
++ */
++
++// test includes
++#include "../../../tests_common.h"
++
++#ifdef _WIN32
++  // standard includes
++  #include <array>
++  #include <chrono>
++  #include <cstddef>
++  #include <cstdint>
++  #include <cstring>
++  #include <memory>
++  #include <vector>
++
++  // local includes
++  #include <src/platform/windows/display.h>
++  #include <src/platform/windows/display_secure.h>
++
++namespace {
++  /**
++   * @brief Create the newest available D3D11 device, falling back to WARP.
++   *
++   * @param device Receives the created device.
++   * @param context Receives the immediate device context.
++   * @param hardware Set to true when a hardware adapter was used.
++   * @return S_OK on success, otherwise the failing HRESULT.
++   */
++  HRESULT create_test_device(platf::dxgi::device_t &device, platf::dxgi::device_ctx_t &context, bool &hardware) {
++    ID3D11Device *raw_device = nullptr;
++    ID3D11DeviceContext *raw_context = nullptr;
++    auto status = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &raw_device, nullptr, &raw_context);
++    hardware = SUCCEEDED(status);
++    if (FAILED(status)) {
++      status = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &raw_device, nullptr, &raw_context);
++    }
++    if (SUCCEEDED(status)) {
++      device.reset(raw_device);
++      context.reset(raw_context);
++    }
++    return status;
++  }
++}  // namespace
++
++TEST(WindowsSecureDesktopTest, RecognizesOnlyTheWinlogonDesktop) {
++  EXPECT_TRUE(platf::dxgi::is_secure_desktop("Winlogon"));
++  EXPECT_TRUE(platf::dxgi::is_secure_desktop("winlogon"));
++  EXPECT_TRUE(platf::dxgi::is_secure_desktop("WINLOGON"));
++  EXPECT_FALSE(platf::dxgi::is_secure_desktop("Default"));
++  EXPECT_FALSE(platf::dxgi::is_secure_desktop(""));
++  EXPECT_FALSE(platf::dxgi::is_secure_desktop("Winlogon2"));
++  EXPECT_FALSE(platf::dxgi::is_secure_desktop("Winlogo"));
++}
++
++TEST(WindowsSecureDesktopTest, SelectsGdiCaptureOnlyForWinlogonInServiceMode) {
++  using enum platf::dxgi::capture_source_e;
++
++  // A regular per-user installation must never change capture backends.
++  EXPECT_EQ(platf::dxgi::select_capture_source(false, "Default"), interactive);
++  EXPECT_EQ(platf::dxgi::select_capture_source(false, "Winlogon"), interactive);
++
++  // The protected host service keeps the existing backends on the interactive desktop.
++  EXPECT_EQ(platf::dxgi::select_capture_source(true, "Default"), interactive);
++  EXPECT_EQ(platf::dxgi::select_capture_source(true, ""), interactive);
++  EXPECT_EQ(platf::dxgi::select_capture_source(true, "Winlogon"), secure);
++}
++
++TEST(WindowsSecureDesktopTest, UploadsBgraFrameIntoTheSharedEncoderTexture) {
++  platf::dxgi::display_gdi_vram_t display;
++  bool hardware = false;
++  ASSERT_EQ(create_test_device(display.device, display.device_ctx, hardware), S_OK);
++
++  display.capture_format = DXGI_FORMAT_B8G8R8A8_UNORM;
++  display.width = 2;
++  display.height = 2;
++  display.width_before_rotation = 2;
++  display.height_before_rotation = 2;
++
++  auto img = display.alloc_img();
++  ASSERT_NE(img, nullptr);
++
++  const std::array<std::uint32_t, 4> pixels {
++    0xFF102030,
++    0xFF405060,
++    0xFF708090,
++    0xFFA0B0C0,
++  };
++  ASSERT_EQ(display.upload_bgra_image(img.get(), reinterpret_cast<const std::uint8_t *>(pixels.data()), 2 * sizeof(std::uint32_t)), 0);
++
++  auto texture = reinterpret_cast<ID3D11Texture2D *>(img->data);
++  ASSERT_NE(texture, nullptr);
++  D3D11_TEXTURE2D_DESC desc {};
++  texture->GetDesc(&desc);
++  EXPECT_EQ(desc.Width, 2U);
++  EXPECT_EQ(desc.Height, 2U);
++  EXPECT_EQ(desc.Format, DXGI_FORMAT_B8G8R8A8_UNORM);
++  if (!hardware) {
++    // WARP cannot create the shared NT handle used for the encoder hand-off.
++    GTEST_SKIP() << "WARP device could not create a shared encoder texture";
++  }
++
++  D3D11_TEXTURE2D_DESC staging_desc = desc;
++  staging_desc.Usage = D3D11_USAGE_STAGING;
++  staging_desc.BindFlags = 0;
++  staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
++  staging_desc.MiscFlags = 0;
++  platf::dxgi::texture2d_t staging;
++  ASSERT_EQ(display.device->CreateTexture2D(&staging_desc, nullptr, &staging), S_OK);
++
++  IDXGIKeyedMutex *mutex = nullptr;
++  ASSERT_EQ(texture->QueryInterface(__uuidof(IDXGIKeyedMutex), reinterpret_cast<void **>(&mutex)), S_OK);
++  ASSERT_EQ(mutex->AcquireSync(0, 1000), S_OK);
++  display.device_ctx->CopyResource(staging.get(), texture);
++  mutex->ReleaseSync(0);
++  mutex->Release();
++
++  D3D11_MAPPED_SUBRESOURCE mapped {};
++  ASSERT_EQ(display.device_ctx->Map(staging.get(), 0, D3D11_MAP_READ, 0, &mapped), S_OK);
++  for (int y = 0; y < 2; ++y) {
++    for (int x = 0; x < 2; ++x) {
++      std::uint32_t pixel;
++      std::memcpy(&pixel, static_cast<const std::uint8_t *>(mapped.pData) + y * mapped.RowPitch + x * sizeof(pixel), sizeof(pixel));
++      EXPECT_EQ(pixel, pixels[y * 2 + x]);
++    }
++  }
++  display.device_ctx->Unmap(staging.get(), 0);
++}
++
++TEST(WindowsGdiCaptureTest, CapturesTheInteractiveDesktopAndPacesFrames) {
++  platf::dxgi::gdi_capture_t capture;
++  ASSERT_TRUE(capture.valid());
++
++  // A long frame interval makes the pacing behavior deterministic for the assertions below.
++  capture.set_frame_interval(std::chrono::milliseconds {5000});
++
++  platf::dxgi::gdi_frame_t frame;
++  const auto status = capture.capture(frame, std::chrono::milliseconds {500}, true);
++  if (status == platf::dxgi::gdi_capture_status_e::error) {
++    GTEST_SKIP() << "No interactive desktop is available to capture";
++  }
++  ASSERT_EQ(status, platf::dxgi::gdi_capture_status_e::ok);
++  EXPECT_FALSE(frame.desktop_name.empty());
++  EXPECT_EQ(frame.width, GetSystemMetrics(SM_CXSCREEN));
++  EXPECT_EQ(frame.height, GetSystemMetrics(SM_CYSCREEN));
++  ASSERT_EQ(frame.pixels.size(), static_cast<std::size_t>(frame.width) * static_cast<std::size_t>(frame.height) * 4);
++
++  // The worker must respect the frame interval: an immediate request is not due yet and keeps
++  // the caller's pixel buffer intact for reuse.
++  const auto buffer = frame.pixels.data();
++  EXPECT_EQ(capture.capture(frame, std::chrono::milliseconds {0}, true), platf::dxgi::gdi_capture_status_e::timeout);
++  EXPECT_EQ(frame.pixels.data(), buffer);
++}
++
++TEST(WindowsGdiCaptureTest, CapturesOnlyTheRequestedDesktopRegion) {
++  const int desktop_width = GetSystemMetrics(SM_CXSCREEN);
++  const int desktop_height = GetSystemMetrics(SM_CYSCREEN);
++  if (desktop_width < 200 || desktop_height < 200) {
++    GTEST_SKIP() << "The interactive desktop is too small for a region capture";
++  }
++
++  platf::dxgi::gdi_capture_t capture;
++  ASSERT_TRUE(capture.valid());
++  capture.set_capture_region(100, 100, 64, 48);
++
++  platf::dxgi::gdi_frame_t frame;
++  const auto status = capture.capture(frame, std::chrono::milliseconds {500}, false);
++  if (status == platf::dxgi::gdi_capture_status_e::error) {
++    GTEST_SKIP() << "No interactive desktop is available to capture";
++  }
++  ASSERT_EQ(status, platf::dxgi::gdi_capture_status_e::ok);
++  EXPECT_EQ(frame.width, 64);
++  EXPECT_EQ(frame.height, 48);
++  ASSERT_EQ(frame.pixels.size(), static_cast<std::size_t>(64 * 48 * 4));
++}
++
++TEST(WindowsGdiSecureDisplayTest, ReinitializesWhenTheInteractiveDesktopIsNotSecure) {
++  platf::dxgi::display_gdi_vram_t display;
++  video::config_t config {};
++  config.width = 1920;
++  config.height = 1080;
++  config.framerate = 60;
++  config.bitrate = 6000;
++  if (display.init(config, "") != 0) {
++    GTEST_SKIP() << "The GDI display backend could not initialize on this desktop";
++  }
++
++  EXPECT_FALSE(display.is_hdr());
++  SS_HDR_METADATA metadata {};
++  EXPECT_FALSE(display.get_hdr_metadata(metadata));
++
++  std::shared_ptr<platf::img_t> img = display.alloc_img();
++  ASSERT_NE(img, nullptr);
++  ASSERT_EQ(display.dummy_img(img.get()), 0);
++
++  std::shared_ptr<platf::img_t> captured;
++  const auto status = display.snapshot(
++    [&img](std::shared_ptr<platf::img_t> &image) {
++      image = img;
++      return true;
++    },
++    captured,
++    std::chrono::milliseconds {500},
++    false
++  );
++
++  // The interactive desktop was captured, but it is not the secure desktop, so the backend asks
++  // the capture thread to rebuild Desktop Duplication for it.
++  EXPECT_EQ(status, platf::capture_e::reinit);
++  EXPECT_EQ(display.release_snapshot(), platf::capture_e::ok);
++}
++#endif

@@ -28,6 +28,7 @@ import type {
   HistoryPoint,
   Level,
   MonitorInfo,
+  SecureDesktopInfo,
   SessionInfo,
 } from "./types";
 import { nowIso } from "./format";
@@ -259,6 +260,18 @@ function idleSession(): SessionInfo {
   };
 }
 
+/** 演示用安全桌面快照：?demo=...&secure=1 时 active，便于视觉验收全局提示条。 */
+function secureDesktopInfo(active: boolean): SecureDesktopInfo {
+  return {
+    active,
+    desktop: active ? "Winlogon" : "Default",
+    reason: active ? "winlogon" : "default",
+    since: active ? localIso(-8000) : null,
+    checkedAt: localIso(-1200),
+    error: 0,
+  };
+}
+
 function liveSession(): SessionInfo {
   const h = history(60);
   return {
@@ -308,9 +321,10 @@ export interface DemoStore {
 
 export function createDemoStore(
   mode: DemoMode,
-  options: { driver?: DemoDriverState } = {},
+  options: { driver?: DemoDriverState; secureDesktop?: boolean } = {},
 ): DemoStore {
   const online = mode !== "idle";
+  const secureDesktopActive = options.secureDesktop === true;
   let phase: ConsoleState["host"]["phase"] = online ? "online" : "idle";
   let displayMode: DisplayMode = "physical";
   let session = mode === "session" ? liveSession() : idleSession();
@@ -424,6 +438,7 @@ export function createDemoStore(
         ports: { tcp: [47984, 47989, 47990], udp: [47998, 47999, 48000, 41200] },
       },
       session,
+      secureDesktop: secureDesktopInfo(secureDesktopActive),
       events,
       driver,
     };

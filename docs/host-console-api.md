@@ -1,6 +1,6 @@
 # 控制台本地 API 契约（poca-console daemon）
 
-更新：2026-12-04。实现与消费方都必须以此文为准；字段只增不改，破坏性变更需升 `version`。虚拟屏驱动管理（下载/安装/启用/禁用）的完整流程与运维说明见 [host-console-driver.md](host-console-driver.md)；服务端管理（管理员登录与账号服务代理）见 [host-console-server-admin.md](host-console-server-admin.md)。
+更新：2026-12-07。实现与消费方都必须以此文为准；字段只增不改，破坏性变更需升 `version`。虚拟屏驱动管理（下载/安装/启用/禁用）的完整流程与运维说明见 [host-console-driver.md](host-console-driver.md)；服务端管理（管理员登录与账号服务代理）见 [host-console-server-admin.md](host-console-server-admin.md)。
 
 - 监听：`http://127.0.0.1:47800`（默认，可由 `console.json` / `--port` 覆盖），仅绑定回环。
 - 静态资源：`web/dist` 由 daemon 直接托管（SPA fallback 到 `index.html`）。
@@ -22,7 +22,7 @@
 ```json
 {
   "updatedAt": "2026-11-23T19:20:00+08:00",
-  "console": {"version": "0.1.0", "startedAt": "2026-11-23T19:10:00+08:00", "pid": 1234},
+  "console": {"version": "0.1.0", "startedAt": "2026-11-23T19:10:00+08:00", "pid": 1234, "serviceMode": false},
   "host": {
     "name": "DESKTOP-EXAMPLE",
     "phase": "idle",
@@ -94,6 +94,10 @@
       {"t": "2026-11-23T19:19:57+08:00", "bitrateKbps": 6200, "rttMs": 33, "fps": 60}
     ]
   },
+  "secureDesktop": {
+    "active": false, "desktop": "Default", "reason": "default",
+    "since": null, "checkedAt": "2026-11-23T19:20:00+08:00", "error": 0
+  },
   "admin": {"loggedIn": false, "name": null, "role": null},
   "events": [
     {"ts": "2026-11-23T19:19:58+08:00", "level": "info", "source": "agent", "message": "[p2p] id=86 path=udp-quic-relay ready"}
@@ -110,6 +114,7 @@
 | `display.mode` | `physical` `virtual` `privacy` | 在线时为实际启动模式；离线时为下次上线将使用的模式（前端显示「待启动」） |
 | `display.guardReady` | boolean | 虚拟屏驱动是否就绪；真实模式跟随 `state.driver.ready`，未知时为 `false` |
 | `state.driver` | object \| null | 虚拟屏驱动管理快照；字段见 [`state.driver`](#statedriver) |
+| `state.secureDesktop` | object \| null | 安全桌面（UAC/锁屏）检测快照；本机控制台提示用，旧 daemon 可能缺省 |
 | `session.path` | `lan` `p2p-direct` `relay` `null` | 由 agent 日志解析；解析不到为 `null` |
 | `session.metrics.*` | number \| null | 没有样本时为 `null`，前端显示 `—`；真实 RTT 恒为 `null` |
 | `session.metricsHistory[]` | `{t, bitrateKbps, rttMs, fps}`，`t` 为 ISO 时间 | 旧点淘汰；时间字段固定为 `t`，前端兼容 `ts` |
@@ -121,7 +126,8 @@
 | 字段 | 取值 | 说明 |
 |---|---|---|
 | `console.dryRun` | boolean | true 表示模拟模式，`src/lib/demo.ts` 与 daemon `--dry-run` 共用同一套渲染 |
-| `components[].managed` | boolean | true = 本控制台拉起；false = 外部进程，只读 |
+| `console.serviceMode` | boolean | true = Sunshine 由可选受保护服务 `PocaHostSvc` 以 SYSTEM 托管（P1）；false = 旧模式（控制台以当前用户权限 spawn sunshine.exe） |
+| `components[].managed` | boolean | true = 本控制台拉起/托管；false = 外部进程，只读 |
 | `network.otherListening` | `{tcp, udp}` | 目标端口之外的监听数量（不枚举端口） |
 | `network.nat` | `{class, checkedAt, source}` \| null | `class` 来自 agent 日志的 NAT 探测结果 |
 
@@ -156,6 +162,21 @@
 
 `state.driver.operation` 的进度语义：下载阶段 `progress` 为 0..99，完成后 100；安装/启用/禁用处于 `waiting-elevation` 或其它非下载阶段时 `progress` 为 `null`（界面画不确定进度）；`failed`/`cancelled` 时也为 `null`。异步失败只写进 `operation.error`，不会改变同步 HTTP 状态码。
 
+### `state.secureDesktop`
+
+安全桌面（UAC / 锁屏）检测快照，供本机控制台显示全局提示条；旧 daemon 可能没有该字段，前端按缺省降级。
+
+| 字段 | 取值 | 说明 |
+|---|---|---|
+| `active` | boolean | true = 当前输入桌面不是 `Default`（通常为 UAC 或锁屏安全桌面） |
+| `desktop` | `Default` `Winlogon` \| null | 探针读到的桌面名；`access-denied`、探针不可用或未检测时为 `null` |
+| `reason` | `default` `winlogon` `access-denied` `unknown` `unavailable` | 判定依据；`unknown` 不改变上一状态，`unavailable` 表示探针不可用 |
+| `since` | ISO 时间 \| null | 当前状态开始时间；未激活时为 `null` |
+| `checkedAt` | ISO 时间 \| null | 最近一次有效样本时间 |
+| `error` | number \| null | Win32 错误码（如 `access-denied` 为 5） |
+
+当前实现只做检测与本机控制台提示，**不改变串流采集/输入**：Android 客户端通知/暂停、Winlogon 画面 GDI 采集、输入注入和 HID 驱动仍未实现。检测探针无提权、无窗口；`access-denied` 是安全桌面的强提示，但不是 100% 证明。
+
 ### `GET /api/driver`
 
 ```json
@@ -186,9 +207,23 @@
 ### `POST /api/host/start`
 body 可选：`{"displayMode":"physical"|"virtual"|"privacy"}`；不传时沿用上一次选定的模式（旧字段 `{"allowPrivacy":true}` 等价于 `privacy`）。行为：
 1. 幂等：`phase != idle/error` 时返回 `409 host_busy`；未知模式返回 `400 invalid_mode`。
-2. 用已注册设备（状态目录 `device.json`）解密令牌（DPAPI，子进程 `powershell.exe -NoProfile -NonInteractive -Command`，令牌走 `POCA_DEVICE_FILE`/stdout，不进命令行），按 `sunshine.conf` 拉起 `sunshine.exe`，等 `stream-cert.pem` 就绪（≤30s）。拉起前会检查 `sunshine.conf`：**缺少 `native_pen_touch` 行时追加 `native_pen_touch = true`**（Windows 原生触摸依赖；老配置也补齐，只追加缺失行、不重排；已有该行（含显式 `false`）保持用户配置），`ensureSunshineConf` 新生成的模板默认包含该行。虚拟屏/隐私屏通过子进程环境变量 `POCA_DISPLAY_TOOLS=virtual|privacy` 生效（物理模式不带该变量）。失败文案带 `powershell.exe` 的退出码与 stderr 最后一行（`describeCommandFailure`），不再只给「请确认 device.json 属于当前 Windows 用户」。**控制台可以从任意终端启动**：`runCommand` 会先清掉子进程的 `PSModulePath`/`PSHOME`，否则从 PowerShell 7 启动时 5.1 会选中 PS 7 的 `Microsoft.PowerShell.Security` 并让 `ConvertTo-SecureString` 消失。
-3. 拉起 `pocahost-agent.exe`：`--server wss://<service>/api/ws --state <state> --stream-cert <cert> --stream-port 47989 --launcher-pid <daemon pid>`，令牌走 `POCA_DEVICE_TOKEN` 环境变量，不进命令行。
-4. 返回 `{"ok":true,"phase":"online"}`；失败 `{"error":{"code":"start_failed","message":"..."}}`。
+2. 先探测可选的受保护服务（P1，见 [§2.1](#21-受保护服务模式可选-p1)）。服务可用时由服务以 SYSTEM 在活动控制台会话拉起 Sunshine，控制台用服务 status 维护组件 PID/状态并置 `state.console.serviceMode=true`；服务未安装、不可达或 `start-sunshine` 失败时**自动回退旧 spawn 模式**（写 `warn` 事件并在组件 detail 说明），旧部署行为不变。
+3. 用已注册设备（状态目录 `device.json`）解密令牌（DPAPI，子进程 `powershell.exe -NoProfile -NonInteractive -Command`，令牌走 `POCA_DEVICE_FILE`/stdout，不进命令行），按 `sunshine.conf` 拉起 `sunshine.exe`，等 `stream-cert.pem` 就绪（≤30s）。拉起前会检查 `sunshine.conf`：**缺少 `native_pen_touch` 行时追加 `native_pen_touch = true`**（Windows 原生触摸依赖；老配置也补齐，只追加缺失行、不重排；已有该行（含显式 `false`）保持用户配置），`ensureSunshineConf` 新生成的模板默认包含该行。虚拟屏/隐私屏通过子进程环境变量 `POCA_DISPLAY_TOOLS=virtual|privacy` 生效（物理模式不带该变量）。失败文案带 `powershell.exe` 的退出码与 stderr 最后一行（`describeCommandFailure`），不再只给「请确认 device.json 属于当前 Windows 用户」。**控制台可以从任意终端启动**：`runCommand` 会先清掉子进程的 `PSModulePath`/`PSHOME`，否则从 PowerShell 7 启动时 5.1 会选中 PS 7 的 `Microsoft.PowerShell.Security` 并让 `ConvertTo-SecureString` 消失。
+4. 拉起 `pocahost-agent.exe`：`--server wss://<service>/api/ws --state <state> --stream-cert <cert> --stream-port 47989 --launcher-pid <daemon pid>`，令牌走 `POCA_DEVICE_TOKEN` 环境变量，不进命令行。
+5. 返回 `{"ok":true,"phase":"online"}`；失败 `{"error":{"code":"start_failed","message":"..."}}`。
+
+### 2.1 受保护服务模式（可选 P1）
+
+默认不启用。`tools/install-host-service.ps1` 由用户**手动**在管理员 PowerShell（或显式 `-Elevate`）执行，把受保护组件复制到 `%ProgramFiles%\PocaRemote`，创建 LocalSystem 服务 `PocaHostSvc`，并写 `%ProgramData%\PocaRemote\service.json`（`{port,token,installDir}`，Users 只读）。安装包/NSIS **不会**自动提权调用该脚本（避免从用户可写目录自动 runas）。
+
+daemon 侧 `lib/host-service.mjs` 的探测与回退：
+
+- 读取 `%ProgramData%\PocaRemote\service.json`（测试可用 `POCA_HOST_SERVICE_CONFIG` 覆盖路径）；文件缺失/不可读/非法 → 服务不可用，静默保持旧模式（`console.serviceMode=false`）。
+- `status` 成功且 `service:true` 才视为可用；每次上线前探测，不阻塞超过约 1.5s。
+- 服务模式 start 请求：`{exe:"%ProgramFiles%\\PocaRemote\\sunshine.exe", config:<绝对 sunshine.conf>, cwd:"%ProgramFiles%\\PocaRemote", env:{白名单}, displayMode}`；stop 请求：`stop-sunshine`。服务返回的稳定错误码（`no_active_session`、`user_token_unavailable`、`create_process_failed`、`sunshine_busy`、`service_unavailable`、`service_timeout` 等）只用于回退与事件说明，不会把异常抛给上层 HTTP。
+- 服务模式等待 `stream-cert.pem`：直接轮询服务 `status`，Sunshine 退出立即失败（不等满 30s）。
+- 服务模式下 `state.components[sunshine].pid/detail` 与 `state.console.serviceMode` 来自服务状态；服务模式失败回退后 `legacyFallback=true` 只出现在 controller snapshot/事件中，不改变 HTTP 契约。
+- `POCA_CONSOLE_DISABLE_SERVICE=1` 可强制旧模式（诊断用）。
 
 ### `POST /api/host/stop`
 幂等。先 `agent` 后 `sunshine`：`taskkill /PID <pid>`（不带 `/F`），5s 未退再 `/F`。返回 `{"ok":true,"phase":"idle"}`；清理失败返回 `500 stop_failed`，`host.phase` 转为 `error` 而不是卡在 `stopping`。
@@ -406,6 +441,7 @@ daemon 把以下端点转发到登录时的账号服务地址（与 `PUT /api/se
 - 驱动管理：一次只允许一个操作（409 `driver_busy`）；安装/启用/禁用要求被控端离线（409 `host_online`）；已存在设备拒绝重复安装（409 `already_installed`）；检测失败拒绝改动（409 `driver_state_unknown`）；提权只经 UAC 弹窗，用户可取消（`elevation_cancelled`）；只管理 `ROOT` 枚举的 MttVDD 设备实例。
 - 不卸载驱动/设备、不重启、不改 Secure Boot / 测试签名 / GPO / 显示拓扑；证书只在驱动签名未受信时从驱动包 `.cat` 导入必需项到本机存储。
 - 注册表只写自己的自启值（`HKCU\Software\Microsoft\Windows\CurrentVersion\Run\PocaConsole`），其余只读；不接管非本控制台拉起的进程（外部 sunshine/agent 只读展示，不杀）。
+- 受保护服务（可选 P1）：只监听 `127.0.0.1`，所有请求常量时间校验 `service.json` 中的 token；只接受 `status` / `start-sunshine` / `stop-sunshine`，`exe` 必须是 `%ProgramFiles%\PocaRemote\sunshine.exe`、`cwd` 必须在该受保护目录内，无任意命令/文件/注册表接口。安装包**不会**自动提权调用服务安装脚本；服务安装/卸载由用户在管理员终端手动执行 `tools/install-host-service.ps1`（脚本位于用户可写目录的残留风险见 [host/poca-host-svc/README.md](../host/poca-host-svc/README.md)）。
 - 服务端管理：管理员密码只在登录请求体里使用一次（不写内存快照、不写日志/事件/`/api/state`、不落盘）；服务端 Bearer 令牌只存 daemon 私有字段，默认仅在内存，只有显式「记住登录」才用当前 Windows 用户 DPAPI 保护后写 `%LOCALAPPDATA%\PocaRemote\Console\admin-session.json`。令牌不进 SPA 响应、不进事件流、不进命令行；DPAPI 加解密只经子进程环境变量与 stdout。退出登录、令牌失效或 `serverUrl` 变更都会清理该文件。
 - 管理代理只允许 `role=admin` 的账号会话（登录时 `/api/me` 复核），且只能访问固定管理端点，不提供任意 URL 转发。
 - 一次只允许一个 daemon 实例：控制台端口被占用即退出并提示。
@@ -421,6 +457,8 @@ daemon 把以下端点转发到登录时的账号服务地址（与 `PUT /api/se
 | `%LOCALAPPDATA%\PocaRemote\Console\tray.log` / `tray.pid` | 托盘诊断日志（≤512KB 滚动）与托盘 PID；`tray.out.log` / `tray.err.log` 为宿主 stdout/stderr 重定向 |
 | `%LOCALAPPDATA%\PocaRemote\Console\edge-profile\` | 主界面专用 Edge profile（与用户日常浏览器隔离） |
 | `%LOCALAPPDATA%\PocaRemote\Console\driver\` | 驱动缓存：`<release>\<arch>\*.zip`、`tool\nefcon-1.14.0\`、`stage\`、`logs\`；明细见 [host-console-driver.md §7](host-console-driver.md#7-缓存日志与文件位置) |
+| `%ProgramFiles%\PocaRemote\` | 可选 P1 受保护服务组件：`poca-host-svc.exe`、`sunshine.exe`、`poca-display-guard.exe`、`assets\`（普通用户不可写） |
+| `%ProgramData%\PocaRemote\service.json` | 可选 P1 服务控制配置 `{port,token,installDir}`（SYSTEM/Administrators 完全控制，Users 只读）；`service.log` 为服务日志（≤1MB） |
 
 ## 6. 前端消费约定
 

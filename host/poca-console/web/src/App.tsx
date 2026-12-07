@@ -11,7 +11,7 @@ import { NetworkPage } from "./pages/Network";
 import { LogsPage } from "./pages/Logs";
 import { AdminPage } from "./pages/Admin";
 import { SettingsPage } from "./pages/Settings";
-import { Button, Tag } from "./components/ui";
+import { Button, StatusDot, Tag } from "./components/ui";
 
 function BootScreen() {
   const { source, refresh } = useConsole();
@@ -38,6 +38,24 @@ function BootScreen() {
   );
 }
 
+const SECURE_DESKTOP_HINT =
+  "主机正在等待安全桌面确认（UAC/锁屏）。串流画面可能停住、输入可能无效；请在本机完成确认后重连。";
+
+/**
+ * 全局、非阻塞的安全桌面提示条（UAC/锁屏）。
+ * 只在 state.secureDesktop.active 时出现；本机控制台提示，Android 客户端通知/暂停需协议改动（未实现）。
+ */
+function SecureDesktopBanner() {
+  const { state } = useConsole();
+  if (!state?.secureDesktop?.active) return null;
+  return (
+    <div className="confirm secure-banner" role="status" aria-live="polite">
+      <StatusDot tone="warn" pulse />
+      <span className="msg">{SECURE_DESKTOP_HINT}</span>
+    </div>
+  );
+}
+
 export default function App() {
   const { state } = useConsole();
   const { route } = useRoute();
@@ -55,6 +73,7 @@ export default function App() {
         <Sidebar />
         <div className="main">
           <Topbar />
+          <SecureDesktopBanner />
           <main ref={contentRef} className="content">
             {route === "overview" ? <OverviewPage /> : null}
             {route === "session" ? <SessionPage /> : null}
