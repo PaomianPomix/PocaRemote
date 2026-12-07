@@ -175,17 +175,22 @@ if (-not (Test-Path -LiteralPath $AgentExe)) { throw "缺少 pocahost-agent.exe�
 # exe 目录解析 poca-display-guard.exe）。缺它时虚拟/隐私显示会静默不可用，因此封包阶段
 # 直接报错；服务模式会把该文件与 sunshine.exe 一起复制到 %ProgramFiles%\PocaRemote。
 if (-not $GuardExe) {
-    $guardCandidates = @(
+    # 显式建数组：管道只匹配到一个候选时 PowerShell 会退化成标量，
+    # Set-StrictMode 下再取 .Count 会抛 “property 'Count' cannot be found”。
+    $guardCandidates = @()
+    foreach ($candidate in @(
         $env:POCA_GUARD_EXE,
         (Join-Path $root 'dist\guard-326-build\poca-display-guard.exe'),
         (Join-Path $root 'dist\m1\PocaRemote-Windows-Host-326\poca-display-guard.exe'),
         (Join-Path $root 'dist\m1\poca-display-guard.exe'),
         (Join-Path $sunshineDir 'poca-display-guard.exe')
-    ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
+    )) {
+        if ($candidate -and (Test-Path -LiteralPath $candidate)) { $guardCandidates += $candidate }
+    }
     if ($guardCandidates.Count -eq 0) {
         throw "缺少 poca-display-guard.exe（Sunshine 虚拟屏 helper）。请用 -GuardExe 或 POCA_GUARD_EXE 指定；默认候选：dist\guard-326-build\poca-display-guard.exe、dist\m1\PocaRemote-Windows-Host-326\poca-display-guard.exe"
     }
-    $GuardExe = @($guardCandidates)[0]
+    $GuardExe = $guardCandidates[0]
 }
 $GuardExe = [IO.Path]::GetFullPath($GuardExe)
 if (-not (Test-Path -LiteralPath $GuardExe)) { throw "缺少 poca-display-guard.exe：$GuardExe" }
