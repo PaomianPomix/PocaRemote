@@ -1,4 +1,4 @@
-# Read-only monitor enumeration for poca-console daemon.
+﻿# Read-only monitor enumeration for poca-console daemon.
 # Prints exactly one JSON array to stdout; never changes display topology.
 # Primary path: System.Windows.Forms.Screen (requires -STA). Fallback: CIM/WMI.
 $ErrorActionPreference = 'Stop'

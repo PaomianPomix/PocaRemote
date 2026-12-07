@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     PocaRemote 受保护服务模式（P1）安装/卸载脚本：把 poca-host-svc.exe、sunshine.exe 与

@@ -1,4 +1,4 @@
-# Offline fixtures for the anonymous health probe only; no hosts or credentials required.
+﻿# Offline fixtures for the anonymous health probe only; no hosts or credentials required.
 $ErrorActionPreference = 'Stop'
 $launcher = Join-Path $PSScriptRoot 'start-account-host.ps1'
 $noBinaries = Join-Path $PSScriptRoot 'no-binaries-expected-here'

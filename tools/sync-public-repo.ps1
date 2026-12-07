@@ -1,4 +1,4 @@
-#Requires -Version 7
+﻿#Requires -Version 7
 <#
 .SYNOPSIS
 把本仓库「会被发布出去的集合」同步到对外仓库目录。

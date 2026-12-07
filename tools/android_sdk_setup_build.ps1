@@ -1,4 +1,4 @@
-# Android SDK layout + licenses + APK build for moonlight-android (PocaRemote fork)
+﻿# Android SDK layout + licenses + APK build for moonlight-android (PocaRemote fork)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $SDK = Join-Path $PSScriptRoot 'android-sdk'

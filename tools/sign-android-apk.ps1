@@ -1,4 +1,4 @@
-#Requires -Version 7
+﻿#Requires -Version 7
 <#
 .SYNOPSIS
 给已构建的 Android APK 做 zipalign + apksigner 签名，并校验签名。

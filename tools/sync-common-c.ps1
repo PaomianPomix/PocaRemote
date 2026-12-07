@@ -1,4 +1,4 @@
-# 把 common/moonlight-common-c 的客户端协议改动同步到 Android 仓库内 vendored 副本。
+﻿# 把 common/moonlight-common-c 的客户端协议改动同步到 Android 仓库内 vendored 副本。
 #
 # Android 构建使用 client-android/moonlight-android/app/src/main/jni/moonlight-core/moonlight-common-c
 # 下的副本（该目录被 Android 补丁链视为本地内容，不进入补丁）。common/ 仓库的改动必须同步过去，

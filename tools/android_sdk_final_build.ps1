@@ -1,4 +1,4 @@
-# Extract platform/build-tools into SDK layout, then build the APK.
+﻿# Extract platform/build-tools into SDK layout, then build the APK.
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $SDK = Join-Path $PSScriptRoot 'android-sdk'

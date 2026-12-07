@@ -1,4 +1,4 @@
-# Optional public IP entry. The domain launcher and existing device identities are unchanged.
+﻿# Optional public IP entry. The domain launcher and existing device identities are unchanged.
 # Pass the HTTPS account service URL explicitly (-Server) or via the
 # POCAREMOTE_ACCOUNT_SERVER environment variable; there is no built-in default.
 [CmdletBinding()]

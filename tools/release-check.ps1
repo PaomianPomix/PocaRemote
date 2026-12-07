@@ -1,4 +1,4 @@
-#Requires -Version 7
+﻿#Requires -Version 7
 <#
 发布前检查（release gate）。在开源/发布任何版本前跑一次，退出码 0 才算可以发。
 
@@ -239,7 +239,11 @@ if (Test-Path (Join-Path $Repo 'README.md')) {
 
 # ---------- 5. 历史 ----------
 Write-Host "`n-- 5. git 身份与历史 --" -ForegroundColor Cyan
-
+foreach ($a in @(Invoke-Git @('log', '--all', '--format=%ae') | Sort-Object -Unique)) {
+    if ($a -match '(?i)(qq\.com|163\.com|126\.com|gmail\.com|hotmail\.com|outlook\.com)') {
+        Add-Finding 'WARN' 'git-author' "提交身份含个人邮箱：$a"
+    }
+}
 if ($IncludeHistory) {
     $revs = @(Invoke-Git @('rev-list', '--all'))
     Add-Finding 'INFO' 'history' "提交数 $($revs.Count)"

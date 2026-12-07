@@ -1,4 +1,4 @@
-#Requires -Version 7
+﻿#Requires -Version 7
 <#
 .SYNOPSIS
 组装 PocaRemote Windows 被控端封包：Sunshine 运行时 + pocahost-agent + 本地控制台（含 Web 与托盘）

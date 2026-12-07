@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
   poca-console virtual display driver enable/disable script (launched elevated through UAC).
 

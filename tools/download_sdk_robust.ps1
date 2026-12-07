@@ -1,4 +1,4 @@
-# Robust SDK downloads: curl with resume + retry loop (tencent mirror).
+﻿# Robust SDK downloads: curl with resume + retry loop (tencent mirror).
 $sdk = Join-Path $PSScriptRoot 'android-sdk'
 New-Item -ItemType Directory -Force -Path $sdk | Out-Null
 $files = @(

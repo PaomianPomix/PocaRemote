@@ -1,4 +1,4 @@
-# PocaRemote console - secure desktop probe (UAC / lock screen detection, P2 slice).
+﻿# PocaRemote console - secure desktop probe (UAC / lock screen detection, P2 slice).
 #
 # Read-only: polls the current *input desktop* name and prints one compact JSON
 # line per sample to stdout. This script never changes the desktop, never
