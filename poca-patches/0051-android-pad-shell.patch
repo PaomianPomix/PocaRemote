@@ -1,0 +1,1180 @@
+diff --git a/app/src/main/java/com/limelight/poca/PadShell.java b/app/src/main/java/com/limelight/poca/PadShell.java
+new file mode 100644
+index 0000000..95fba0b
+--- /dev/null
++++ b/app/src/main/java/com/limelight/poca/PadShell.java
+@@ -0,0 +1,749 @@
++package com.limelight.poca;
++
++import com.limelight.R;
++
++import android.app.Activity;
++import android.content.Context;
++import android.content.res.Configuration;
++import android.graphics.Canvas;
++import android.graphics.ColorFilter;
++import android.graphics.PixelFormat;
++import android.graphics.drawable.Drawable;
++import android.graphics.drawable.GradientDrawable;
++import android.os.Build;
++import android.view.Gravity;
++import android.view.View;
++import android.view.accessibility.AccessibilityNodeInfo;
++import android.widget.Button;
++import android.widget.FrameLayout;
++import android.widget.ImageView;
++import android.widget.LinearLayout;
++import android.widget.ScrollView;
++import android.widget.Space;
++import android.widget.TextView;
++
++/**
++ * 平板主壳与平板布局工具：把 design/bento/pad-client.html 的外壳（rail 208dp + 顶栏 52dp + 内容区）
++ * 与 12 列 bento 行、登录横屏两栏做成可复用的原生组件。
++ *
++ * <p>用法（宿主 Activity）：
++ * <pre>
++ * PadShell.Frame frame = PadShell.attach(this, PadShell.ROUTE_DEVICES, route -&gt; reopen(route));
++ * frame.setCrumb("设备");
++ * frame.setServiceTag("服务在线", PocaTokens.TONE_OK);
++ * frame.setUser("pomix", "管理员 · 2 / 3 在线", PocaTokens.TONE_OK);
++ * frame.setBadge(PadShell.ROUTE_DEVICES, 3);
++ * frame.setTopActions(true, v -&gt; refresh(), v -&gt; probe(), v -&gt; logout());
++ * frame.content.addView(PadShell.scroll(routeContent()));
++ * </pre>
++ *
++ * <p>约定：只有本类、{@link PocaTokens}、{@link PocaUi} 负责帧几何与令牌；页面内容仍用 PocaUi 的
++ * 卡片/标签/状态点。手机（&lt;600dp）下 attach() 返回不带 rail/顶栏的 Frame，同一 Activity 可复用；
++ * 登录两栏（{@link #loginSplit}）只在平板横屏调用。触控行高 40dp、按钮 36/40dp 对齐 pad 设计稿的
++ * .touch 档；必要文本换行、不截断（仅 rail 底部身份块与图标按钮按设计稿省略）。
++ */
++public final class PadShell {
++    private PadShell() {}
++
++    // ================= 路由 =================
++
++    public static final int ROUTE_DEVICES = 0;
++    public static final int ROUTE_SETTINGS = 1;
++    public static final int ROUTE_ADMIN = 2;
++    public static final int ROUTE_ACCOUNT = 3;
++
++    /**
++     * 路由落点 extra（int，取 ROUTE_*）：Activity 间跳转时用它指定目标路由，
++     * 例如 AdminPanelActivity → AccountActivity 直接落到「账号」页。
++     */
++    public static final String EXTRA_ROUTE = "poca.pad.route";
++
++    private static final int ROUTE_COUNT = 4;
++
++    /** rail 图标 name（与 PocaIcons 注册表一致，见 PocaUi.iconView）。 */
++    private static final String[] NAV_ICONS = {"devices", "sliders", "shield", "user"};
++
++    private static final int[] NAV_LABELS = {
++            R.string.pad_nav_devices,
++            R.string.pad_nav_settings,
++            R.string.pad_nav_admin,
++            R.string.pad_nav_account,
++    };
++
++    /** rail 路由切换回调；由宿主 Activity 负责换内容或开新页。 */
++    public interface Nav {
++        void openRoute(int route);
++    }
++
++    // ================= 断点 =================
++
++    /** 平板：最小宽度 ≥ 600dp（竖屏平板也保留 rail）。 */
++    public static boolean isPad(Context c) {
++        if (c == null) return false;
++        Configuration cfg = c.getResources().getConfiguration();
++        int sw = cfg.smallestScreenWidthDp;
++        if (sw > 0) return sw >= PocaTokens.BREAKPOINT_PAD;
++        // 极少数配置拿不到 smallestScreenWidthDp，退回短边判断。
++        return Math.min(cfg.screenWidthDp, cfg.screenHeightDp) >= PocaTokens.BREAKPOINT_PAD;
++    }
++
++    /** 宽屏平板：横屏 1280×800 类（≥900dp 宽），12 列 / 设置三栏。 */
++    public static boolean isWide(Context c) {
++        if (!isPad(c)) return false;
++        return c.getResources().getConfiguration().screenWidthDp >= PocaTokens.BREAKPOINT_PAD_WIDE;
++    }
++
++    // ================= 主壳 =================
++
++    /**
++     * 构建平板主壳并设置为 Activity 内容视图。
++     *
++     * <p>pad：水平根 = rail（{@code PAD_RAIL_W}）+ 1dp hairline + 纵向 body（顶栏 {@code PAD_TOP_H} +
++     * 内容 FrameLayout weight 1）。非 pad：只有内容 FrameLayout 填满根。根为画布色并应用系统栏 insets；
++     * 浅色状态栏由宿主 Activity 调 {@link PocaTokens#applyLightSystemBars(Activity)}。
++     */
++    public static Frame attach(Activity activity, int activeRoute, Nav nav) {
++        if (activity == null) {
++            throw new IllegalArgumentException("activity == null");
++        }
++        FrameLayout root = new FrameLayout(activity);
++        root.setBackgroundColor(PocaTokens.SURFACE_CANVAS);
++        FrameLayout content = new FrameLayout(activity);
++        boolean pad = isPad(activity);
++        Frame frame = new Frame(activity, root, content, pad, nav);
++
++        if (pad) {
++            frame.buildRail();
++            frame.buildTopbar();
++
++            LinearLayout body = new LinearLayout(activity);
++            body.setOrientation(LinearLayout.VERTICAL);
++            body.addView(frame.topbar, new LinearLayout.LayoutParams(
++                    LinearLayout.LayoutParams.MATCH_PARENT, PocaTokens.px(activity, PocaTokens.PAD_TOP_H)));
++            body.addView(content, new LinearLayout.LayoutParams(
++                    LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
++
++            LinearLayout shell = new LinearLayout(activity);
++            shell.setOrientation(LinearLayout.HORIZONTAL);
++            shell.addView(frame.rail, new LinearLayout.LayoutParams(
++                    PocaTokens.px(activity, PocaTokens.PAD_RAIL_W), LinearLayout.LayoutParams.MATCH_PARENT));
++            View hairline = new View(activity);
++            hairline.setBackgroundColor(PocaTokens.LINE_HAIRLINE);
++            hairline.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
++            shell.addView(hairline, new LinearLayout.LayoutParams(
++                    Math.max(1, PocaTokens.px(activity, 0.6f)), LinearLayout.LayoutParams.MATCH_PARENT));
++            shell.addView(body, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
++            root.addView(shell, new FrameLayout.LayoutParams(
++                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
++        } else {
++            root.addView(content, new FrameLayout.LayoutParams(
++                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
++        }
++
++        activity.setContentView(root);
++        frame.setActiveRoute(activeRoute);
++        PocaTokens.applySystemBarInsets(root);
++        return frame;
++    }
++
++    /** 主壳句柄：持有根/内容容器，并暴露 rail / 顶栏 / 身份 / badge / 路由激活态的更新方法。 */
++    public static final class Frame {
++        public final FrameLayout root;
++        public final FrameLayout content;
++
++        private final Context context;
++        private final boolean pad;
++        private final Nav nav;
++
++        private LinearLayout rail;
++        private LinearLayout topbar;
++        private TextView crumb;
++        private TextView topCaption;
++        private LinearLayout tagBox;
++        private LinearLayout userBox;
++        private View userDot;
++        private TextView userName;
++        private TextView userSummary;
++        private Button refreshButton;
++        private Button testButton;
++        private View logoutButton;
++        private final LinearLayout[] navRows = new LinearLayout[ROUTE_COUNT];
++        private final ImageView[] navIcons = new ImageView[ROUTE_COUNT];
++        private final TextView[] navLabels = new TextView[ROUTE_COUNT];
++        private final TextView[] navBadges = new TextView[ROUTE_COUNT];
++        private final int[] badgeCounts = new int[ROUTE_COUNT];
++        private int activeRoute = -1;
++
++        private Frame(Context context, FrameLayout root, FrameLayout content, boolean pad, Nav nav) {
++            this.context = context;
++            this.root = root;
++            this.content = content;
++            this.pad = pad;
++            this.nav = nav;
++        }
++
++        /** 当前是否渲染了平板外壳（手机为 false，此时 rail()/topbar() 为 null）。 */
++        public boolean isPadShell() {
++            return pad;
++        }
++
++        /** 208dp 侧栏；手机为 null。 */
++        public View rail() {
++            return rail;
++        }
++
++        /** 52dp 顶栏；手机为 null。 */
++        public View topbar() {
++            return topbar;
++        }
++
++        /** 某个路由的 rail 行；手机为 null。 */
++        public View navItem(int route) {
++            return route >= 0 && route < ROUTE_COUNT ? navRows[route] : null;
++        }
++
++        /** 某个路由的 rail 计数文本；手机为 null。 */
++        public TextView badge(int route) {
++            return route >= 0 && route < ROUTE_COUNT ? navBadges[route] : null;
++        }
++
++        /** 顶栏右侧 mono 说明文本；手机为 null。 */
++        public TextView topCaption() {
++            return topCaption;
++        }
++
++        /** 顶栏面包屑（15sp/600，取 rail 当前标签）。 */
++        public void setCrumb(CharSequence text) {
++            if (crumb != null) {
++                crumb.setText(text == null ? "" : text);
++            }
++        }
++
++        /**
++         * 顶栏右侧说明（mono 11.5sp、TEXT_SECONDARY）：放在 spacer 之后、动作按钮之前，
++         * 如设置页当前生效值「1080p · 60 fps · 20 Mbps」；传 null 隐藏。
++         */
++        public void setTopCaption(CharSequence caption) {
++            if (topCaption == null) return;
++            if (caption == null) {
++                topCaption.setText("");
++                topCaption.setVisibility(View.GONE);
++                return;
++            }
++            topCaption.setText(caption);
++            topCaption.setVisibility(View.VISIBLE);
++        }
++
++        /** 顶栏状态 tag；传 null 隐藏。tone 取 {@link PocaTokens#TONE_OK} 等语义值。 */
++        public void setServiceTag(CharSequence text, int tone) {
++            if (tagBox == null) return;
++            tagBox.removeAllViews();
++            if (text == null) {
++                tagBox.setVisibility(View.GONE);
++                return;
++            }
++            tagBox.addView(PocaUi.tag(context, text, tone));
++            tagBox.setVisibility(View.VISIBLE);
++        }
++
++        /** rail 底部身份块：状态点 + 名称（12/500）+ 第二行说明（11 muted）。 */
++        public void setUser(CharSequence name, CharSequence summary, int tone) {
++            if (userName == null) return;
++            userDot.setBackground(dotDrawable(PocaTokens.toneColor(tone)));
++            userName.setText(name == null ? "" : name);
++            userSummary.setText(summary == null ? "" : summary);
++        }
++
++        /** rail 行右侧计数（无底色、非胶囊）；count ≤ 0 隐藏。 */
++        public void setBadge(int route, int count) {
++            if (route < 0 || route >= ROUTE_COUNT) return;
++            badgeCounts[route] = Math.max(0, count);
++            TextView badge = navBadges[route];
++            if (badge != null) {
++                badge.setText(String.valueOf(badgeCounts[route]));
++                badge.setVisibility(badgeCounts[route] > 0 ? View.VISIBLE : View.GONE);
++            }
++            updateNavDescription(route);
++        }
++
++        /**
++         * 顶栏动作：刷新（ghost sm + refresh）、测试服务（ghost sm + bolt，showTest=false 隐藏）、
++         * 退出登录（40×40 图标按钮，contentDescription 固定为「退出登录」）。
++         *
++         * <p>监听为 null 的动作不渲染（竖屏只留刷新、设置页只有 crumb/tag 时传 null 即可）：
++         * refresh 隐藏当 onRefresh==null；logout 隐藏当 onLogout==null；test 由 showTest 控制。
++         */
++        public void setTopActions(boolean showTest, View.OnClickListener onRefresh,
++                                  View.OnClickListener onTest, View.OnClickListener onLogout) {
++            if (refreshButton != null) {
++                refreshButton.setVisibility(onRefresh != null ? View.VISIBLE : View.GONE);
++                refreshButton.setOnClickListener(onRefresh);
++            }
++            if (testButton != null) {
++                testButton.setVisibility(showTest ? View.VISIBLE : View.GONE);
++                testButton.setOnClickListener(onTest);
++            }
++            if (logoutButton != null) {
++                logoutButton.setVisibility(onLogout != null ? View.VISIBLE : View.GONE);
++                logoutButton.setOnClickListener(onLogout);
++            }
++        }
++
++        /** 更新 rail 激活态：白底 + water.6 文字/图标 + 500 字重 + 轻阴影，其余回次级色。 */
++        public void setActiveRoute(int route) {
++            if (route < 0 || route >= ROUTE_COUNT) return;
++            activeRoute = route;
++            for (int i = 0; i < ROUTE_COUNT; i++) {
++                updateNavRow(i, i == route);
++            }
++        }
++
++        // ---------- rail ----------
++
++        private void buildRail() {
++            rail = new LinearLayout(context);
++            rail.setOrientation(LinearLayout.VERTICAL);
++            rail.setBackgroundColor(PocaTokens.SURFACE_CANVAS);
++            // tokens.css `.side`: padding 16/12，行间 2。
++            rail.setPadding(PocaTokens.px(context, PocaTokens.SPACE_3), PocaTokens.px(context, PocaTokens.SPACE_4),
++                    PocaTokens.px(context, PocaTokens.SPACE_3), PocaTokens.px(context, PocaTokens.SPACE_4));
++
++            rail.addView(brandBlock(), new LinearLayout.LayoutParams(
++                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
++
++            TextView group = PocaUi.text(context, context.getString(R.string.pad_nav_group),
++                    PocaTokens.TYPE_TINY, PocaTokens.TEXT_MUTED, false);
++            group.setLetterSpacing(0.04f);
++            group.setPadding(PocaTokens.px(context, 10), 0, PocaTokens.px(context, 10), 0);
++            LinearLayout.LayoutParams groupLp = new LinearLayout.LayoutParams(
++                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++            groupLp.topMargin = PocaTokens.px(context, 14);
++            groupLp.bottomMargin = PocaTokens.px(context, 6);
++            rail.addView(group, groupLp);
++
++            for (int i = 0; i < ROUTE_COUNT; i++) {
++                LinearLayout row = navRow(i);
++                navRows[i] = row;
++                // 触控目标 ≥ TOUCH_MIN(44dp)；设计稿视觉行高 40，这里整行取 44 作为命中区。
++                LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
++                        LinearLayout.LayoutParams.MATCH_PARENT, PocaTokens.px(context, PocaTokens.TOUCH_MIN));
++                if (i > 0) {
++                    rowLp.topMargin = PocaTokens.px(context, 2);
++                }
++                rail.addView(row, rowLp);
++            }
++
++            // margin-top:auto —— 用 weight=1 的弹性空档把身份块顶到底部。
++            Space push = new Space(context);
++            rail.addView(push, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
++
++            userBox = buildUserBlock();
++            LinearLayout.LayoutParams userLp = new LinearLayout.LayoutParams(
++                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++            userLp.topMargin = PocaTokens.px(context, PocaTokens.SPACE_2);
++            rail.addView(userBox, userLp);
++        }
++
++        private View brandBlock() {
++            LinearLayout brand = PocaUi.row(context);
++            // tokens.css `.brand`: padding 6px 10px 18px。
++            brand.setPadding(PocaTokens.px(context, 10), PocaTokens.px(context, 6),
++                    PocaTokens.px(context, 10), PocaTokens.px(context, 18));
++
++            FrameLayout mark = new FrameLayout(context);
++            mark.setBackground(PocaTokens.fill(context, PocaTokens.SURFACE_INVERSE, 8));
++            ImageView glyph = PocaUi.iconView(context, "grid", 16, PocaTokens.WATER_1);
++            glyph.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
++            mark.addView(glyph, new FrameLayout.LayoutParams(
++                    PocaTokens.px(context, 16), PocaTokens.px(context, 16), Gravity.CENTER));
++            mark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
++            brand.addView(mark, new LinearLayout.LayoutParams(
++                    PocaTokens.px(context, 28), PocaTokens.px(context, 28)));
++
++            LinearLayout names = PocaUi.column(context);
++            LinearLayout.LayoutParams namesLp = new LinearLayout.LayoutParams(
++                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
++            namesLp.leftMargin = PocaTokens.px(context, 10);
++            TextView name = PocaUi.text(context, context.getString(R.string.pad_brand_name),
++                    14f, PocaTokens.TEXT_PRIMARY, true);
++            name.setLetterSpacing(-0.01f);
++            TextView sub = PocaUi.text(context, context.getString(R.string.pad_brand_sub),
++                    PocaTokens.TYPE_TINY, PocaTokens.TEXT_MUTED, false);
++            names.addView(name);
++            names.addView(sub);
++            brand.addView(names, namesLp);
++            return brand;
++        }
++
++        private LinearLayout navRow(final int route) {
++            LinearLayout row = PocaUi.row(context);
++            row.setPadding(PocaTokens.px(context, 10), 0, PocaTokens.px(context, 10), 0);
++            row.setClickable(true);
++            row.setFocusable(true);
++
++            ImageView icon = PocaUi.iconView(context, NAV_ICONS[route], 18, PocaTokens.TEXT_SECONDARY);
++            icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
++            navIcons[route] = icon;
++            row.addView(icon, new LinearLayout.LayoutParams(
++                    PocaTokens.px(context, 18), PocaTokens.px(context, 18)));
++
++            TextView label = PocaUi.text(context, context.getString(NAV_LABELS[route]),
++                    PocaTokens.TYPE_BODY, PocaTokens.TEXT_SECONDARY, false);
++            label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
++            navLabels[route] = label;
++            LinearLayout.LayoutParams labelLp = new LinearLayout.LayoutParams(
++                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
++            labelLp.leftMargin = PocaTokens.px(context, 10);
++            row.addView(label, labelLp);
++
++            TextView badge = PocaUi.text(context, "", PocaTokens.TYPE_TINY, PocaTokens.TEXT_MUTED, false);
++            PocaTokens.tabular(badge);
++            badge.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
++            badge.setVisibility(View.GONE);
++            navBadges[route] = badge;
++            LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(
++                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++            badgeLp.leftMargin = PocaTokens.px(context, PocaTokens.SPACE_2);
++            row.addView(badge, badgeLp);
++
++            row.setAccessibilityDelegate(new View.AccessibilityDelegate() {
++                @Override public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfo info) {
++                    super.onInitializeAccessibilityNodeInfo(host, info);
++                    info.setSelected(host.isSelected());
++                    info.setClassName("android.widget.Button");
++                }
++            });
++            row.setOnClickListener(v -> {
++                // 当前路由幂等：不重复触发宿主回调。
++                if (route == activeRoute) return;
++                if (nav != null) nav.openRoute(route);
++            });
++            updateNavRow(route, false);
++            updateNavDescription(route);
++            return row;
++        }
++
++        private void updateNavRow(int route, boolean selected) {
++            LinearLayout row = navRows[route];
++            if (row == null) return;
++            row.setSelected(selected);
++            // 激活态直接给圆角矩形（GradientDrawable 提供 outline，1.5dp 轻阴影跟着圆角）；
++            // 未激活态用透明圆角 + ripple 提供按压反馈。
++            if (selected) {
++                row.setBackground(PocaTokens.fill(context, PocaTokens.SURFACE_CARD, PocaTokens.RADIUS_CONTROL));
++            } else {
++                row.setBackground(PocaTokens.ripple(context,
++                        PocaTokens.fill(context, 0x00000000, PocaTokens.RADIUS_CONTROL),
++                        PocaTokens.RIPPLE_ACCENT));
++            }
++            if (Build.VERSION.SDK_INT >= 21) {
++                row.setElevation(selected ? PocaTokens.px(context, 1.5f) : 0);
++            }
++            int ink = selected ? PocaTokens.WATER_6 : PocaTokens.TEXT_SECONDARY;
++            TextView label = navLabels[route];
++            label.setTextColor(ink);
++            PocaTokens.type(label, PocaTokens.TYPE_BODY,
++                    selected ? PocaTokens.FONT_SANS_MEDIUM : PocaTokens.FONT_SANS);
++            PocaUi.iconInto(navIcons[route], context, NAV_ICONS[route], 18, ink);
++            if (Build.VERSION.SDK_INT >= 30) {
++                row.setStateDescription(selected ? context.getString(R.string.pad_current_page) : null);
++            }
++        }
++
++        private void updateNavDescription(int route) {
++            LinearLayout row = navRows[route];
++            if (row == null) return;
++            String label = context.getString(NAV_LABELS[route]);
++            int count = badgeCounts[route];
++            row.setContentDescription(count > 0 ? label + "，" + count : label);
++        }
++
++        private LinearLayout buildUserBlock() {
++            LinearLayout box = PocaUi.column(context);
++            box.setBackground(PocaTokens.fill(context, PocaTokens.SURFACE_SUBTLE, PocaTokens.RADIUS_CONTROL));
++            box.setPadding(PocaTokens.px(context, 10), PocaTokens.px(context, 10),
++                    PocaTokens.px(context, 10), PocaTokens.px(context, 10));
++
++            LinearLayout first = PocaUi.row(context);
++            userDot = new View(context);
++            userDot.setBackground(dotDrawable(PocaTokens.toneColor(PocaTokens.TONE_IDLE)));
++            userDot.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
++            first.addView(userDot, new LinearLayout.LayoutParams(
++                    PocaTokens.px(context, 6), PocaTokens.px(context, 6)));
++            userName = PocaUi.text(context, "", PocaTokens.TYPE_CAPTION, PocaTokens.TEXT_PRIMARY, true);
++            userName.setSingleLine(true);
++            userName.setEllipsize(android.text.TextUtils.TruncateAt.END);
++            LinearLayout.LayoutParams nameLp = new LinearLayout.LayoutParams(
++                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
++            nameLp.leftMargin = PocaTokens.px(context, 6);
++            first.addView(userName, nameLp);
++            box.addView(first, new LinearLayout.LayoutParams(
++                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
++
++            // 第二行允许 2 行换行：必要时不截断（UI-SPEC §4.5 平板必要文本不截断）。
++            userSummary = PocaUi.text(context, "", PocaTokens.TYPE_TINY, PocaTokens.TEXT_MUTED, false);
++            userSummary.setSingleLine(false);
++            userSummary.setMaxLines(2);
++            userSummary.setEllipsize(null);
++            LinearLayout.LayoutParams summaryLp = new LinearLayout.LayoutParams(
++                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++            summaryLp.topMargin = PocaTokens.px(context, 3);
++            box.addView(userSummary, summaryLp);
++            return box;
++        }
++
++        // ---------- 顶栏 ----------
++
++        private void buildTopbar() {
++            topbar = PocaUi.row(context);
++            topbar.setPadding(PocaTokens.px(context, PocaTokens.PAD_CONTENT_PAD), 0,
++                    PocaTokens.px(context, PocaTokens.PAD_CONTENT_PAD), 0);
++            topbar.setMinimumHeight(PocaTokens.px(context, PocaTokens.PAD_TOP_H));
++
++            crumb = PocaUi.text(context, "", PocaTokens.TYPE_HEADING, PocaTokens.TEXT_PRIMARY, true);
++            crumb.setLetterSpacing(-0.01f);
++            topbar.addView(crumb, new LinearLayout.LayoutParams(
++                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
++
++            tagBox = new LinearLayout(context);
++            tagBox.setOrientation(LinearLayout.HORIZONTAL);
++            tagBox.setVisibility(View.GONE);
++            LinearLayout.LayoutParams tagLp = new LinearLayout.LayoutParams(
++                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++            tagLp.leftMargin = PocaTokens.px(context, PocaTokens.SPACE_3);
++            topbar.addView(tagBox, tagLp);
++
++            topbar.addView(new Space(context), spacerLp());
++
++            // 顶栏右侧说明（mono 11.5、TEXT_SECONDARY）：spacer 之后、动作之前，null 隐藏。
++            topCaption = PocaUi.mono(context, "", 11.5f, PocaTokens.TEXT_SECONDARY);
++            topCaption.setVisibility(View.GONE);
++            LinearLayout.LayoutParams captionLp = new LinearLayout.LayoutParams(
++                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++            captionLp.leftMargin = PocaTokens.px(context, PocaTokens.SPACE_3);
++            topbar.addView(topCaption, captionLp);
++
++            refreshButton = topAction(context.getString(R.string.pad_action_refresh), "refresh");
++            topbar.addView(refreshButton, actionLp(0, false));
++
++            testButton = topAction(context.getString(R.string.pad_action_test), "bolt");
++            topbar.addView(testButton, actionLp(PocaTokens.SPACE_3, false));
++
++            logoutButton = iconAction("logout", context.getString(R.string.pad_action_logout));
++            topbar.addView(logoutButton, actionLp(PocaTokens.SPACE_3, true));
++        }
++
++        private LinearLayout.LayoutParams spacerLp() {
++            return new LinearLayout.LayoutParams(0, 1, 1f);
++        }
++
++        private LinearLayout.LayoutParams actionLp(int leftMarginDp, boolean square) {
++            // 触控目标 ≥ TOUCH_MIN(44dp)：ghost 按钮无可见描边，44 高与设计的 36 视觉等价，
++            // 只放大命中区；icon-only 同样 44×44（图标仍是 18）。
++            int touch = PocaTokens.px(context, PocaTokens.TOUCH_MIN);
++            LinearLayout.LayoutParams lp;
++            if (square) {
++                lp = new LinearLayout.LayoutParams(touch, touch);
++            } else {
++                lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, touch);
++            }
++            if (leftMarginDp > 0) {
++                lp.leftMargin = PocaTokens.px(context, leftMarginDp);
++            }
++            return lp;
++        }
++
++        private Button topAction(CharSequence label, String iconName) {
++            Button b = PocaUi.btn(context, label, PocaTokens.QUIET);
++            b.setTextSize(PocaTokens.TYPE_CAPTION);
++            b.setMinHeight(PocaTokens.px(context, PocaTokens.TOUCH_MIN));
++            b.setMinimumHeight(PocaTokens.px(context, PocaTokens.TOUCH_MIN));
++            b.setMinWidth(PocaTokens.px(context, PocaTokens.TOUCH_MIN));
++            b.setMinimumWidth(PocaTokens.px(context, PocaTokens.TOUCH_MIN));
++            b.setPadding(PocaTokens.px(context, PocaTokens.SPACE_3), 0,
++                    PocaTokens.px(context, PocaTokens.SPACE_3), 0);
++            ScaledIcon icon = new ScaledIcon(PocaUi.icon(context, iconName, PocaTokens.TEXT_SECONDARY),
++                    PocaTokens.px(context, 16));
++            b.setCompoundDrawablesWithIntrinsicBounds(icon, null, null, null);
++            b.setCompoundDrawablePadding(PocaTokens.px(context, 6));
++            return b;
++        }
++
++        private View iconAction(String iconName, String description) {
++            FrameLayout button = new FrameLayout(context);
++            button.setBackground(PocaTokens.ripple(context,
++                    PocaTokens.fill(context, 0x00000000, PocaTokens.RADIUS_CONTROL),
++                    PocaTokens.RIPPLE_ACCENT));
++            button.setClickable(true);
++            button.setFocusable(true);
++            button.setContentDescription(description);
++            button.setMinimumWidth(PocaTokens.px(context, PocaTokens.TOUCH_MIN));
++            button.setMinimumHeight(PocaTokens.px(context, PocaTokens.TOUCH_MIN));
++            ImageView icon = PocaUi.iconView(context, iconName, 18, PocaTokens.TEXT_SECONDARY);
++            icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
++            button.addView(icon, new FrameLayout.LayoutParams(
++                    PocaTokens.px(context, 18), PocaTokens.px(context, 18), Gravity.CENTER));
++            return button;
++        }
++    }
++
++    // ================= bento 网格 =================
++
++    /** 12 列 bento 纵向容器；相邻行之间 16dp（{@code PAD_GAP}）。 */
++    public static LinearLayout bento(Context c) {
++        LinearLayout bento = new LinearLayout(c);
++        bento.setOrientation(LinearLayout.VERTICAL);
++        bento.setShowDividers(LinearLayout.SHOW_DIVIDER_MIDDLE);
++        bento.setDividerDrawable(new GapDrawable(PocaTokens.px(c, PocaTokens.PAD_GAP)));
++        return bento;
++    }
++
++    /**
++     * bento 行：横向容器，子项等高（高度 MATCH_PARENT，按最高子项撑开）。
++     * 列间距由 {@link #span} 施加在除首列外的子项左外边距上。
++     */
++    public static LinearLayout row(Context c) {
++        LinearLayout row = new LinearLayout(c);
++        row.setOrientation(LinearLayout.HORIZONTAL);
++        return row;
++    }
++
++    /**
++     * 把 {@code v} 按 12 列栅格的 span 权重加入行：宽度 0 + weight=cols + 高度 MATCH_PARENT；
++     * 非首列左外边距 {@code PAD_GAP}=16dp。每行 span 之和应为 12。
++     */
++    public static <T extends View> T span(LinearLayout row, T v, int cols) {
++        if (row == null || v == null) return v;
++        int weight = Math.max(1, Math.min(PocaTokens.PAD_GRID_COLS, cols));
++        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
++                0, LinearLayout.LayoutParams.MATCH_PARENT, weight);
++        if (row.getChildCount() > 0) {
++            lp.leftMargin = PocaTokens.px(row.getContext(), PocaTokens.PAD_GAP);
++        }
++        row.addView(v, lp);
++        return v;
++    }
++
++    // ================= 内容容器 =================
++
++    /** 页面纵向容器（等同 {@link PocaUi#column(Context)}）。 */
++    public static LinearLayout column(Context c) {
++        return PocaUi.column(c);
++    }
++
++    /**
++     * 路由内容滚动：包一层 fillViewport ScrollView，内边距按 §1.1 内容区 `padding: 0 24 24`
++     * （上 0、左右 {@code PAD_CONTENT_PAD}=24、下 24），宽度由顶栏下的 content 容器决定；
++     * 纵向滚动、无横向滚动。首行卡片若贴顶栏太紧由调用方自行补内边距，壳不硬塞。
++     */
++    public static View scroll(View child) {
++        if (child == null) return null;
++        Context c = child.getContext();
++        ScrollView scroll = new ScrollView(c);
++        scroll.setFillViewport(true);
++        scroll.setClipToPadding(false);
++        int x = PocaTokens.px(c, PocaTokens.PAD_CONTENT_PAD);
++        scroll.setPadding(x, 0, x, x);
++        scroll.setBackgroundColor(PocaTokens.SURFACE_CANVAS);
++        scroll.addView(child, new FrameLayout.LayoutParams(
++                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
++        return scroll;
++    }
++
++    // ================= 登录横屏两栏 =================
++
++    /**
++     * 登录页横屏两栏：左品牌 flex:1、右表单固定 {@code PAD_FORM_W}=440dp，gap 48dp，
++     * 容器 padding 上 24 / 左右 56 / 下 40，子项纵向居中。竖屏/手机由调用方走单列。
++     */
++    public static View loginSplit(Context c, View brand, View form) {
++        LinearLayout split = new LinearLayout(c);
++        split.setOrientation(LinearLayout.HORIZONTAL);
++        split.setGravity(Gravity.CENTER_VERTICAL);
++        split.setPadding(PocaTokens.px(c, 56), PocaTokens.px(c, 24),
++                PocaTokens.px(c, 56), PocaTokens.px(c, 40));
++        if (brand != null) {
++            LinearLayout.LayoutParams brandLp = new LinearLayout.LayoutParams(
++                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
++            brandLp.rightMargin = PocaTokens.px(c, 48);
++            split.addView(brand, brandLp);
++        }
++        if (form != null) {
++            split.addView(form, new LinearLayout.LayoutParams(
++                    PocaTokens.px(c, PocaTokens.PAD_FORM_W), LinearLayout.LayoutParams.WRAP_CONTENT));
++        }
++        return split;
++    }
++
++    // ================= 私有 drawable =================
++
++    private static GradientDrawable dotDrawable(int color) {
++        GradientDrawable shape = new GradientDrawable();
++        shape.setShape(GradientDrawable.OVAL);
++        shape.setColor(color);
++        return shape;
++    }
++
++    /** 16dp 图标的缩放包装：iconView/icon 固有 24dp，Button 复合图标需要 16dp。 */
++    private static final class ScaledIcon extends Drawable {
++        private final Drawable icon;
++        private final int size;
++
++        ScaledIcon(Drawable icon, int size) {
++            this.icon = icon;
++            this.size = size;
++        }
++
++        @Override public void draw(Canvas canvas) {
++            icon.setBounds(getBounds());
++            icon.draw(canvas);
++        }
++
++        @Override public void setAlpha(int alpha) {
++            icon.setAlpha(alpha);
++        }
++
++        @Override public void setColorFilter(ColorFilter cf) {
++            icon.setColorFilter(cf);
++        }
++
++        @Override public int getOpacity() {
++            return PixelFormat.TRANSLUCENT;
++        }
++
++        @Override public int getIntrinsicWidth() {
++            return size;
++        }
++
++        @Override public int getIntrinsicHeight() {
++            return size;
++        }
++    }
++
++    /** 只有固有高度、不绘制的间隔 drawable，用作 LinearLayout 的 divider 制造行间距。 */
++    private static final class GapDrawable extends Drawable {
++        private final int height;
++
++        GapDrawable(int height) {
++            this.height = height;
++        }
++
++        @Override public void draw(Canvas canvas) { }
++
++        @Override public void setAlpha(int alpha) { }
++
++        @Override public void setColorFilter(ColorFilter cf) { }
++
++        @Override public int getOpacity() {
++            return PixelFormat.TRANSPARENT;
++        }
++
++        @Override public int getIntrinsicHeight() {
++            return height;
++        }
++
++        @Override public int getIntrinsicWidth() {
++            return 0;
++        }
++    }
++}
+diff --git a/app/src/main/res/values/strings_pad_shell.xml b/app/src/main/res/values/strings_pad_shell.xml
+new file mode 100644
+index 0000000..5d14676
+--- /dev/null
++++ b/app/src/main/res/values/strings_pad_shell.xml
+@@ -0,0 +1,16 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- 平板主壳（PadShell）文案：品牌块 / rail 导航 / 顶栏动作。 -->
++<resources>
++    <string name="pad_brand_name">PocaRemote</string>
++    <string name="pad_brand_sub">主控端</string>
++    <string name="pad_nav_group">主控</string>
++    <string name="pad_nav_devices">设备</string>
++    <string name="pad_nav_settings">串流设置</string>
++    <string name="pad_nav_admin">管理</string>
++    <string name="pad_nav_account">账号</string>
++    <string name="pad_service_online">服务在线</string>
++    <string name="pad_action_refresh">刷新</string>
++    <string name="pad_action_test">测试服务</string>
++    <string name="pad_action_logout">退出登录</string>
++    <string name="pad_current_page">当前页面</string>
++</resources>
+diff --git a/app/src/test/java/com/limelight/poca/PadShellTest.java b/app/src/test/java/com/limelight/poca/PadShellTest.java
+new file mode 100644
+index 0000000..3b27574
+--- /dev/null
++++ b/app/src/test/java/com/limelight/poca/PadShellTest.java
+@@ -0,0 +1,397 @@
++package com.limelight.poca;
++
++import android.app.Activity;
++import android.app.Application;
++import android.content.Context;
++import android.view.View;
++import android.widget.FrameLayout;
++import android.widget.LinearLayout;
++import android.widget.ScrollView;
++import android.widget.TextView;
++
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.Robolectric;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.RuntimeEnvironment;
++import org.robolectric.annotation.Config;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertNotNull;
++import static org.junit.Assert.assertNull;
++import static org.junit.Assert.assertSame;
++import static org.junit.Assert.assertTrue;
++
++/**
++ * PadShell 的断点 / 主壳几何 / rail 激活态与 badge / bento span / 登录两栏几何测试。
++ * 用限定符模拟手机（411dp 宽）、竖屏平板（800dp 宽、sw600）与宽屏平板（1280×800）。
++ */
++@RunWith(RobolectricTestRunner.class)
++@Config(sdk = 28, application = Application.class)
++public class PadShellTest {
++    private static Activity activity() {
++        return Robolectric.buildActivity(Activity.class).setup().get();
++    }
++
++    private static int px(Context c, int dp) {
++        return PocaTokens.px(c, dp);
++    }
++
++    // ================= 断点 =================
++
++    @Test
++    @Config(qualifiers = "sw411dp-w411dp-h891dp")
++    public void phoneIsNeitherPadNorWide() {
++        Context c = RuntimeEnvironment.getApplication();
++        assertFalse(PadShell.isPad(c));
++        assertFalse(PadShell.isWide(c));
++    }
++
++    @Test
++    @Config(qualifiers = "sw600dp-w800dp-h1280dp")
++    public void portraitPadIsPadButNotWide() {
++        Context c = RuntimeEnvironment.getApplication();
++        assertTrue(PadShell.isPad(c));
++        assertFalse(PadShell.isWide(c));
++    }
++
++    @Test
++    @Config(qualifiers = "sw600dp-w1280dp-h800dp")
++    public void landscapePadIsPadAndWide() {
++        Context c = RuntimeEnvironment.getApplication();
++        assertTrue(PadShell.isPad(c));
++        assertTrue(PadShell.isWide(c));
++    }
++
++    // ================= 主壳 =================
++
++    @Test
++    @Config(qualifiers = "sw600dp-w1280dp-h800dp")
++    public void attachOnWidePadBuildsRailTopbarAndContent() {
++        Activity a = activity();
++        int calls[] = {0};
++        PadShell.Frame frame = PadShell.attach(a, PadShell.ROUTE_DEVICES, route -> calls[0]++);
++
++        assertTrue(frame.isPadShell());
++        assertNotNull(frame.rail());
++        assertNotNull(frame.topbar());
++        assertNotNull(frame.content);
++        assertSame(frame.root, ((android.view.ViewGroup) a.findViewById(android.R.id.content)).getChildAt(0));
++
++        LinearLayout.LayoutParams railLp = (LinearLayout.LayoutParams) frame.rail().getLayoutParams();
++        assertEquals(px(a, PocaTokens.PAD_RAIL_W), railLp.width);
++        assertEquals(LinearLayout.LayoutParams.MATCH_PARENT, railLp.height);
++
++        LinearLayout.LayoutParams topLp = (LinearLayout.LayoutParams) frame.topbar().getLayoutParams();
++        assertEquals(px(a, PocaTokens.PAD_TOP_H), topLp.height);
++
++        // rail 的 4 个路由行都在场
++        for (int route = PadShell.ROUTE_DEVICES; route <= PadShell.ROUTE_ACCOUNT; route++) {
++            assertNotNull(frame.navItem(route));
++        }
++    }
++
++    @Test
++    @Config(qualifiers = "sw600dp-w800dp-h1280dp")
++    public void attachOnPortraitPadKeepsRail() {
++        Activity a = activity();
++        PadShell.Frame frame = PadShell.attach(a, PadShell.ROUTE_DEVICES, route -> { });
++        assertTrue(frame.isPadShell());
++        assertNotNull(frame.rail());
++        assertNotNull(frame.topbar());
++    }
++
++    @Test
++    @Config(qualifiers = "sw411dp-w411dp-h891dp")
++    public void attachOnPhoneHasNoShellAndContentFillsRoot() {
++        Activity a = activity();
++        PadShell.Frame frame = PadShell.attach(a, PadShell.ROUTE_DEVICES, route -> { });
++
++        assertFalse(frame.isPadShell());
++        assertNull(frame.rail());
++        assertNull(frame.topbar());
++
++        FrameLayout.LayoutParams contentLp = (FrameLayout.LayoutParams) frame.content.getLayoutParams();
++        assertEquals(FrameLayout.LayoutParams.MATCH_PARENT, contentLp.width);
++        assertEquals(FrameLayout.LayoutParams.MATCH_PARENT, contentLp.height);
++        assertEquals(1, frame.root.getChildCount());
++    }
++
++    @Test
++    @Config(qualifiers = "sw600dp-w1280dp-h800dp")
++    public void railNavClickIsIdempotentForActiveRoute() {
++        Activity a = activity();
++        int[] last = {-1};
++        int[] calls = {0};
++        PadShell.Frame frame = PadShell.attach(a, PadShell.ROUTE_DEVICES, route -> {
++            last[0] = route;
++            calls[0]++;
++        });
++
++        frame.navItem(PadShell.ROUTE_DEVICES).performClick();
++        assertEquals(0, calls[0]);
++
++        frame.navItem(PadShell.ROUTE_ADMIN).performClick();
++        assertEquals(1, calls[0]);
++        assertEquals(PadShell.ROUTE_ADMIN, last[0]);
++    }
++
++    @Test
++    @Config(qualifiers = "sw600dp-w1280dp-h800dp")
++    public void setActiveRouteSelectsOnlyThatRailItem() {
++        Activity a = activity();
++        PadShell.Frame frame = PadShell.attach(a, PadShell.ROUTE_DEVICES, route -> { });
++
++        frame.setActiveRoute(PadShell.ROUTE_ADMIN);
++        assertFalse(frame.navItem(PadShell.ROUTE_DEVICES).isSelected());
++        assertFalse(frame.navItem(PadShell.ROUTE_SETTINGS).isSelected());
++        assertTrue(frame.navItem(PadShell.ROUTE_ADMIN).isSelected());
++        assertFalse(frame.navItem(PadShell.ROUTE_ACCOUNT).isSelected());
++    }
++
++    @Test
++    @Config(qualifiers = "sw600dp-w1280dp-h800dp")
++    public void setBadgeShowsCountAndHidesOnZero() {
++        Activity a = activity();
++        PadShell.Frame frame = PadShell.attach(a, PadShell.ROUTE_DEVICES, route -> { });
++
++        TextView badge = frame.badge(PadShell.ROUTE_DEVICES);
++        assertNotNull(badge);
++
++        frame.setBadge(PadShell.ROUTE_DEVICES, 3);
++        assertEquals("3", badge.getText().toString());
++        assertEquals(View.VISIBLE, badge.getVisibility());
++        assertTrue(String.valueOf(frame.navItem(PadShell.ROUTE_DEVICES).getContentDescription()).contains("设备"));
++
++        frame.setBadge(PadShell.ROUTE_DEVICES, 0);
++        assertEquals(View.GONE, badge.getVisibility());
++    }
++
++    @Test
++    @Config(qualifiers = "sw600dp-w1280dp-h800dp")
++    public void topActionsHideWhenListenerNullAndKeepLogoutLabel() {
++        Activity a = activity();
++        PadShell.Frame frame = PadShell.attach(a, PadShell.ROUTE_DEVICES, route -> { });
++        LinearLayout topbar = (LinearLayout) frame.topbar();
++        int count = topbar.getChildCount();
++        View refresh = topbar.getChildAt(count - 3);
++        View test = topbar.getChildAt(count - 2);
++        View logout = topbar.getChildAt(count - 1);
++        assertEquals(a.getString(com.limelight.R.string.pad_action_logout),
++                String.valueOf(logout.getContentDescription()));
++
++        int[] clicks = {0, 0, 0};
++        frame.setTopActions(true, v -> clicks[0]++, v -> clicks[1]++, v -> clicks[2]++);
++        assertEquals(View.VISIBLE, refresh.getVisibility());
++        assertEquals(View.VISIBLE, test.getVisibility());
++        assertEquals(View.VISIBLE, logout.getVisibility());
++        refresh.performClick();
++        test.performClick();
++        logout.performClick();
++        assertEquals(1, clicks[0]);
++        assertEquals(1, clicks[1]);
++        assertEquals(1, clicks[2]);
++
++        // 竖屏/管理首页：只保留刷新，测试服务与退出登录不渲染。
++        frame.setTopActions(false, v -> { }, null, null);
++        assertEquals(View.VISIBLE, refresh.getVisibility());
++        assertEquals(View.GONE, test.getVisibility());
++        assertEquals(View.GONE, logout.getVisibility());
++
++        // 设置页：只有 crumb + tag，动作全部不渲染。
++        frame.setTopActions(false, null, null, null);
++        assertEquals(View.GONE, refresh.getVisibility());
++        assertEquals(View.GONE, test.getVisibility());
++        assertEquals(View.GONE, logout.getVisibility());
++    }
++
++    @Test
++    @Config(qualifiers = "sw600dp-w1280dp-h800dp")
++    public void setUserFillsRailIdentityBlock() {
++        Activity a = activity();
++        PadShell.Frame frame = PadShell.attach(a, PadShell.ROUTE_DEVICES, route -> { });
++        frame.setUser("pomix", "管理员 · 2 / 3 在线", PocaTokens.TONE_OK);
++        assertTrue(containsText(frame.rail(), "pomix"));
++        assertTrue(containsText(frame.rail(), "管理员 · 2 / 3 在线"));
++    }
++
++    @Test
++    @Config(qualifiers = "sw411dp-w411dp-h891dp")
++    public void shellSettersAreSafeNoOpsOnPhone() {
++        Activity a = activity();
++        PadShell.Frame frame = PadShell.attach(a, PadShell.ROUTE_DEVICES, route -> { });
++        frame.setCrumb("设备");
++        frame.setServiceTag("服务在线", PocaTokens.TONE_OK);
++        frame.setTopCaption("1080p · 60 fps");
++        frame.setUser("pomix", "管理员", PocaTokens.TONE_OK);
++        frame.setBadge(PadShell.ROUTE_DEVICES, 3);
++        frame.setTopActions(true, null, null, null);
++        assertNull(frame.navItem(PadShell.ROUTE_DEVICES));
++        assertNull(frame.badge(PadShell.ROUTE_DEVICES));
++        assertNull(frame.topCaption());
++    }
++
++    private static boolean containsText(View root, String wanted) {
++        if (root instanceof TextView && wanted.contentEquals(((TextView) root).getText())) {
++            return true;
++        }
++        if (root instanceof android.view.ViewGroup) {
++            android.view.ViewGroup group = (android.view.ViewGroup) root;
++            for (int i = 0; i < group.getChildCount(); i++) {
++                if (containsText(group.getChildAt(i), wanted)) return true;
++            }
++        }
++        return false;
++    }
++
++    // ================= bento span =================
++
++    @Test
++    public void rowSpanProducesWeightColumnsAndGap() {
++        Context c = RuntimeEnvironment.getApplication();
++
++        LinearLayout row = PadShell.row(c);
++        assertEquals(LinearLayout.HORIZONTAL, row.getOrientation());
++        View five = new View(c);
++        View seven = new View(c);
++        assertSame(five, PadShell.span(row, five, 5));
++        PadShell.span(row, seven, 7);
++
++        LinearLayout.LayoutParams first = (LinearLayout.LayoutParams) five.getLayoutParams();
++        LinearLayout.LayoutParams second = (LinearLayout.LayoutParams) seven.getLayoutParams();
++        assertEquals(5f, first.weight, 0.0001f);
++        assertEquals(7f, second.weight, 0.0001f);
++        assertEquals(0, first.width);
++        assertEquals(0, second.width);
++        assertEquals(LinearLayout.LayoutParams.MATCH_PARENT, first.height);
++        assertEquals(LinearLayout.LayoutParams.MATCH_PARENT, second.height);
++        assertEquals(0, first.leftMargin);
++        assertEquals(px(c, PocaTokens.PAD_GAP), second.leftMargin);
++
++        LinearLayout full = PadShell.row(c);
++        View twelve = new View(c);
++        PadShell.span(full, twelve, 12);
++        assertEquals(12f, ((LinearLayout.LayoutParams) twelve.getLayoutParams()).weight, 0.0001f);
++
++        LinearLayout halves = PadShell.row(c);
++        View sixA = new View(c);
++        View sixB = new View(c);
++        PadShell.span(halves, sixA, 6);
++        PadShell.span(halves, sixB, 6);
++        assertEquals(6f, ((LinearLayout.LayoutParams) sixA.getLayoutParams()).weight, 0.0001f);
++        assertEquals(6f, ((LinearLayout.LayoutParams) sixB.getLayoutParams()).weight, 0.0001f);
++        assertEquals(px(c, PocaTokens.PAD_GAP),
++                ((LinearLayout.LayoutParams) sixB.getLayoutParams()).leftMargin);
++    }
++
++    @Test
++    public void bentoStacksRowsVertically() {
++        Context c = RuntimeEnvironment.getApplication();
++        LinearLayout bento = PadShell.bento(c);
++        assertEquals(LinearLayout.VERTICAL, bento.getOrientation());
++        bento.addView(PadShell.row(c));
++        bento.addView(PadShell.row(c));
++        assertEquals(2, bento.getChildCount());
++        assertTrue((bento.getShowDividers() & LinearLayout.SHOW_DIVIDER_MIDDLE) != 0);
++        assertNotNull(bento.getDividerDrawable());
++    }
++
++    // ================= 滚动容器 =================
++
++    @Test
++    public void scrollPadsContentAndFillsViewport() {
++        Context c = RuntimeEnvironment.getApplication();
++        View child = new View(c);
++        ScrollView scroll = (ScrollView) PadShell.scroll(child);
++        assertNotNull(scroll);
++        assertSame(child, scroll.getChildAt(0));
++        assertTrue(scroll.isFillViewport());
++        int pad = px(c, PocaTokens.PAD_CONTENT_PAD);
++        assertEquals(pad, scroll.getPaddingLeft());
++        // §1.1 内容区 padding: 0 24 24 —— 顶部不留内边距。
++        assertEquals(0, scroll.getPaddingTop());
++        assertEquals(pad, scroll.getPaddingRight());
++        assertEquals(pad, scroll.getPaddingBottom());
++    }
++
++    // ================= 触控目标 / 顶栏说明 =================
++
++    @Test
++    @Config(qualifiers = "sw600dp-w1280dp-h800dp")
++    public void touchTargetsAreAtLeast44dp() {
++        Activity a = activity();
++        PadShell.Frame frame = PadShell.attach(a, PadShell.ROUTE_DEVICES, route -> { });
++        int min = px(a, PocaTokens.TOUCH_MIN);
++
++        for (int route = PadShell.ROUTE_DEVICES; route <= PadShell.ROUTE_ACCOUNT; route++) {
++            LinearLayout.LayoutParams lp =
++                    (LinearLayout.LayoutParams) frame.navItem(route).getLayoutParams();
++            assertTrue("rail nav 行高不足 44dp: " + lp.height, lp.height >= min);
++        }
++
++        LinearLayout topbar = (LinearLayout) frame.topbar();
++        int count = topbar.getChildCount();
++        View refresh = topbar.getChildAt(count - 3);
++        View test = topbar.getChildAt(count - 2);
++        View logout = topbar.getChildAt(count - 1);
++        assertTrue(((LinearLayout.LayoutParams) refresh.getLayoutParams()).height >= min);
++        assertTrue(((LinearLayout.LayoutParams) test.getLayoutParams()).height >= min);
++        LinearLayout.LayoutParams logoutLp = (LinearLayout.LayoutParams) logout.getLayoutParams();
++        assertTrue(logoutLp.width >= min);
++        assertTrue(logoutLp.height >= min);
++    }
++
++    @Test
++    @Config(qualifiers = "sw600dp-w1280dp-h800dp")
++    public void topCaptionShowsAndHidesBetweenSpacerAndActions() {
++        Activity a = activity();
++        PadShell.Frame frame = PadShell.attach(a, PadShell.ROUTE_DEVICES, route -> { });
++        TextView caption = frame.topCaption();
++        assertNotNull(caption);
++        assertEquals(View.GONE, caption.getVisibility());
++
++        frame.setTopCaption("1080p · 60 fps · 20 Mbps");
++        assertEquals(View.VISIBLE, caption.getVisibility());
++        assertEquals("1080p · 60 fps · 20 Mbps", caption.getText().toString());
++        assertEquals(PocaTokens.TEXT_SECONDARY, caption.getCurrentTextColor());
++
++        LinearLayout topbar = (LinearLayout) frame.topbar();
++        int captionIndex = topbar.indexOfChild(caption);
++        assertTrue("caption 应在 spacer 之后", topbar.getChildAt(captionIndex - 1) instanceof android.widget.Space);
++        assertTrue("caption 应在动作按钮之前",
++                captionIndex < topbar.indexOfChild(topbar.getChildAt(topbar.getChildCount() - 3)));
++
++        frame.setTopCaption(null);
++        assertEquals(View.GONE, caption.getVisibility());
++    }
++
++    // ================= 登录两栏 =================
++
++    @Test
++    @Config(qualifiers = "sw600dp-w1280dp-h800dp")
++    public void loginSplitMeasuresFormAt440dp() {
++        Activity a = activity();
++        View brand = new View(a);
++        View form = new View(a);
++        LinearLayout split = (LinearLayout) PadShell.loginSplit(a, brand, form);
++
++        assertEquals(LinearLayout.HORIZONTAL, split.getOrientation());
++        assertEquals(px(a, 56), split.getPaddingLeft());
++        assertEquals(px(a, 24), split.getPaddingTop());
++        assertEquals(px(a, 56), split.getPaddingRight());
++        assertEquals(px(a, 40), split.getPaddingBottom());
++
++        LinearLayout.LayoutParams brandLp = (LinearLayout.LayoutParams) brand.getLayoutParams();
++        LinearLayout.LayoutParams formLp = (LinearLayout.LayoutParams) form.getLayoutParams();
++        assertEquals(1f, brandLp.weight, 0.0001f);
++        assertEquals(px(a, 48), brandLp.rightMargin);
++        assertEquals(px(a, PocaTokens.PAD_FORM_W), formLp.width);
++
++        int width = px(a, 1280);
++        split.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
++                View.MeasureSpec.makeMeasureSpec(px(a, 800), View.MeasureSpec.AT_MOST));
++        assertEquals(px(a, PocaTokens.PAD_FORM_W), form.getMeasuredWidth());
++        assertEquals(px(a, 680), brand.getMeasuredWidth());
++    }
++}

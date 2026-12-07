@@ -142,7 +142,7 @@ Windows 上检出后是 CRLF 时，脚本会把文本文件归一为 LF 再应�
 
 | 链 | 目标仓库 | 补丁 | 校验命令 |
 |---|---|---|---|
-| android | moonlight-android | `0002–0004`、`0006–0012`、`0014`、`0016`、`0019–0025`、`0027`、`0029`、`0032–0039`、`0041–0049` | `pwsh tools/verify-patch-chain.ps1 -Chain android` |
+| android | moonlight-android | `0002–0004`、`0006–0012`、`0014`、`0016`、`0019–0025`、`0027`、`0029`、`0032–0039`、`0041–0055` | `pwsh tools/verify-patch-chain.ps1 -Chain android` |
 | sunshine | Sunshine | `0001`、`0005`、`0013`、`0015`、`0017`、`0018`、`0026`、`0028`、`0030`、`0040` | `-Chain sunshine` |
 | common | moonlight-common-c | `0031` | `-Chain common` |
 

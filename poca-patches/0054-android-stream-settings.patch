@@ -1,0 +1,3823 @@
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index 4b98d5b..816c2e4 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -109,6 +109,14 @@
+             </intent-filter>
+         </activity>
+         <activity android:name=".poca.AdminPanelActivity" android:label="服务管理" android:theme="@style/PocaTheme" android:exported="false" />
++        <activity
++            android:name=".poca.PocaStreamSettingsActivity"
++            android:label="串流设置"
++            android:theme="@style/PocaTheme"
++            android:exported="false"
++            android:resizeableActivity="true"
++            android:enableOnBackInvokedCallback="true"
++            android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|fontScale|uiMode|orientation|screenSize|smallestScreenSize|layoutDirection" />
+         <activity android:name=".PcView" android:exported="false" />
+         <!-- Small hack to support launcher shortcuts without relaunching over and over again when the back button is pressed -->
+         <activity
+diff --git a/app/src/main/java/com/limelight/poca/PocaStreamSettingsActivity.java b/app/src/main/java/com/limelight/poca/PocaStreamSettingsActivity.java
+new file mode 100644
+index 0000000..4faef2b
+--- /dev/null
++++ b/app/src/main/java/com/limelight/poca/PocaStreamSettingsActivity.java
+@@ -0,0 +1,860 @@
++package com.limelight.poca;
++
++import android.app.Activity;
++import android.content.Context;
++import android.content.Intent;
++import android.os.Bundle;
++import android.preference.PreferenceManager;
++import android.view.Gravity;
++import android.view.View;
++import android.view.ViewGroup;
++import android.widget.Button;
++import android.widget.FrameLayout;
++import android.widget.ImageView;
++import android.widget.LinearLayout;
++import android.widget.ScrollView;
++import android.widget.TextView;
++import android.widget.Toast;
++
++import com.limelight.R;
++import com.limelight.poca.SettingsCatalog.Category;
++import com.limelight.preferences.PreferenceConfiguration;
++import com.limelight.utils.UiHelper;
++
++import java.util.ArrayList;
++import java.util.EnumMap;
++import java.util.LinkedHashMap;
++import java.util.List;
++import java.util.Map;
++
++/**
++ * 串流设置（Bento 重实现）。替换原生 {@link com.limelight.preferences.StreamSettings} 的视图层：
++ * preference key / 默认值 / 依赖 / 能力剔除 / 副作用全部走 {@link SettingsCatalog}，本类只负责渲染与
++ * 分类切换。
++ *
++ * <p>布局：
++ * <ul>
++ *   <li>宽屏平板（≥900dp，{@link PadShell#isWide}）：rail + 顶栏（{@link PadShell#attach}）+ 内容区
++ *       左侧 184dp 分类 subnav + 右侧 12 列 bento pane。</li>
++ *   <li>竖屏平板（≥600dp）：rail + 顶栏 + 顶部横向 chips + 单列卡片。</li>
++ *   <li>手机（&lt;600dp）：标题行 + 横向 chips + 单列卡片。</li>
++ * </ul>
++ * 分类切换只替换 pane 内容（180ms 淡入 + 6dp 上移，尊重系统动画缩放），不压栈、不弹层。
++ */
++public class PocaStreamSettingsActivity extends Activity {
++
++    /** 当前能力快照；单测子类覆盖 {@link #detectCapabilities()} 注入 stub。 */
++    SettingsCatalog.Capabilities caps;
++    SettingsCatalog.State state;
++    PadShell.Frame shell;
++    Category currentCategory = Category.VIDEO;
++
++    LinearLayout paneContent;
++    LinearLayout subnavBox;
++    LinearLayout chipsBox;
++    ScrollView paneScroll;
++
++    private final List<SettingsViews.SwitchRow> switchRows = new ArrayList<>();
++    private final Map<String, View> depGroups = new LinkedHashMap<>();
++    private final Map<String, SettingsViews.OptRow> optRows = new LinkedHashMap<>();
++    private final List<TrailingRef> trailingRefs = new ArrayList<>();
++    private final Map<Category, CategoryNav> subnav = new EnumMap<>(Category.class);
++    private final Map<Category, ChipNav> chips = new EnumMap<>(Category.class);
++    private boolean wide;
++
++    /** 分类在 subnav 中的可视状态（图标/文字/计数）。 */
++    private static final class CategoryNav {
++        LinearLayout row;
++        ImageView icon;
++        TextView label;
++        TextView badge;
++        String iconName;
++    }
++
++    private static final class ChipNav {
++        TextView chip;
++        TextView label;
++    }
++
++    /** 卡头右侧动态值/状态词；开关变化时原地刷新，不重建整页。 */
++    private static final class TrailingRef {
++        final TextView view;
++        final SettingsCatalog.Trailing kind;
++        final String key;
++
++        TrailingRef(TextView view, SettingsCatalog.Trailing kind, String key) {
++            this.view = view;
++            this.kind = kind;
++            this.key = key;
++        }
++    }
++
++    public static Intent intent(Context context) {
++        return new Intent(context, PocaStreamSettingsActivity.class);
++    }
++
++    @Override
++    protected void onCreate(Bundle savedInstanceState) {
++        super.onCreate(savedInstanceState);
++        try {
++            UiHelper.setLocale(this);
++        } catch (Throwable ignored) {
++            // 非 Android 运行时（Robolectric）或 native 库缺失时跳过语言应用；真实设备上不会发生。
++        }
++        // 与 PreferenceFragment 的默认值落盘路径一致：首启/新增项会让界面读到与 StreamSettings 相同的默认值。
++        try {
++            PreferenceManager.setDefaultValues(this, R.xml.preferences, false);
++        } catch (Throwable ignored) {
++            // 资源异常时继续（读侧还有 key 级默认值兜底）。
++        }
++        // 迁移 legacy resolution / 51 声道 / 小图标默认值，并写回统一格式。
++        try {
++            PreferenceConfiguration.readPreferences(this);
++        } catch (Throwable ignored) {
++            // 依赖 native 的读取失败时按 key 级默认值展示。
++        }
++
++        PocaTokens.applyLightSystemBars(this);
++        caps = detectCapabilities();
++        state = new SettingsCatalog.State(this, caps);
++        SettingsCatalog.normalizeCulledValues(state);
++        if (!currentCategory.isVisible(caps) || state.categories().isEmpty()) {
++            currentCategory = state.categories().isEmpty() ? Category.VIDEO : state.categories().get(0);
++        }
++        buildLayout();
++        showCategory(currentCategory, false);
++    }
++
++    /** 供单测注入能力 stub；默认按真实设备探测。 */
++    protected SettingsCatalog.Capabilities detectCapabilities() {
++        return SettingsCatalog.Capabilities.detect(this);
++    }
++
++    private int dp(float value) {
++        return PocaTokens.px(this, value);
++    }
++
++    private String str(int res) {
++        return getString(res);
++    }
++
++    // ================= 外壳 =================
++
++    private void buildLayout() {
++        subnav.clear();
++        chips.clear();
++        wide = PadShell.isPad(this) && PadShell.isWide(this);
++        if (PadShell.isPad(this)) {
++            shell = PadShell.attach(this, PadShell.ROUTE_SETTINGS, this::openRoute);
++            shell.setActiveRoute(PadShell.ROUTE_SETTINGS);
++            shell.setCrumb(str(R.string.ss_title));
++            shell.setServiceTag(str(R.string.ss_auto_save), PocaTokens.TONE_INFO);
++            shell.setTopActions(false, null, null, null);
++            applyRailIdentity();
++            if (wide) {
++                buildWide();
++            } else {
++                buildStacked(true);
++            }
++        } else {
++            buildStacked(false);
++        }
++    }
++
++    /** rail 底部身份块：账号名 + 当前服务；没有账号数据时显示 —。 */
++    private void applyRailIdentity() {
++        try {
++            android.content.SharedPreferences account =
++                    getSharedPreferences("poca_account", MODE_PRIVATE);
++            String user = account.getString("user", "");
++            String server = account.getString("server", "");
++            String host = server == null ? "" : server.replaceFirst("^[a-zA-Z]+://", "");
++            while (host.endsWith("/")) host = host.substring(0, host.length() - 1);
++            shell.setUser(user == null || user.isEmpty() ? "—" : user,
++                    host.isEmpty() ? str(R.string.ss_title) : host, PocaTokens.TONE_IDLE);
++        } catch (Throwable ignored) {
++            // 身份信息只是外壳装饰，读取失败不影响设置页。
++        }
++    }
++
++    /** rail 路由：设置页只有「串流设置」自身；其余转交主控端既定入口（带路由 extra，避免落错路由）。 */
++    private void openRoute(int route) {
++        switch (route) {
++            case PadShell.ROUTE_DEVICES:
++                startActivity(accountIntent(PadShell.ROUTE_DEVICES));
++                break;
++            case PadShell.ROUTE_ACCOUNT:
++                startActivity(accountIntent(PadShell.ROUTE_ACCOUNT));
++                break;
++            case PadShell.ROUTE_ADMIN:
++                startActivity(new Intent(this, AdminPanelActivity.class));
++                break;
++            default:
++                break;
++        }
++    }
++
++    /** AccountActivity 是设备/账号两个本地路由的宿主，必须通过 EXTRA_ROUTE 指路（pad 生效）。 */
++    private Intent accountIntent(int route) {
++        Intent intent = new Intent(this, AccountActivity.class);
++        intent.putExtra(PadShell.EXTRA_ROUTE, route);
++        return intent;
++    }
++
++    /** 顶栏当前生效值 caption（分辨率 · 帧率 · 码率，单位按 UI-SPEC §9.1）。 */
++    private void updateTopCaption() {
++        if (shell == null || !wide) return;
++        shell.setTopCaption(profileSummary());
++    }
++
++    /** 当前 profile 摘要：`720p · 60 fps · 10 Mbps`（pad 顶栏/视觉走查用）。 */
++    private CharSequence profileSummary() {
++        SettingsCatalog.Item resolutionItem = SettingsCatalog.item(SettingsCatalog.RESOLUTION);
++        SettingsCatalog.Option selected = state.selectedOption(resolutionItem);
++        CharSequence resolution = selected != null ? selected.label
++                : state.resolutionSummary(state.stringValue(resolutionItem));
++        int fps = 60;
++        try {
++            fps = Integer.parseInt(state.stringValue(SettingsCatalog.item(SettingsCatalog.FPS)));
++        } catch (RuntimeException ignored) {
++            // 非法值按默认 60 fps 展示。
++        }
++        int bitrate = state.intValue(SettingsCatalog.item(SettingsCatalog.BITRATE));
++        return resolution + " · " + SettingsCatalog.formatFps(this, fps) + " · "
++                + SettingsCatalog.formatBitrate(this, bitrate);
++    }
++
++    /** 宽屏：subnav 184dp + 12 列 bento pane（沿用 PadShell 的 rail/顶栏）。 */
++    private void buildWide() {
++        LinearLayout root = new LinearLayout(this);
++        root.setOrientation(LinearLayout.HORIZONTAL);
++        root.setTag("settings-content");
++        root.setPadding(dp(PocaTokens.PAD_CONTENT_PAD), dp(PocaTokens.PAD_CONTENT_PAD),
++                dp(PocaTokens.PAD_CONTENT_PAD), 0);
++        shell.content.addView(root, new FrameLayout.LayoutParams(
++                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
++
++        subnavBox = PocaUi.column(this);
++        subnavBox.setTag("settings-subnav");
++        subnavBox.setPadding(dp(8), dp(8), dp(8), dp(8));
++        buildSubnavRows();
++        ScrollView subnavScroll = SettingsViews.scroll(this);
++        subnavScroll.setBackgroundColor(PocaTokens.SURFACE_CANVAS);
++        subnavScroll.addView(subnavBox, new FrameLayout.LayoutParams(
++                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
++        root.addView(subnavScroll, new LinearLayout.LayoutParams(
++                dp(184), LinearLayout.LayoutParams.MATCH_PARENT));
++
++        paneScroll = SettingsViews.scroll(this);
++        paneScroll.setTag("settings-pane-scroll");
++        paneContent = PadShell.bento(this);
++        paneContent.setTag("settings-pane");
++        paneContent.setPadding(0, 0, 0, dp(PocaTokens.PAD_CONTENT_PAD));
++        paneScroll.addView(paneContent, new FrameLayout.LayoutParams(
++                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
++        LinearLayout.LayoutParams paneLp = new LinearLayout.LayoutParams(
++                0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
++        paneLp.leftMargin = dp(PocaTokens.PAD_GAP);
++        root.addView(paneScroll, paneLp);
++    }
++
++    /** 竖屏平板 / 手机：顶部横向 chips + 单列卡片。 */
++    private void buildStacked(boolean pad) {
++        int side = pad ? PocaTokens.PAD_CONTENT_PAD : PocaTokens.SPACE_4;
++        LinearLayout root = PocaUi.column(this);
++        root.setTag("settings-content");
++        root.setBackgroundColor(PocaTokens.SURFACE_CANVAS);
++
++        if (!pad) {
++            LinearLayout titleRow = PocaUi.row(this);
++            titleRow.setGravity(Gravity.CENTER_VERTICAL);
++            titleRow.setPadding(dp(side), dp(PocaTokens.SPACE_4), dp(side), dp(PocaTokens.SPACE_2));
++            titleRow.addView(PocaUi.title(this, str(R.string.ss_title)),
++                    new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
++            titleRow.addView(PocaUi.tag(this, str(R.string.ss_auto_save), PocaTokens.TONE_INFO));
++            root.addView(titleRow, new LinearLayout.LayoutParams(
++                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
++        }
++
++        chipsBox = PocaUi.row(this);
++        chipsBox.setTag("settings-chips");
++        chipsBox.setBackground(PocaTokens.fill(this, PocaTokens.SURFACE_SUNKEN, PocaTokens.RADIUS_CONTROL));
++        chipsBox.setPadding(dp(3), dp(3), dp(3), dp(3));
++        buildChips();
++        LinearLayout chipsWrap = PocaUi.column(this);
++        chipsWrap.setPadding(dp(side), pad ? dp(PocaTokens.SPACE_3) : dp(PocaTokens.SPACE_2),
++                dp(side), dp(PocaTokens.SPACE_2));
++        chipsWrap.addView(SettingsViews.chipsScroll(this, chipsBox),
++                new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
++                        LinearLayout.LayoutParams.WRAP_CONTENT));
++        root.addView(chipsWrap, new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
++
++        paneScroll = SettingsViews.scroll(this);
++        paneScroll.setTag("settings-pane-scroll");
++        paneScroll.setPadding(dp(side), 0, dp(side), 0);
++        paneContent = PadShell.bento(this);
++        paneContent.setTag("settings-pane");
++        paneContent.setPadding(0, 0, 0, dp(PocaTokens.SPACE_6));
++        paneScroll.addView(paneContent, new FrameLayout.LayoutParams(
++                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
++        root.addView(paneScroll, new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
++
++        if (shell != null) {
++            shell.content.addView(root, new FrameLayout.LayoutParams(
++                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
++        } else {
++            setContentView(root);
++            PocaTokens.applySystemBarInsets(root);
++        }
++    }
++
++    // ================= 分类导航 =================
++
++    private void buildSubnavRows() {
++        TextView group = PocaUi.text(this, str(R.string.ss_nav_group),
++                PocaTokens.TYPE_TINY, PocaTokens.TEXT_MUTED, false);
++        group.setLetterSpacing(0.04f);
++        group.setPadding(dp(10), 0, dp(10), 0);
++        LinearLayout.LayoutParams groupLp = new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++        groupLp.topMargin = dp(PocaTokens.SPACE_3);
++        groupLp.bottomMargin = dp(6);
++        subnavBox.addView(group, groupLp);
++
++        for (SettingsCatalog.Category category : state.categories()) {
++            CategoryNav nav = new CategoryNav();
++            nav.iconName = category.icon;
++            LinearLayout row = PocaUi.row(this);
++            // 命中区 ≥44dp（设计视觉 40；Android 触控档按 pad-design-spec §1.2 补到 44）。
++            row.setMinimumHeight(dp(PocaTokens.TOUCH_MIN));
++            row.setPadding(dp(10), 0, dp(10), 0);
++            row.setClickable(true);
++            row.setFocusable(true);
++            row.setTag("subnav:" + category.name());
++            nav.row = row;
++
++            nav.icon = PocaUi.iconView(this, category.icon, 18, PocaTokens.TEXT_SECONDARY);
++            nav.icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
++            LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(18), dp(18));
++            iconLp.rightMargin = dp(10);
++            row.addView(nav.icon, iconLp);
++
++            nav.label = PocaUi.text(this, str(category.titleRes),
++                    PocaTokens.TYPE_BODY, PocaTokens.TEXT_SECONDARY, false);
++            row.addView(nav.label, new LinearLayout.LayoutParams(
++                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
++
++            nav.badge = PocaUi.text(this, String.valueOf(state.count(category)),
++                    PocaTokens.TYPE_TINY, PocaTokens.TEXT_MUTED, false);
++            nav.badge.setGravity(Gravity.END);
++            PocaTokens.tabular(nav.badge);
++            nav.badge.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
++            row.addView(nav.badge, new LinearLayout.LayoutParams(
++                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
++
++            final Category target = category;
++            row.setOnClickListener(v -> switchCategory(target));
++            row.setContentDescription(getString(R.string.ss_a11y_category_fmt,
++                    str(category.titleRes), state.count(category)));
++            subnav.put(category, nav);
++
++            LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
++                    LinearLayout.LayoutParams.MATCH_PARENT, dp(PocaTokens.TOUCH_MIN));
++            rowLp.topMargin = dp(2);
++            subnavBox.addView(row, rowLp);
++        }
++    }
++
++    private void buildChips() {
++        for (SettingsCatalog.Category category : state.categories()) {
++            ChipNav nav = new ChipNav();
++            TextView chip = PocaUi.text(this, str(category.titleRes),
++                    PocaTokens.TYPE_BODY, PocaTokens.TEXT_SECONDARY, false);
++            chip.setGravity(Gravity.CENTER);
++            chip.setMinHeight(dp(PocaTokens.TOUCH_MIN)); // 命中区 ≥44
++            chip.setPadding(dp(PocaTokens.SPACE_3), 0, dp(PocaTokens.SPACE_3), 0);
++            chip.setClickable(true);
++            chip.setFocusable(true);
++            chip.setTag("chip:" + category.name());
++            nav.chip = chip;
++            nav.label = chip;
++            chip.setContentDescription(getString(R.string.ss_a11y_category_fmt,
++                    str(category.titleRes), state.count(category)));
++            final Category target = category;
++            chip.setOnClickListener(v -> switchCategory(target));
++            chips.put(category, nav);
++            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
++                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++            if (chipsBox.getChildCount() > 0) lp.leftMargin = dp(2);
++            chipsBox.addView(chip, lp);
++        }
++    }
++
++    /** 分类切换（点击 subnav/chips 走这里）；内容区只替换不压栈。 */
++    void switchCategory(SettingsCatalog.Category category) {
++        if (category == currentCategory && paneContent != null && paneContent.getChildCount() > 0) {
++            return;
++        }
++        currentCategory = category;
++        showCategory(category, true);
++    }
++
++    private void showCategory(SettingsCatalog.Category category, boolean animate) {
++        paintCategorySelection();
++        rebuildPane(animate);
++        if (shell != null) {
++            // 宽屏 crumb = 串流设置 · <当前分类>；竖屏平板只留「串流设置」。
++            shell.setCrumb(wide ? str(R.string.ss_title) + " · " + str(category.titleRes)
++                    : str(R.string.ss_title));
++            updateTopCaption();
++        }
++    }
++
++    private void paintCategorySelection() {
++        for (Map.Entry<SettingsCatalog.Category, CategoryNav> entry : subnav.entrySet()) {
++            boolean active = entry.getKey() == currentCategory;
++            CategoryNav nav = entry.getValue();
++            nav.row.setSelected(active);
++            if (active) {
++                nav.row.setBackground(PocaTokens.fill(this, PocaTokens.SURFACE_CARD,
++                        PocaTokens.RADIUS_CONTROL));
++                if (android.os.Build.VERSION.SDK_INT >= 21) nav.row.setElevation(dp(1));
++                PocaUi.iconInto(nav.icon, this, nav.iconName, 18, PocaTokens.WATER_6);
++                nav.label.setTextColor(PocaTokens.WATER_6);
++                nav.label.setTypeface(android.graphics.Typeface.create(
++                        PocaTokens.FONT_SANS_MEDIUM, android.graphics.Typeface.NORMAL));
++                nav.badge.setTextColor(PocaTokens.WATER_6);
++            } else {
++                nav.row.setBackground(PocaTokens.ripple(this,
++                        SettingsViews.transparentRound(this, PocaTokens.RADIUS_CONTROL), SettingsViews.rippleColor()));
++                if (android.os.Build.VERSION.SDK_INT >= 21) nav.row.setElevation(0);
++                PocaUi.iconInto(nav.icon, this, nav.iconName, 18, PocaTokens.TEXT_SECONDARY);
++                nav.label.setTextColor(PocaTokens.TEXT_SECONDARY);
++                nav.label.setTypeface(android.graphics.Typeface.create(
++                        PocaTokens.FONT_SANS, android.graphics.Typeface.NORMAL));
++                nav.badge.setTextColor(PocaTokens.TEXT_MUTED);
++            }
++            if (android.os.Build.VERSION.SDK_INT >= 30) {
++                nav.row.setStateDescription(active ? "当前分类" : "");
++            }
++        }
++        for (Map.Entry<SettingsCatalog.Category, ChipNav> entry : chips.entrySet()) {
++            boolean active = entry.getKey() == currentCategory;
++            ChipNav nav = entry.getValue();
++            nav.chip.setSelected(active);
++            if (active) {
++                nav.chip.setBackground(PocaTokens.fill(this, PocaTokens.SURFACE_CARD, 7));
++                nav.chip.setTextColor(PocaTokens.WATER_6);
++                nav.chip.setTypeface(android.graphics.Typeface.create(
++                        PocaTokens.FONT_SANS_MEDIUM, android.graphics.Typeface.NORMAL));
++                if (android.os.Build.VERSION.SDK_INT >= 21) nav.chip.setElevation(dp(1));
++            } else {
++                nav.chip.setBackground(PocaTokens.ripple(this,
++                        SettingsViews.transparentRound(this, 7), SettingsViews.rippleColor()));
++                nav.chip.setTextColor(PocaTokens.TEXT_SECONDARY);
++                nav.chip.setTypeface(android.graphics.Typeface.create(
++                        PocaTokens.FONT_SANS, android.graphics.Typeface.NORMAL));
++                if (android.os.Build.VERSION.SDK_INT >= 21) nav.chip.setElevation(0);
++            }
++        }
++    }
++
++    // ================= pane 内容 =================
++
++    private void rebuildPane(boolean animate) {
++        if (paneContent == null) return;
++        paneContent.removeAllViews();
++        switchRows.clear();
++        depGroups.clear();
++        optRows.clear();
++        trailingRefs.clear();
++
++        List<SettingsCatalog.Card> cards = SettingsCatalog.cards(currentCategory);
++        if (wide) {
++            LinearLayout row = null;
++            int used = 0;
++            for (SettingsCatalog.Card card : cards) {
++                View cardView = buildCard(card);
++                if (row == null || used + card.span > PocaTokens.PAD_GRID_COLS) {
++                    row = PadShell.row(this);
++                    paneContent.addView(row, new LinearLayout.LayoutParams(
++                            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
++                    used = 0;
++                }
++                PadShell.span(row, cardView, card.span);
++                used += card.span;
++            }
++        } else {
++            for (SettingsCatalog.Card card : cards) {
++                View cardView = buildCard(card);
++                paneContent.addView(cardView, new LinearLayout.LayoutParams(
++                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
++            }
++        }
++        if (animate) SettingsViews.riseIn(paneContent);
++        updateTopCaption();
++    }
++
++    private View buildCard(SettingsCatalog.Card card) {
++        LinearLayout cardView = PocaUi.card(this);
++        cardView.setTag("card:" + currentCategory.name());
++        for (int s = 0; s < card.sections.length; s++) {
++            SettingsCatalog.Section section = card.sections[s];
++            boolean firstSection = s == 0;
++            View trailing = buildTrailing(section);
++            if (section.headRes != 0) {
++                LinearLayout head = SettingsViews.sectionHead(this, str(section.headRes),
++                        trailing == null ? new View[0] : new View[]{trailing});
++                LinearLayout.LayoutParams headLp = new LinearLayout.LayoutParams(
++                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++                headLp.topMargin = firstSection ? 0 : dp(PocaTokens.SPACE_4);
++                headLp.bottomMargin = dp(4);
++                cardView.addView(head, headLp);
++            }
++            buildSectionItems(cardView, section, section.headRes != 0);
++        }
++        return cardView;
++    }
++
++    private void buildSectionItems(LinearLayout container, SettingsCatalog.Section section,
++                                   boolean suppressFirstSegHead) {
++        View dep = null;
++        String depParent = null;
++        boolean lastWasSwitch = false;
++        for (int i = 0; i < section.keys.length; i++) {
++            SettingsCatalog.Item item = SettingsCatalog.item(section.keys[i]);
++            if (item == null || !state.isVisible(item)) continue;
++            boolean first = i == 0;
++            boolean suppressHead = first && suppressFirstSegHead
++                    && (item.control == SettingsCatalog.Control.SEG
++                    || item.control == SettingsCatalog.Control.OPT_LIST);
++            boolean inDep = item.dependsOn != null;
++            if (inDep && (dep == null || !item.dependsOn.equals(depParent))) {
++                dep = SettingsViews.depGroup(this);
++                dep.setTag("dep:" + item.dependsOn);
++                LinearLayout.LayoutParams depLp = new LinearLayout.LayoutParams(
++                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++                depLp.leftMargin = dp(10);
++                depLp.topMargin = dp(4);
++                container.addView(dep, depLp);
++                depParent = item.dependsOn;
++                lastWasSwitch = false;
++                depGroups.put(depParent, dep);
++            }
++            LinearLayout target = inDep ? (LinearLayout) dep : container;
++            boolean isSwitch = item.control == SettingsCatalog.Control.SWITCH;
++            if (isSwitch && lastWasSwitch) {
++                target.addView(SettingsViews.hairline(this),
++                        new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
++            }
++            buildItemView(item, suppressHead, target);
++            lastWasSwitch = isSwitch;
++            if (!inDep) {
++                dep = null;
++                depParent = null;
++            }
++        }
++        if (dep != null) SettingsViews.setDepEnabled(dep, state.bool(depParent));
++    }
++
++    private static boolean isSwitchRow(View view) {
++        return view instanceof SettingsViews.SwitchRow;
++    }
++
++    /** 构建单项；返回的 View 已加入 parent。 */
++    private View buildItemView(SettingsCatalog.Item item, boolean suppressSegHead, LinearLayout parent) {
++        View row;
++        switch (item.control) {
++            case SWITCH:
++                row = buildSwitch(item);
++                break;
++            case SLIDER:
++                row = buildSlider(item);
++                break;
++            case SEG:
++                row = buildSeg(item, suppressSegHead);
++                break;
++            case OPT_LIST:
++            case ACTION:
++                row = buildOpt(item);
++                break;
++            default:
++                row = new View(this);
++                break;
++        }
++        if (row.getTag() == null) row.setTag("row:" + item.key);
++        parent.addView(row, new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
++        return row;
++    }
++
++    private View buildSwitch(SettingsCatalog.Item item) {
++        boolean checked = state.bool(item);
++        // 依赖组内的可用性由 depGroup 统一控制，行本身只在能力禁用时置灰（如 HDR）。
++        boolean enabled = item.dependsOn != null || state.isEnabled(item);
++        CharSequence tag = state.disabledTag(item);
++        int tone = PocaTokens.TONE_IDLE;
++        if (tag == null && item.experimental) {
++            tag = str(R.string.ss_tag_experimental);
++        }
++        final String key = item.key;
++        SettingsViews.SwitchRow row = SettingsViews.switchRow(this, str(item.titleRes),
++                checked, tag, tone, enabled, (r, value) -> onSwitchChanged(key, value));
++        switchRows.add(row);
++        return row;
++    }
++
++    private View buildSlider(SettingsCatalog.Item item) {
++        final String key = item.key;
++        SettingsViews.SliderRow row = new SettingsViews.SliderRow(this, str(item.titleRes), key,
++                state.intValue(item), item.sliderMin, item.sliderMax, item.sliderStep,
++                (r, value) -> {
++                    SettingsCatalog.writeInt(state.prefs, key, value);
++                    if (SettingsCatalog.BITRATE.equals(key)) updateTopCaption();
++                });
++        boolean enabled = item.dependsOn != null || state.isEnabled(item);
++        if (!enabled) row.setRowEnabled(false);
++        row.setTag("slider:" + key);
++        return row;
++    }
++
++    private View buildSeg(SettingsCatalog.Item item, boolean suppressHead) {
++        LinearLayout column = PocaUi.column(this);
++        if (!suppressHead) {
++            column.addView(SettingsViews.sectionHead(this, str(item.titleRes)),
++                    new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
++                            LinearLayout.LayoutParams.WRAP_CONTENT));
++        }
++        List<SettingsCatalog.Option> options = state.options(item);
++        final String key = item.key;
++        String selected = state.stringValue(item);
++        LinearLayout track = SettingsViews.seg(this, options, selected, option -> {
++            if (SettingsCatalog.FPS.equals(key)) {
++                pickFps(key, option.value);
++            } else {
++                SettingsCatalog.writeString(state.prefs, key, option.value);
++                refreshTrailing();
++                rebuildPane(false);
++            }
++        });
++        LinearLayout.LayoutParams trackLp = new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++        if (!suppressHead) trackLp.topMargin = dp(PocaTokens.SPACE_2);
++        column.addView(track, trackLp);
++        return column;
++    }
++
++    private View buildOpt(SettingsCatalog.Item item) {
++        boolean resetAction = SettingsCatalog.KEY_RESET_OSC.equals(item.key);
++        String iconName = resetAction ? PocaIcons.REFRESH
++                : SettingsCatalog.RESOLUTION.equals(item.key) ? PocaIcons.CHEV_D : PocaIcons.CHEV_D;
++        CharSequence valueText = resetAction ? str(R.string.ss_default_value) : state.valueText(item);
++        SettingsViews.OptRow row = SettingsViews.optRow(this, str(item.titleRes), valueText, iconName);
++        optRows.put(item.key, row);
++        if (resetAction) {
++            row.setHeaderAction(this::confirmResetOsc);
++            return row;
++        }
++        if (SettingsCatalog.RESOLUTION.equals(item.key)) {
++            row.bindOptions(state.options(item), state.stringValue(item), (r, option) -> {
++                if (isNativeResolution(option.value)) {
++                    showNativeResolutionConfirm(r, option);
++                } else {
++                    applyResolution(option.value);
++                }
++            });
++        } else if (SettingsCatalog.LANGUAGE.equals(item.key)) {
++            row.setVisibleLimit(8);
++            row.bindOptions(state.options(item), state.stringValue(item), (r, option) -> {
++                SettingsCatalog.writeString(state.prefs, SettingsCatalog.LANGUAGE, option.value);
++                applyLanguageChange();
++            });
++        }
++        return row;
++    }
++
++    // 避免 switch 里引用静态导入的混淆：FPS key 常量集中在一个方法里。
++    private static String SETTINGS_FPS() {
++        return SettingsCatalog.FPS;
++    }
++
++    // ================= 卡头右侧信息 =================
++
++    private View buildTrailing(SettingsCatalog.Section section) {
++        if (section.trailing == SettingsCatalog.Trailing.NONE) return null;
++        switch (section.trailing) {
++            case VALUE: {
++                SettingsCatalog.Item item = SettingsCatalog.item(section.trailingKey);
++                if (item == null) return null;
++                TextView view = SettingsViews.monoValue(this, state.trailingValue(item));
++                return view;
++            }
++            case SWITCH_TAG: {
++                SettingsCatalog.Item item = SettingsCatalog.item(section.trailingKey);
++                if (item == null) return null;
++                TextView tag = SettingsViews.tag(this, state.switchTag(item),
++                        state.bool(item) ? PocaTokens.TONE_OK : PocaTokens.TONE_IDLE);
++                trailingRefs.add(new TrailingRef(tag, SettingsCatalog.Trailing.SWITCH_TAG,
++                        section.trailingKey));
++                return tag;
++            }
++            case EXPERIMENTAL:
++                return SettingsViews.tag(this, str(R.string.ss_tag_experimental), PocaTokens.TONE_IDLE);
++            case FPS_LOCK: {
++                TextView tag = SettingsViews.tag(this, state.fpsLockTag(), PocaTokens.TONE_IDLE);
++                trailingRefs.add(new TrailingRef(tag, SettingsCatalog.Trailing.FPS_LOCK, null));
++                return tag;
++            }
++            case STATIC_TEXT:
++                return SettingsViews.caption(this, str(section.trailingTextRes));
++            default:
++                return null;
++        }
++    }
++
++    /** 原地刷新卡头动态值/状态词（开关变化时调用，不重建整页）。 */
++    private void refreshTrailing() {
++        for (TrailingRef ref : trailingRefs) {
++            if (ref.kind == SettingsCatalog.Trailing.SWITCH_TAG) {
++                SettingsCatalog.Item item = SettingsCatalog.item(ref.key);
++                if (item == null) continue;
++                ref.view.setText(state.switchTag(item));
++                ref.view.setBackground(PocaTokens.fill(this,
++                        state.bool(item) ? PocaTokens.SIGNAL_OK_BG : PocaTokens.SIGNAL_IDLE_BG,
++                        PocaTokens.RADIUS_CHIP));
++                ref.view.setTextColor(state.bool(item)
++                        ? PocaTokens.SIGNAL_OK : PocaTokens.TEXT_SECONDARY);
++            } else if (ref.kind == SettingsCatalog.Trailing.FPS_LOCK) {
++                ref.view.setText(state.fpsLockTag());
++            }
++        }
++    }
++
++    // ================= 交互 =================
++
++    private void onSwitchChanged(String key, boolean value) {
++        SettingsCatalog.writeBool(state.prefs, key, value);
++        refreshDependencyGroups();
++        refreshTrailing();
++        if (SettingsCatalog.UNLOCK_FPS.equals(key)) {
++            // 与现状一致：变更后延迟重载页面，让 90/120 帧的可用性刷新。
++            caps.unlockFps = value;
++            paneContent.postDelayed(() -> {
++                if (!isFinishing() && !isDestroyed()) {
++                    rebuildPane(true);
++                    repaintBadges();
++                }
++            }, 500);
++        }
++    }
++
++    private void refreshDependencyGroups() {
++        for (Map.Entry<String, View> entry : depGroups.entrySet()) {
++            SettingsViews.setDepEnabled(entry.getValue(), state.bool(entry.getKey()));
++        }
++    }
++
++    private void repaintBadges() {
++        for (Map.Entry<SettingsCatalog.Category, CategoryNav> entry : subnav.entrySet()) {
++            entry.getValue().badge.setText(String.valueOf(state.count(entry.getKey())));
++        }
++    }
++
++    private boolean isNativeResolution(String value) {
++        String[] base = getResources().getStringArray(R.array.resolution_values);
++        for (String candidate : base) {
++            if (candidate.equals(value)) return false;
++        }
++        return true;
++    }
++
++    private void applyResolution(String value) {
++        SettingsCatalog.writeString(state.prefs, SettingsCatalog.RESOLUTION, value);
++        SettingsCatalog.applyChoiceSideEffect(this, state.prefs, SettingsCatalog.RESOLUTION, value);
++        rebuildPane(false);
++    }
++
++    private void showNativeResolutionConfirm(SettingsViews.OptRow row, SettingsCatalog.Option option) {
++        LinearLayout box = row.confirmArea();
++        box.removeAllViews();
++        String message = getString(R.string.ss_confirm_native_res_fmt,
++                state.resolutionSummary(option.value));
++        LinearLayout bar = SettingsViews.confirm(this, PocaTokens.TONE_WARN, message,
++                str(R.string.ss_cancel), str(R.string.ss_confirm), PocaTokens.PRIMARY,
++                () -> box.removeAllViews(),
++                () -> {
++                    box.removeAllViews();
++                    applyResolution(option.value);
++                });
++        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++        lp.topMargin = dp(PocaTokens.SPACE_2);
++        box.addView(bar, lp);
++    }
++
++    private void pickFps(String key, String value) {
++        SettingsCatalog.writeString(state.prefs, key, value);
++        SettingsCatalog.applyChoiceSideEffect(this, state.prefs, key, value);
++        rebuildPane(false);
++    }
++
++    private void confirmResetOsc() {
++        SettingsViews.OptRow row = optRows.get(SettingsCatalog.KEY_RESET_OSC);
++        if (row == null) return;
++        LinearLayout box = row.confirmArea();
++        box.removeAllViews();
++        LinearLayout bar = SettingsViews.confirm(this, PocaTokens.TONE_DANGER,
++                str(R.string.ss_confirm_reset), str(R.string.ss_cancel), str(R.string.ss_reset),
++                PocaTokens.DANGER,
++                () -> box.removeAllViews(),
++                () -> {
++                    box.removeAllViews();
++                    try {
++                        SettingsCatalog.resetOnScreenControlsLayout(this);
++                        Toast.makeText(this, R.string.toast_reset_osc_success, Toast.LENGTH_SHORT).show();
++                    } catch (Throwable t) {
++                        Toast.makeText(this, R.string.toast_reset_osc_success, Toast.LENGTH_SHORT).show();
++                    }
++                });
++        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++        lp.topMargin = dp(PocaTokens.SPACE_2);
++        box.addView(bar, lp);
++    }
++
++    /** 语言切换：按现状应用（<13 重启主控页；13+ 交给系统 app locale）。 */
++    private void applyLanguageChange() {
++        UiHelper.setLocale(this);
++        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU) {
++            // 语言变更按原生行为重启主控页；显式落到设备路由（主控端默认首页）。
++            Intent intent = accountIntent(PadShell.ROUTE_DEVICES);
++            intent.setFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK | Intent.FLAG_ACTIVITY_NEW_TASK);
++            startActivity(intent, null);
++            finish();
++        } else {
++            recreate();
++        }
++    }
++
++    /**
++     * 宽高断点变化（横竖屏切换 / 多窗口拉伸）时重建外壳与 pane 布局：
++     * 宽屏三栏 ↔ 顶部 chips + 单列，分类与偏好值保持不变。
++     */
++    @Override
++    public void onConfigurationChanged(android.content.res.Configuration newConfig) {
++        super.onConfigurationChanged(newConfig);
++        boolean nowWide = PadShell.isPad(this) && PadShell.isWide(this);
++        boolean nowPad = PadShell.isPad(this);
++        if (nowWide != wide || (shell != null) != nowPad) {
++            buildLayout();
++            showCategory(currentCategory, false);
++        }
++    }
++
++    @Override
++    public void onBackPressed() {
++        finish();
++    }
++}
+diff --git a/app/src/main/java/com/limelight/poca/SettingsCatalog.java b/app/src/main/java/com/limelight/poca/SettingsCatalog.java
+new file mode 100644
+index 0000000..f0b186f
+--- /dev/null
++++ b/app/src/main/java/com/limelight/poca/SettingsCatalog.java
+@@ -0,0 +1,1092 @@
++package com.limelight.poca;
++
++import android.content.Context;
++import android.content.SharedPreferences;
++import android.content.pm.PackageManager;
++import android.media.MediaCodecInfo;
++import android.os.Build;
++import android.os.Vibrator;
++import android.preference.PreferenceManager;
++import android.util.DisplayMetrics;
++import android.util.Range;
++import android.view.Display;
++import android.view.DisplayCutout;
++import android.view.WindowInsets;
++import android.view.WindowManager;
++
++import com.limelight.R;
++import com.limelight.binding.video.MediaCodecHelper;
++import com.limelight.preferences.GlPreferences;
++import com.limelight.preferences.PreferenceConfiguration;
++
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.List;
++
++/**
++ * 串流设置（{@link PocaStreamSettingsActivity}）的唯一数据源：8 分类 / 41 项元数据、preference key、
++ * 默认值、依赖关系、运行时能力剔除、取值格式化与写回副作用。
++ *
++ * <p>纯逻辑（除 {@link Capabilities#detect(Context)} 读系统能力外）集中在 {@link State}，便于单测：
++ * 能力用 {@link Capabilities} stub 注入，读写用真实 {@link SharedPreferences}。
++ *
++ * <p>与原生 {@code com.limelight.preferences.StreamSettings} 的关系：key / 默认值 / 依赖 / 剔除规则
++ * 逐条对齐（见 {@code res/xml/preferences.xml} 与 StreamSettings.SettingsFragment.onCreate）。
++ * 唯一有意的呈现差异：HDR 能力不支持时按 UI-SPEC §5.21 保留行 + 置灰 + `不支持` 状态词，
++ * 而原生代码是 removePreference；因此「高级」分类的项数 badge 使用剔除/禁用后的可见项数。
++ */
++public final class SettingsCatalog {
++    private SettingsCatalog() {}
++
++    // ================= preference key（与 preferences.xml 完全一致） =================
++    public static final String RESOLUTION = "list_resolution";
++    public static final String FPS = "list_fps";
++    public static final String BITRATE = "seekbar_bitrate_kbps";
++    public static final String FRAME_PACING = "frame_pacing";
++    public static final String STRETCH = "checkbox_stretch_video";
++    public static final String AUDIO_CONFIG = "list_audio_config";
++    public static final String AUDIO_FX = "checkbox_enable_audiofx";
++    public static final String DEADZONE = "seekbar_deadzone";
++    public static final String MULTI_CONTROLLER = "checkbox_multi_controller";
++    public static final String USB_DRIVER = "checkbox_usb_driver";
++    public static final String USB_BIND_ALL = "checkbox_usb_bind_all";
++    public static final String MOUSE_EMULATION = "checkbox_mouse_emulation";
++    public static final String ANALOG_SCROLLING = "analog_scrolling";
++    public static final String VIBRATE_FALLBACK = "checkbox_vibrate_fallback";
++    public static final String VIBRATE_STRENGTH = "seekbar_vibrate_fallback_strength";
++    public static final String FLIP_FACE_BUTTONS = "checkbox_flip_face_buttons";
++    public static final String TOUCHPAD_AS_MOUSE = "checkbox_gamepad_touchpad_as_mouse";
++    public static final String MOTION_SENSORS = "checkbox_gamepad_motion_sensors";
++    public static final String MOTION_FALLBACK = "checkbox_gamepad_motion_fallback";
++    public static final String TOUCHSCREEN_TRACKPAD = "checkbox_touchscreen_trackpad";
++    public static final String MOUSE_NAV_BUTTONS = "checkbox_mouse_nav_buttons";
++    public static final String ABSOLUTE_MOUSE = "checkbox_absolute_mouse_mode";
++    public static final String SHOW_OSC = "checkbox_show_onscreen_controls";
++    public static final String VIBRATE_OSC = "checkbox_vibrate_osc";
++    public static final String ONLY_L3R3 = "checkbox_only_show_L3R3";
++    public static final String SHOW_GUIDE = "checkbox_show_guide_button";
++    public static final String OSC_OPACITY = "seekbar_osc_opacity";
++    public static final String SOPS = "checkbox_enable_sops";
++    public static final String HOST_AUDIO = "checkbox_host_audio";
++    public static final String PIP = "checkbox_enable_pip";
++    public static final String LANGUAGE = "list_languages";
++    public static final String SMALL_ICON = "checkbox_small_icon_mode";
++    public static final String UNLOCK_FPS = "checkbox_unlock_fps";
++    public static final String REDUCE_REFRESH = "checkbox_reduce_refresh_rate";
++    public static final String DISABLE_WARNINGS = "checkbox_disable_warnings";
++    public static final String VIDEO_FORMAT = "video_format";
++    public static final String HDR = "checkbox_enable_hdr";
++    public static final String FULL_RANGE = "checkbox_full_range";
++    public static final String PERF_OVERLAY = "checkbox_enable_perf_overlay";
++    public static final String LATENCY_TOAST = "checkbox_enable_post_stream_toast";
++
++    /** 40 个带 key 的项（另有 1 个无 key 的动作项「重置屏幕按钮布局」= 41 项）。 */
++    public static final String[] KEYS = {
++            RESOLUTION, FPS, BITRATE, FRAME_PACING, STRETCH,
++            AUDIO_CONFIG, AUDIO_FX,
++            DEADZONE, MULTI_CONTROLLER, USB_DRIVER, USB_BIND_ALL, MOUSE_EMULATION, ANALOG_SCROLLING,
++            VIBRATE_FALLBACK, VIBRATE_STRENGTH, FLIP_FACE_BUTTONS, TOUCHPAD_AS_MOUSE, MOTION_SENSORS,
++            MOTION_FALLBACK,
++            TOUCHSCREEN_TRACKPAD, MOUSE_NAV_BUTTONS, ABSOLUTE_MOUSE,
++            SHOW_OSC, VIBRATE_OSC, ONLY_L3R3, SHOW_GUIDE, OSC_OPACITY,
++            SOPS, HOST_AUDIO,
++            PIP, LANGUAGE, SMALL_ICON,
++            UNLOCK_FPS, REDUCE_REFRESH, DISABLE_WARNINGS, VIDEO_FORMAT, HDR, FULL_RANGE,
++            PERF_OVERLAY, LATENCY_TOAST,
++    };
++
++    /** 无 key 的动作项（ConfirmDeleteOscPreference）在 {@link Item#key} 中的占位。 */
++    public static final String KEY_RESET_OSC = "__reset_osc__";
++
++    // ================= 分类 =================
++    public enum Category {
++        VIDEO(R.string.ss_cat_video, PocaIcons.DISPLAY),
++        AUDIO(R.string.ss_cat_audio, PocaIcons.VOLUME),
++        GAMEPAD(R.string.ss_cat_gamepad, PocaIcons.GAMEPAD),
++        INPUT(R.string.ss_cat_input, PocaIcons.MOUSE),
++        OSC(R.string.ss_cat_osc, PocaIcons.PUZZLE),
++        HOST(R.string.ss_cat_host, PocaIcons.SERVER),
++        UI(R.string.ss_cat_ui, PocaIcons.GRID),
++        ADVANCED(R.string.ss_cat_advanced, PocaIcons.CPU);
++
++        public final int titleRes;
++        public final String icon;
++
++        Category(int titleRes, String icon) {
++            this.titleRes = titleRes;
++            this.icon = icon;
++        }
++
++        /** 屏幕按钮分类依赖触屏；其余分类始终存在（项可被逐个剔除）。 */
++        public boolean isVisible(Capabilities caps) {
++            return this != OSC || caps.touchscreen;
++        }
++    }
++
++    public enum Control { SEG, OPT_LIST, SLIDER, SWITCH, ACTION }
++
++    /** 动态选项来源：分辨率/帧率含运行时追加项；语言来自 arrays；其余为静态。 */
++    public enum OptionSource { STATIC, RESOLUTION, FPS, LANGUAGE }
++
++    /** 卡头右侧附加信息类型。 */
++    public enum Trailing { NONE, VALUE, SWITCH_TAG, EXPERIMENTAL, FPS_LOCK, STATIC_TEXT }
++
++    public static final class Item {
++        public final String key;
++        public final Category category;
++        public final int titleRes;
++        public final Control control;
++        public final String dependsOn;
++        public final OptionSource source;
++        public final int[] optionLabelRes;
++        public final String[] optionValues;
++        public final int sliderMin, sliderMax, sliderStep;
++        /** XML 里的 android:defaultValue；null 表示动态默认（码率 / 小图标）。 */
++        public final String defaultValue;
++        /** 配置项本身是实验性功能（行尾 `实验性` 短词）。 */
++        public final boolean experimental;
++
++        private Item(String key, Category category, int titleRes, Control control, String dependsOn,
++                     OptionSource source, int[] optionLabelRes, String[] optionValues,
++                     int sliderMin, int sliderMax, int sliderStep, String defaultValue,
++                     boolean experimental) {
++            this.key = key;
++            this.category = category;
++            this.titleRes = titleRes;
++            this.control = control;
++            this.dependsOn = dependsOn;
++            this.source = source;
++            this.optionLabelRes = optionLabelRes;
++            this.optionValues = optionValues;
++            this.sliderMin = sliderMin;
++            this.sliderMax = sliderMax;
++            this.sliderStep = sliderStep;
++            this.defaultValue = defaultValue;
++            this.experimental = experimental;
++        }
++    }
++
++    private static Item sw(String key, Category c, int title, boolean def, String dependsOn, boolean experimental) {
++        return new Item(key, c, title, Control.SWITCH, dependsOn, OptionSource.STATIC,
++                null, null, 0, 0, 0, String.valueOf(def), experimental);
++    }
++
++    private static Item swDynamic(String key, Category c, int title) {
++        return new Item(key, c, title, Control.SWITCH, null, OptionSource.STATIC,
++                null, null, 0, 0, 0, null, false);
++    }
++
++    private static Item seg(String key, Category c, int title, String dependsOn,
++                            int[] labels, String[] values, String def) {
++        return new Item(key, c, title, Control.SEG, dependsOn, OptionSource.STATIC,
++                labels, values, 0, 0, 0, def, false);
++    }
++
++    private static Item slider(String key, Category c, int title, String dependsOn,
++                               int min, int max, int step, String def, boolean experimental) {
++        return new Item(key, c, title, Control.SLIDER, dependsOn, OptionSource.STATIC,
++                null, null, min, max, step, def, experimental);
++    }
++
++    private static Item opt(String key, Category c, int title, OptionSource source, String def) {
++        return new Item(key, c, title, Control.OPT_LIST, null, source,
++                null, null, 0, 0, 0, def, false);
++    }
++
++    private static Item action(String key, Category c, int title) {
++        return new Item(key, c, title, Control.ACTION, null, OptionSource.STATIC,
++                null, null, 0, 0, 0, null, false);
++    }
++
++    /** 与 PreferenceConfiguration 的默认值保持一致（key 常量在那边是包内可见，这里镜像一份）。 */
++    public static final String DEFAULT_RESOLUTION = "1280x720";
++    public static final String DEFAULT_FPS = "60";
++
++    /** 41 项，顺序 = 分类顺序（画面/音频/手柄/输入/屏幕按钮/被控端/界面/高级）与 XML 顺序一致。 */
++    public static final List<Item> ITEMS;
++
++    static {
++        List<Item> items = new ArrayList<>();
++        // 画面（5）
++        items.add(opt(RESOLUTION, Category.VIDEO, R.string.ss_t_resolution, OptionSource.RESOLUTION, "1280x720"));
++        items.add(new Item(FPS, Category.VIDEO, R.string.ss_t_fps, Control.SEG, null, OptionSource.FPS,
++                null, null, 0, 0, 0, "60", false));
++        items.add(slider(BITRATE, Category.VIDEO, R.string.ss_t_bitrate, null,
++                500, 150000, 500, null, false));
++        items.add(seg(FRAME_PACING, Category.VIDEO, R.string.ss_t_frame_pacing, null,
++                new int[]{R.string.ss_opt_pacing_latency, R.string.ss_opt_pacing_balanced,
++                        R.string.ss_opt_pacing_cap_fps, R.string.ss_opt_pacing_smoothness},
++                new String[]{"latency", "balanced", "cap-fps", "smoothness"}, "latency"));
++        items.add(sw(STRETCH, Category.VIDEO, R.string.ss_t_stretch, false, null, false));
++        // 音频（2）
++        items.add(seg(AUDIO_CONFIG, Category.AUDIO, R.string.ss_t_audio_config, null,
++                new int[]{R.string.ss_opt_stereo, R.string.ss_opt_51, R.string.ss_opt_71},
++                new String[]{"2", "51", "71"}, "2"));
++        items.add(sw(AUDIO_FX, Category.AUDIO, R.string.ss_t_audiofx, false, null, true));
++        // 手柄（12）
++        items.add(slider(DEADZONE, Category.GAMEPAD, R.string.ss_t_deadzone, null,
++                0, 20, 1, "7", false));
++        items.add(sw(MULTI_CONTROLLER, Category.GAMEPAD, R.string.ss_t_multi_controller, true, null, false));
++        items.add(sw(USB_DRIVER, Category.GAMEPAD, R.string.ss_t_usb_driver, true, null, false));
++        items.add(sw(USB_BIND_ALL, Category.GAMEPAD, R.string.ss_t_usb_bind_all, false, USB_DRIVER, false));
++        items.add(sw(MOUSE_EMULATION, Category.GAMEPAD, R.string.ss_t_mouse_emulation, true, null, false));
++        items.add(seg(ANALOG_SCROLLING, Category.GAMEPAD, R.string.ss_t_analog_scrolling, MOUSE_EMULATION,
++                new int[]{R.string.ss_opt_none, R.string.ss_opt_left_stick, R.string.ss_opt_right_stick},
++                new String[]{"none", "left", "right"}, "right"));
++        items.add(sw(VIBRATE_FALLBACK, Category.GAMEPAD, R.string.ss_t_vibrate_fallback, false, null, false));
++        items.add(slider(VIBRATE_STRENGTH, Category.GAMEPAD, R.string.ss_t_vibrate_strength,
++                VIBRATE_FALLBACK, 0, 200, 1, "100", false));
++        items.add(sw(FLIP_FACE_BUTTONS, Category.GAMEPAD, R.string.ss_t_flip_face_buttons, false, null, false));
++        items.add(sw(TOUCHPAD_AS_MOUSE, Category.GAMEPAD, R.string.ss_t_touchpad_as_mouse, false, null, false));
++        items.add(sw(MOTION_SENSORS, Category.GAMEPAD, R.string.ss_t_motion_sensors, true, null, false));
++        items.add(sw(MOTION_FALLBACK, Category.GAMEPAD, R.string.ss_t_motion_fallback, false, null, false));
++        // 输入（3）
++        items.add(sw(TOUCHSCREEN_TRACKPAD, Category.INPUT, R.string.ss_t_touchscreen_trackpad, false, null, false));
++        items.add(sw(MOUSE_NAV_BUTTONS, Category.INPUT, R.string.ss_t_mouse_nav_buttons, false, null, false));
++        items.add(sw(ABSOLUTE_MOUSE, Category.INPUT, R.string.ss_t_absolute_mouse_mode, false, null, false));
++        // 屏幕按钮（6，其中最后一项无 key）
++        items.add(sw(SHOW_OSC, Category.OSC, R.string.ss_t_show_osc, false, null, false));
++        items.add(sw(VIBRATE_OSC, Category.OSC, R.string.ss_t_vibrate_osc, true, SHOW_OSC, false));
++        items.add(sw(ONLY_L3R3, Category.OSC, R.string.ss_t_only_l3r3, false, SHOW_OSC, false));
++        items.add(sw(SHOW_GUIDE, Category.OSC, R.string.ss_t_show_guide, true, SHOW_OSC, false));
++        items.add(slider(OSC_OPACITY, Category.OSC, R.string.ss_t_osc_opacity, SHOW_OSC,
++                0, 100, 1, "90", false));
++        items.add(action(KEY_RESET_OSC, Category.OSC, R.string.ss_t_reset_osc));
++        // 被控端（2）
++        items.add(sw(SOPS, Category.HOST, R.string.ss_t_sops, true, null, false));
++        items.add(sw(HOST_AUDIO, Category.HOST, R.string.ss_t_host_audio, false, null, false));
++        // 界面（3）
++        items.add(sw(PIP, Category.UI, R.string.ss_t_pip, false, null, false));
++        items.add(opt(LANGUAGE, Category.UI, R.string.ss_t_language, OptionSource.LANGUAGE, "default"));
++        items.add(swDynamic(SMALL_ICON, Category.UI, R.string.ss_t_small_icon));
++        // 高级（8）
++        items.add(sw(UNLOCK_FPS, Category.ADVANCED, R.string.ss_t_unlock_fps, false, null, false));
++        items.add(sw(REDUCE_REFRESH, Category.ADVANCED, R.string.ss_t_reduce_refresh, false, null, false));
++        items.add(sw(DISABLE_WARNINGS, Category.ADVANCED, R.string.ss_t_disable_warnings, false, null, false));
++        items.add(seg(VIDEO_FORMAT, Category.ADVANCED, R.string.ss_t_video_format, null,
++                new int[]{R.string.ss_opt_codec_auto, R.string.ss_opt_codec_av1,
++                        R.string.ss_opt_codec_hevc, R.string.ss_opt_codec_h264},
++                new String[]{"auto", "forceav1", "forceh265", "neverh265"}, "auto"));
++        items.add(sw(HDR, Category.ADVANCED, R.string.ss_t_hdr, false, null, false));
++        items.add(sw(FULL_RANGE, Category.ADVANCED, R.string.ss_t_full_range, false, null, true));
++        items.add(sw(PERF_OVERLAY, Category.ADVANCED, R.string.ss_t_perf_overlay, false, null, false));
++        items.add(sw(LATENCY_TOAST, Category.ADVANCED, R.string.ss_t_latency_toast, false, null, false));
++        ITEMS = Collections.unmodifiableList(items);
++    }
++
++    public static Item item(String key) {
++        for (Item item : ITEMS) {
++            if (item.key.equals(key)) return item;
++        }
++        return null;
++    }
++
++    public static List<Item> items(Category category) {
++        List<Item> out = new ArrayList<>();
++        for (Item item : ITEMS) {
++            if (item.category == category) out.add(item);
++        }
++        return out;
++    }
++
++    // ================= 卡片布局 =================
++    public static final class Section {
++        public final int headRes;
++        public final String[] keys;
++        public final Trailing trailing;
++        public final String trailingKey;
++        public final int trailingTextRes;
++
++        Section(int headRes, String[] keys, Trailing trailing, String trailingKey, int trailingTextRes) {
++            this.headRes = headRes;
++            this.keys = keys;
++            this.trailing = trailing;
++            this.trailingKey = trailingKey;
++            this.trailingTextRes = trailingTextRes;
++        }
++    }
++
++    public static final class Card {
++        public final int span;
++        public final Section[] sections;
++
++        Card(int span, Section... sections) {
++            this.span = span;
++            this.sections = sections;
++        }
++    }
++
++    private static Section section(int headRes, String... keys) {
++        return new Section(headRes, keys, Trailing.NONE, null, 0);
++    }
++
++    private static Section section(int headRes, Trailing trailing, String trailingKey, String... keys) {
++        return new Section(headRes, keys, trailing, trailingKey, 0);
++    }
++
++    private static Section sectionStatic(int headRes, int textRes, String... keys) {
++        return new Section(headRes, keys, Trailing.STATIC_TEXT, null, textRes);
++    }
++
++    /** 分类内卡片与跨分类 bento 行（宽屏按 span 组合，竖屏/手机单列）。 */
++    public static List<Card> cards(Category category) {
++        List<Card> cards = new ArrayList<>();
++        switch (category) {
++            case VIDEO:
++                cards.add(new Card(7,
++                        section(R.string.ss_head_resolution, Trailing.VALUE, RESOLUTION, RESOLUTION),
++                        section(R.string.ss_head_fps, Trailing.FPS_LOCK, FPS, FPS)));
++                cards.add(new Card(5,
++                        section(R.string.ss_head_bitrate, BITRATE),
++                        section(R.string.ss_head_pacing, FRAME_PACING),
++                        section(0, STRETCH)));
++                break;
++            case AUDIO:
++                cards.add(new Card(6,
++                        section(R.string.ss_head_surround, Trailing.VALUE, AUDIO_CONFIG, AUDIO_CONFIG)));
++                cards.add(new Card(6, new Section(R.string.ss_head_audiofx, new String[]{AUDIO_FX},
++                        Trailing.EXPERIMENTAL, null, 0)));
++                break;
++            case GAMEPAD:
++                cards.add(new Card(6,
++                        section(R.string.ss_head_stick_driver, DEADZONE, MULTI_CONTROLLER, USB_DRIVER, USB_BIND_ALL)));
++                cards.add(new Card(6,
++                        section(R.string.ss_head_mouse, Trailing.SWITCH_TAG, MOUSE_EMULATION,
++                                MOUSE_EMULATION, ANALOG_SCROLLING)));
++                cards.add(new Card(6,
++                        section(R.string.ss_head_vibrate, Trailing.SWITCH_TAG, VIBRATE_FALLBACK,
++                                VIBRATE_FALLBACK, VIBRATE_STRENGTH)));
++                cards.add(new Card(6,
++                        section(R.string.ss_head_buttons, FLIP_FACE_BUTTONS, TOUCHPAD_AS_MOUSE,
++                                MOTION_SENSORS, MOTION_FALLBACK)));
++                break;
++            case INPUT:
++                cards.add(new Card(6,
++                        section(R.string.ss_head_touch, TOUCHSCREEN_TRACKPAD, MOUSE_NAV_BUTTONS)));
++                cards.add(new Card(6,
++                        section(R.string.ss_head_remote, Trailing.SWITCH_TAG, ABSOLUTE_MOUSE,
++                                ABSOLUTE_MOUSE)));
++                break;
++            case OSC:
++                cards.add(new Card(7,
++                        section(R.string.ss_head_osc, Trailing.SWITCH_TAG, SHOW_OSC,
++                                SHOW_OSC, VIBRATE_OSC, ONLY_L3R3, SHOW_GUIDE, OSC_OPACITY)));
++                cards.add(new Card(5,
++                        sectionStatic(R.string.ss_head_layout, R.string.ss_saved, KEY_RESET_OSC)));
++                break;
++            case HOST:
++                cards.add(new Card(6,
++                        section(R.string.ss_head_game, Trailing.SWITCH_TAG, SOPS, SOPS)));
++                cards.add(new Card(6,
++                        section(R.string.ss_head_sound, Trailing.SWITCH_TAG, HOST_AUDIO, HOST_AUDIO)));
++                break;
++            case UI:
++                cards.add(new Card(7,
++                        section(R.string.ss_head_language, Trailing.VALUE, LANGUAGE, LANGUAGE)));
++                cards.add(new Card(5,
++                        section(R.string.ss_head_display, PIP, SMALL_ICON)));
++                break;
++            case ADVANCED:
++            default:
++                cards.add(new Card(6,
++                        section(R.string.ss_head_fps_hints, UNLOCK_FPS, REDUCE_REFRESH, DISABLE_WARNINGS)));
++                cards.add(new Card(6,
++                        section(R.string.ss_head_encode, Trailing.VALUE, VIDEO_FORMAT,
++                                VIDEO_FORMAT, HDR, FULL_RANGE)));
++                cards.add(new Card(12,
++                        section(R.string.ss_head_info, PERF_OVERLAY, LATENCY_TOAST)));
++                break;
++        }
++        return cards;
++    }
++
++    // ================= 运行时能力 =================
++    public static final class NativeRes {
++        public final String value;
++        public final String label;
++
++        NativeRes(String value, String label) {
++            this.value = value;
++            this.label = label;
++        }
++    }
++
++    /**
++     * 设备能力快照。{@link #detect(Context)} 按真实设备填充；单测直接构造并改字段
++     * （{@link #forTest()} 给出一台「能力全开」的设备）。
++     */
++    public static final class Capabilities {
++        public int sdkInt = Build.VERSION.SDK_INT;
++        public boolean touchscreen;
++        public boolean vibrator;
++        public boolean amplitudeControl;
++        public boolean usbHost;
++        /** 系统声明了 PiP 能力（SDK 判定在 {@link #pipAvailable()} 里）。 */
++        public boolean pip;
++        public boolean fireOs;
++        public boolean shield;
++        public boolean accelerometer;
++        public boolean gyroscope;
++        public boolean television;
++        public boolean hdr10;
++        public boolean brokenShieldHdr;
++        public float maxSupportedFps = 60f;
++        /** 解码器/显示模式给出的最高分辨率宽度；0 = 未知（不做 4K/1440p/1080p 剔除）。 */
++        public int maxSupportedResW;
++        public boolean unlockFps;
++        public final List<NativeRes> nativeResolutions = new ArrayList<>();
++
++        public static Capabilities forTest() {
++            Capabilities caps = new Capabilities();
++            caps.sdkInt = 34;
++            caps.touchscreen = true;
++            caps.vibrator = true;
++            caps.amplitudeControl = true;
++            caps.usbHost = true;
++            caps.pip = true;
++            caps.accelerometer = true;
++            caps.gyroscope = true;
++            caps.hdr10 = true;
++            caps.maxSupportedFps = 120f;
++            caps.maxSupportedResW = 3840;
++            return caps;
++        }
++
++        public boolean pipAvailable() {
++            return sdkInt >= 26 && pip && !fireOs;
++        }
++
++        public boolean absoluteMouseSupported() {
++            return sdkInt >= 26 && !shield;
++        }
++
++        /** HDR 行保留但禁用（UI-SPEC §5.21），不是整项移除。 */
++        public boolean hdrAvailable() {
++            return sdkInt >= 24 && hdr10 && !brokenShieldHdr;
++        }
++
++        /** 运行时剔除：分辨率/帧率原生项、震动、USB、PiP、运动传感器、SHIELD 特例等。 */
++        public static Capabilities detect(Context context) {
++            Capabilities caps = new Capabilities();
++            caps.sdkInt = Build.VERSION.SDK_INT;
++            SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
++            caps.unlockFps = prefs.getBoolean(UNLOCK_FPS, false);
++            caps.brokenShieldHdr = PreferenceConfiguration.isShieldAtvFirmwareWithBrokenHdr();
++            try {
++                PackageManager pm = context.getPackageManager();
++                caps.touchscreen = pm.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN);
++                caps.usbHost = pm.hasSystemFeature(PackageManager.FEATURE_USB_HOST);
++                caps.pip = pm.hasSystemFeature("android.software.picture_in_picture");
++                caps.fireOs = pm.hasSystemFeature("com.amazon.software.fireos");
++                caps.shield = pm.hasSystemFeature("com.nvidia.feature.shield");
++                caps.television = pm.hasSystemFeature(PackageManager.FEATURE_TELEVISION);
++                caps.accelerometer = pm.hasSystemFeature(PackageManager.FEATURE_SENSOR_ACCELEROMETER);
++                caps.gyroscope = pm.hasSystemFeature(PackageManager.FEATURE_SENSOR_GYROSCOPE);
++            } catch (Throwable ignored) {
++                // PackageManager 不可用时按「无该能力」处理（保守：少显示项而不是崩溃）。
++            }
++            try {
++                Vibrator vibrator = (Vibrator) context.getSystemService(Context.VIBRATOR_SERVICE);
++                caps.vibrator = vibrator != null && vibrator.hasVibrator();
++                caps.amplitudeControl = caps.vibrator && Build.VERSION.SDK_INT >= 26
++                        && vibrator.hasAmplitudeControl();
++            } catch (Throwable ignored) {
++                caps.vibrator = false;
++                caps.amplitudeControl = false;
++            }
++
++            Display display = null;
++            try {
++                WindowManager wm = (WindowManager) context.getSystemService(Context.WINDOW_SERVICE);
++                if (wm != null) display = wm.getDefaultDisplay();
++            } catch (Throwable ignored) {
++                // 无显示服务（极少见）：分辨率/帧率项只保留静态数组。
++            }
++            if (display == null) {
++                return caps;
++            }
++            try {
++                detectDisplay(context, caps, display);
++            } catch (Throwable ignored) {
++                // 厂商 Display 实现异常时不阻断设置页（保留已探测到的静态能力）。
++            }
++            return caps;
++        }
++
++        private static void detectDisplay(Context context, Capabilities caps, Display display) {
++            float maxFps = display.getRefreshRate();
++            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
++                boolean hasInsets = false;
++                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
++                    DisplayCutout cutout = null;
++                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
++                        cutout = display.getCutout();
++                    } else if (context instanceof android.app.Activity) {
++                        WindowInsets insets = ((android.app.Activity) context).getWindow()
++                                .getDecorView().getRootWindowInsets();
++                        if (insets != null) cutout = insets.getDisplayCutout();
++                    }
++                    if (cutout != null) {
++                        int widthInsets = cutout.getSafeInsetLeft() + cutout.getSafeInsetRight();
++                        int heightInsets = cutout.getSafeInsetBottom() + cutout.getSafeInsetTop();
++                        if (widthInsets != 0 || heightInsets != 0) {
++                            DisplayMetrics metrics = new DisplayMetrics();
++                            display.getRealMetrics(metrics);
++                            int width = Math.max(metrics.widthPixels - widthInsets,
++                                    metrics.heightPixels - heightInsets);
++                            int height = Math.min(metrics.widthPixels - widthInsets,
++                                    metrics.heightPixels - heightInsets);
++                            addNativeResolutions(context, caps, width, height, false);
++                            hasInsets = true;
++                        }
++                    }
++                }
++
++                for (Display.Mode candidate : display.getSupportedModes()) {
++                    int width = Math.max(candidate.getPhysicalWidth(), candidate.getPhysicalHeight());
++                    int height = Math.min(candidate.getPhysicalWidth(), candidate.getPhysicalHeight());
++                    if (!caps.television || (width > 3840 || height > 2160)) {
++                        addNativeResolutions(context, caps, width, height, hasInsets);
++                    }
++                    if ((width >= 3840 || height >= 2160) && caps.maxSupportedResW < 3840) {
++                        caps.maxSupportedResW = 3840;
++                    } else if ((width >= 2560 || height >= 1440) && caps.maxSupportedResW < 2560) {
++                        caps.maxSupportedResW = 2560;
++                    } else if ((width >= 1920 || height >= 1080) && caps.maxSupportedResW < 1920) {
++                        caps.maxSupportedResW = 1920;
++                    }
++                    if (candidate.getRefreshRate() > maxFps) {
++                        maxFps = candidate.getRefreshRate();
++                    }
++                }
++
++                applyDecoderResolutions(context, caps);
++            } else {
++                DisplayMetrics metrics = new DisplayMetrics();
++                display.getRealMetrics(metrics);
++                int width = Math.max(metrics.widthPixels, metrics.heightPixels);
++                int height = Math.min(metrics.widthPixels, metrics.heightPixels);
++                addNativeResolutions(context, caps, width, height, false);
++            }
++            caps.maxSupportedFps = maxFps;
++
++            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
++                Display.HdrCapabilities hdrCaps = display.getHdrCapabilities();
++                if (hdrCaps != null) {
++                    for (int type : hdrCaps.getSupportedHdrTypes()) {
++                        if (type == Display.HdrCapabilities.HDR_TYPE_HDR10) {
++                            caps.hdr10 = true;
++                            break;
++                        }
++                    }
++                }
++            }
++        }
++
++        /** 与 StreamSettings 一致：解码器能力只用于放宽/收紧 4K/1440p/1080p 的可用性。 */
++        private static void applyDecoderResolutions(Context context, Capabilities caps) {
++            try {
++                MediaCodecHelper.initialize(context, GlPreferences.readPreferences(context).glRenderer);
++                setMaxResFromDecoder(caps, MediaCodecHelper.findProbableSafeDecoder("video/avc", -1), "video/avc");
++                setMaxResFromDecoder(caps, MediaCodecHelper.findProbableSafeDecoder("video/hevc", -1), "video/hevc");
++            } catch (Throwable ignored) {
++                // 解码器探测失败时保留显示模式给出的上限。
++            }
++        }
++
++        private static void setMaxResFromDecoder(Capabilities caps, MediaCodecInfo decoder, String mime) {
++            if (decoder == null) return;
++            try {
++                Range<Integer> range = decoder.getCapabilitiesForType(mime)
++                        .getVideoCapabilities().getSupportedWidths();
++                // 与原生实现一致：720p 都不报支持就忽略该 API 的结果。
++                if (!range.contains(1280)) return;
++                if (range.contains(3840) && caps.maxSupportedResW < 3840) {
++                    caps.maxSupportedResW = 3840;
++                } else if (range.contains(1920) && caps.maxSupportedResW < 1920) {
++                    caps.maxSupportedResW = 1920;
++                } else if (caps.maxSupportedResW < 1280) {
++                    caps.maxSupportedResW = 1280;
++                }
++            } catch (Throwable ignored) {
++                // 该解码器不支持查询，忽略。
++            }
++        }
++
++        private static void addNativeResolutions(Context context, Capabilities caps,
++                                                 int width, int height, boolean insetsRemoved) {
++            if (PreferenceConfiguration.isSquarishScreen(width, height)) {
++                addNativeResolution(context, caps, height, width, insetsRemoved, true);
++            }
++            addNativeResolution(context, caps, width, height, insetsRemoved, false);
++        }
++
++        private static void addNativeResolution(Context context, Capabilities caps,
++                                                int width, int height, boolean insetsRemoved,
++                                                boolean portrait) {
++            String value = width + "x" + height;
++            for (NativeRes existing : caps.nativeResolutions) {
++                if (existing.value.equals(value)) return;
++            }
++            StringBuilder label = new StringBuilder(context.getString(
++                    insetsRemoved ? R.string.ss_native_fullscreen : R.string.ss_native));
++            if (PreferenceConfiguration.isSquarishScreen(width, height)) {
++                label.append(' ').append(context.getString(portrait
++                        ? R.string.ss_native_portrait : R.string.ss_native_landscape));
++            }
++            label.append(" (").append(width).append('x').append(height).append(')');
++            caps.nativeResolutions.add(new NativeRes(value, label.toString()));
++        }
++    }
++
++    // ================= 选项 / 状态 =================
++    public static final class Option {
++        public final String value;
++        public final CharSequence label;
++        public final boolean enabled;
++        /** 不可用时的状态短词（`未解锁` / `不支持`），null 表示无。 */
++        public final CharSequence stateTag;
++
++        Option(String value, CharSequence label, boolean enabled, CharSequence stateTag) {
++            this.value = value;
++            this.label = label;
++            this.enabled = enabled;
++            this.stateTag = stateTag;
++        }
++    }
++
++    /** 一份「能力 + 已落盘偏好」的渲染状态；Activity 只读它，测试可直接构造。 */
++    public static final class State {
++        public final Context context;
++        public final Capabilities caps;
++        public final SharedPreferences prefs;
++
++        public State(Context context, Capabilities caps) {
++            this.context = context;
++            this.caps = caps == null ? Capabilities.forTest() : caps;
++            this.prefs = PreferenceManager.getDefaultSharedPreferences(context);
++        }
++
++        // ---------- 可见性 / 可用性 ----------
++
++        public List<Category> categories() {
++            List<Category> out = new ArrayList<>();
++            for (Category c : Category.values()) {
++                if (c.isVisible(caps)) out.add(c);
++            }
++            return out;
++        }
++
++        /** 剔除后仍显示的项（顺序同 XML）。 */
++        public List<Item> items(Category category) {
++            List<Item> out = new ArrayList<>();
++            for (Item item : SettingsCatalog.items(category)) {
++                if (isVisible(item)) out.add(item);
++            }
++            return out;
++        }
++
++        public int count(Category category) {
++            return items(category).size();
++        }
++
++        public boolean isVisible(Item item) {
++            if (item == null || !item.category.isVisible(caps)) return false;
++            if (item.key == null) return true;
++            switch (item.key) {
++                case VIBRATE_FALLBACK:
++                case VIBRATE_OSC:
++                    return caps.vibrator;
++                case VIBRATE_STRENGTH:
++                    return caps.vibrator && caps.amplitudeControl;
++                case USB_DRIVER:
++                case USB_BIND_ALL:
++                    return caps.usbHost;
++                case PIP:
++                    return caps.pipAvailable();
++                case MOTION_SENSORS:
++                    return caps.sdkInt >= Build.VERSION_CODES.S;
++                case MOTION_FALLBACK:
++                    return caps.accelerometer || caps.gyroscope;
++                case ABSOLUTE_MOUSE:
++                    return caps.absoluteMouseSupported();
++                case HDR:
++                    // 不剔除：保留行 + 置灰 + 状态词（UI-SPEC §5.21）。
++                    return true;
++                default:
++                    return true;
++            }
++        }
++
++        /** 依赖父项关闭 or 能力禁用时不可用（只降透明/禁点，不移除）。 */
++        public boolean isEnabled(Item item) {
++            if (item == null) return false;
++            if (!isVisible(item)) return false;
++            if (item.dependsOn != null && !bool(item.dependsOn)) return false;
++            if (HDR.equals(item.key)) return caps.hdrAvailable();
++            return true;
++        }
++
++        /** 不可用时的状态短词；依赖组只用结构表达，不返回文字。 */
++        public CharSequence disabledTag(Item item) {
++            if (item == null) return null;
++            if (HDR.equals(item.key) && !caps.hdrAvailable()) {
++                return context.getString(R.string.ss_tag_unsupported);
++            }
++            return null;
++        }
++
++        // ---------- 选项 ----------
++
++        public List<Option> options(Item item) {
++            List<Option> out = new ArrayList<>();
++            if (item == null) return out;
++            switch (item.source) {
++                case RESOLUTION:
++                    out.addAll(resolutionOptions());
++                    break;
++                case FPS:
++                    out.addAll(fpsOptions());
++                    break;
++                case LANGUAGE:
++                    out.addAll(languageOptions());
++                    break;
++                default:
++                    if (item.optionValues == null) break;
++                    for (int i = 0; i < item.optionValues.length; i++) {
++                        out.add(new Option(item.optionValues[i], context.getString(item.optionLabelRes[i]),
++                                true, null));
++                    }
++                    break;
++            }
++            return out;
++        }
++
++        private List<Option> resolutionOptions() {
++            List<Option> out = new ArrayList<>();
++            String[] values = context.getResources().getStringArray(R.array.resolution_values);
++            CharSequence[] labels = context.getResources().getTextArray(R.array.resolution_names);
++            for (int i = 0; i < values.length; i++) {
++                String value = values[i];
++                if (caps.maxSupportedResW != 0) {
++                    if (caps.maxSupportedResW < 3840 && PreferenceConfiguration.RES_4K.equals(value)) continue;
++                    if (caps.maxSupportedResW < 2560 && PreferenceConfiguration.RES_1440P.equals(value)) continue;
++                    if (caps.maxSupportedResW < 1920 && PreferenceConfiguration.RES_1080P.equals(value)) continue;
++                }
++                out.add(new Option(value, labels[i], true, null));
++            }
++            for (NativeRes nativeRes : caps.nativeResolutions) {
++                out.add(new Option(nativeRes.value, nativeRes.label, true, null));
++            }
++            return out;
++        }
++
++        private List<Option> fpsOptions() {
++            List<Option> out = new ArrayList<>();
++            String[] values = context.getResources().getStringArray(R.array.fps_values);
++            for (String value : values) {
++                boolean locked = false;
++                if (!caps.unlockFps) {
++                    if ("120".equals(value) && caps.maxSupportedFps < 118) continue;
++                    if ("90".equals(value) && caps.maxSupportedFps < 88) continue;
++                    locked = "90".equals(value) || "120".equals(value);
++                }
++                out.add(new Option(value, value, !locked, locked
++                        ? context.getString(R.string.ss_tag_locked) : null));
++            }
++            // 原生帧率：显示刷新率取整后不在列表里则追加（与 StreamSettings 一致）。
++            int nativeFps = Math.round(caps.maxSupportedFps);
++            if (nativeFps > 0) {
++                String fpsValue = Integer.toString(nativeFps);
++                boolean present = false;
++                for (Option option : out) {
++                    if (option.value.equals(fpsValue)) {
++                        present = true;
++                        break;
++                    }
++                }
++                if (!present) {
++                    out.add(new Option(fpsValue, context.getString(R.string.ss_native_fps_fmt, nativeFps),
++                            true, null));
++                }
++            }
++            return out;
++        }
++
++        private List<Option> languageOptions() {
++            List<Option> out = new ArrayList<>();
++            String[] values = context.getResources().getStringArray(R.array.language_values);
++            CharSequence[] names = context.getResources().getTextArray(R.array.language_names);
++            for (int i = 0; i < values.length; i++) {
++                CharSequence label = "default".equals(values[i])
++                        ? context.getString(R.string.ss_lang_follow_system) : names[i];
++                out.add(new Option(values[i], label, true, null));
++            }
++            return out;
++        }
++
++        public Option selectedOption(Item item) {
++            String value = stringValue(item);
++            for (Option option : options(item)) {
++                if (option.value.equals(value)) return option;
++            }
++            return null;
++        }
++
++        // ---------- 读写 ----------
++
++        public String stringValue(Item item) {
++            if (item == null || item.key == null) return null;
++            String def = item.defaultValue == null ? "" : item.defaultValue;
++            String value = prefs.getString(item.key, def);
++            return value == null ? "" : value;
++        }
++
++        public boolean bool(String key) {
++            Item item = SettingsCatalog.item(key);
++            if (item == null) return false;
++            return bool(item);
++        }
++
++        public boolean bool(Item item) {
++            if (item == null || item.key == null) return false;
++            return prefs.getBoolean(item.key, defaultBool(item));
++        }
++
++        public int intValue(Item item) {
++            if (item == null || item.key == null) return 0;
++            if (BITRATE.equals(item.key)) {
++                int stored = prefs.getInt(item.key, 0);
++                return stored == 0 ? PreferenceConfiguration.getDefaultBitrate(context) : stored;
++            }
++            int def = item.defaultValue == null ? 0 : Integer.parseInt(item.defaultValue);
++            return prefs.getInt(item.key, def);
++        }
++
++        private boolean defaultBool(Item item) {
++            if (SMALL_ICON.equals(item.key)) {
++                return PreferenceConfiguration.getDefaultSmallMode(context);
++            }
++            return item.defaultValue != null && Boolean.parseBoolean(item.defaultValue);
++        }
++
++        // ---------- 展示值 ----------
++
++        /** `.opt` 行右侧值：选中项文案；空值 `—`。 */
++        public CharSequence valueText(Item item) {
++            if (item == null) return empty();
++            Option selected = selectedOption(item);
++            if (selected != null) return selected.label;
++            String raw = stringValue(item);
++            if (raw == null || raw.isEmpty()) return empty();
++            return raw;
++        }
++
++        /** 卡头右侧等宽当前值（分辨率显示 W×H、环绕声显示声道数、编码显示格式名）。 */
++        public CharSequence trailingValue(Item item) {
++            if (item == null) return empty();
++            switch (item.key) {
++                case RESOLUTION:
++                    return resolutionSummary(stringValue(item));
++                case AUDIO_CONFIG:
++                    return context.getString(R.string.ss_channels_fmt,
++                            Integer.parseInt(audioChannels(stringValue(item))));
++                case VIDEO_FORMAT:
++                case LANGUAGE:
++                default:
++                    return valueText(item);
++            }
++        }
++
++        public CharSequence switchTag(Item item) {
++            return context.getString(bool(item) ? R.string.ss_tag_on : R.string.ss_tag_off);
++        }
++
++        public CharSequence fpsLockTag() {
++            return context.getString(caps.unlockFps
++                    ? R.string.ss_tag_unlocked : R.string.ss_tag_locked);
++        }
++
++        public CharSequence resolutionSummary(String value) {
++            if (value == null || value.isEmpty()) return empty();
++            String normalized = value.replace('x', '\u00D7').replace('X', '\u00D7');
++            return normalized;
++        }
++
++        public CharSequence empty() {
++            return context.getString(R.string.ss_empty);
++        }
++    }
++
++    // ================= 格式化 =================
++    public static String formatBitrate(Context context, int kbps) {
++        if (kbps <= 0) return context.getString(R.string.ss_empty);
++        String value;
++        if (kbps % 1000 == 0) {
++            value = Integer.toString(kbps / 1000);
++        } else {
++            value = stripTrailingZero(String.format(java.util.Locale.US, "%.1f", kbps / 1000.0));
++        }
++        return context.getString(R.string.ss_mbps_fmt, value);
++    }
++
++    public static String formatPercent(Context context, int percent) {
++        return context.getString(R.string.ss_percent_fmt, Integer.toString(percent));
++    }
++
++    public static String formatFps(Context context, int fps) {
++        return context.getString(R.string.ss_fps_fmt, fps);
++    }
++
++    public static String formatChannels(Context context, int channels) {
++        return context.getString(R.string.ss_channels_fmt, channels);
++    }
++
++    /** 环绕声 value（2 / 51 / 71）→ `2 声道` / `6 声道` / `8 声道`。 */
++    public static String audioChannels(String audioConfig) {
++        if (audioConfig == null) return null;
++        switch (audioConfig) {
++            case "51": return "6";
++            case "71": return "8";
++            default: return "2";
++        }
++    }
++
++    public static String formatAudioChannels(Context context, String audioConfig) {
++        return formatChannels(context, Integer.parseInt(audioChannels(audioConfig)));
++    }
++
++    /** 滑块数值 → 展示文本（码率 Mbps，其余 %）。 */
++    public static String formatSlider(Context context, String key, int value) {
++        if (BITRATE.equals(key)) return formatBitrate(context, value);
++        return formatPercent(context, value);
++    }
++
++    /** 滑块数值本体（不含单位）：码率 500 → `0.5`、20000 → `20`，其余整数。 */
++    public static String sliderNumber(String key, int value) {
++        if (!BITRATE.equals(key)) return Integer.toString(value);
++        if (value % 1000 == 0) return Integer.toString(value / 1000);
++        return stripTrailingZero(String.format(java.util.Locale.US, "%.1f", value / 1000.0));
++    }
++
++    /** 滑块单位（分开显示在数值后的 13sp 弱化文本）。 */
++    public static String sliderUnit(Context context, String key) {
++        return BITRATE.equals(key) ? "Mbps" : "%";
++    }
++
++    public static String sliderMinLabel(Context context, String key) {
++        if (BITRATE.equals(key)) return "0.5";
++        Item item = item(key);
++        return item == null ? "0" : Integer.toString(item.sliderMin);
++    }
++
++    public static String sliderMaxLabel(Context context, String key) {
++        if (BITRATE.equals(key)) return "150";
++        Item item = item(key);
++        return item == null ? "100" : Integer.toString(item.sliderMax);
++    }
++
++    private static String stripTrailingZero(String value) {
++        return value.endsWith(".0") ? value.substring(0, value.length() - 2) : value;
++    }
++
++    // ================= 写回 + 副作用 =================
++    public static boolean writeBool(SharedPreferences prefs, String key, boolean value) {
++        await(prefs.edit().putBoolean(key, value));
++        return true;
++    }
++
++    public static boolean writeString(SharedPreferences prefs, String key, String value) {
++        await(prefs.edit().putString(key, value));
++        return true;
++    }
++
++    public static boolean writeInt(SharedPreferences prefs, String key, int value) {
++        await(prefs.edit().putInt(key, value));
++        return true;
++    }
++
++    private static void await(SharedPreferences.Editor editor) {
++        // commit 同步落盘：设置页的所有写回都发生在主线程点击/拖动之后，
++        // 量级很小；用 commit 保证「切完立刻退出再进来」看到的是新值。
++        editor.commit();
++    }
++
++    /**
++     * 与 StreamSettings 的 removeValue 回调保持一致：当前值正好是被剔除的
++     * 4K/1440p/1080p 或 90/120 fps 时，回落到次一级并重算默认码率。
++     * 在渲染前调用一次即可（不改动仍可用的值）。
++     */
++    public static void normalizeCulledValues(State state) {
++        if (state == null) return;
++        SharedPreferences prefs = state.prefs;
++        Capabilities caps = state.caps;
++        String res = prefs.getString(RESOLUTION, DEFAULT_RESOLUTION);
++        if (caps.maxSupportedResW != 0) {
++            // 与原生实现一致：三个 if 顺序执行，每步都重新读当前值，可能连降两级。
++            if (caps.maxSupportedResW < 3840 && PreferenceConfiguration.RES_4K.equals(res)) {
++                await(prefs.edit().putString(RESOLUTION, PreferenceConfiguration.RES_1440P));
++                resetBitrateToDefault(state.context, prefs, null, null);
++            }
++            res = prefs.getString(RESOLUTION, DEFAULT_RESOLUTION);
++            if (caps.maxSupportedResW < 2560 && PreferenceConfiguration.RES_1440P.equals(res)) {
++                await(prefs.edit().putString(RESOLUTION, PreferenceConfiguration.RES_1080P));
++                resetBitrateToDefault(state.context, prefs, null, null);
++            }
++            res = prefs.getString(RESOLUTION, DEFAULT_RESOLUTION);
++            if (caps.maxSupportedResW < 1920 && PreferenceConfiguration.RES_1080P.equals(res)) {
++                await(prefs.edit().putString(RESOLUTION, PreferenceConfiguration.RES_720P));
++                resetBitrateToDefault(state.context, prefs, null, null);
++            }
++        }
++        if (!caps.unlockFps) {
++            String fps = prefs.getString(FPS, DEFAULT_FPS);
++            if (caps.maxSupportedFps < 118 && "120".equals(fps)) {
++                await(prefs.edit().putString(FPS, "90"));
++                resetBitrateToDefault(state.context, prefs, null, null);
++            }
++            fps = prefs.getString(FPS, DEFAULT_FPS);
++            if (caps.maxSupportedFps < 88 && "90".equals(fps)) {
++                await(prefs.edit().putString(FPS, "60"));
++                resetBitrateToDefault(state.context, prefs, null, null);
++            }
++        }
++    }
++
++    /**
++     * 选择（分辨率/帧率）后的副作用：按现状用新值重算默认码率。
++     * 其他项无副作用（语言重启由 Activity 负责）。
++     */
++    public static void applyChoiceSideEffect(Context context, SharedPreferences prefs,
++                                             String key, String value) {
++        if (RESOLUTION.equals(key)) {
++            resetBitrateToDefault(context, prefs, value, null);
++        } else if (FPS.equals(key)) {
++            resetBitrateToDefault(context, prefs, null, value);
++        }
++    }
++
++    /** 与 StreamSettings.resetBitrateToDefault 一致。 */
++    public static void resetBitrateToDefault(Context context, SharedPreferences prefs,
++                                             String res, String fps) {
++        if (res == null) {
++            res = prefs.getString(RESOLUTION, DEFAULT_RESOLUTION);
++        }
++        if (fps == null) {
++            fps = prefs.getString(FPS, DEFAULT_FPS);
++        }
++        try {
++            int bitrate = PreferenceConfiguration.getDefaultBitrate(res, fps);
++            await(prefs.edit().putInt(BITRATE, bitrate));
++        } catch (RuntimeException ignored) {
++            // 非法分辨率串（例如被外部改坏）时不覆盖用户码率。
++        }
++    }
++
++    /** 「重置屏幕按钮布局」：清空虚拟控制器布局偏好（ConfirmDeleteOscPreference 的既有行为）。 */
++    public static void resetOnScreenControlsLayout(Context context) {
++        context.getSharedPreferences(
++                com.limelight.binding.input.virtual_controller.VirtualControllerConfigurationLoader.OSC_PREFERENCE,
++                Context.MODE_PRIVATE).edit().clear().apply();
++    }
++}
+diff --git a/app/src/main/java/com/limelight/poca/SettingsViews.java b/app/src/main/java/com/limelight/poca/SettingsViews.java
+new file mode 100644
+index 0000000..27e6fba
+--- /dev/null
++++ b/app/src/main/java/com/limelight/poca/SettingsViews.java
+@@ -0,0 +1,885 @@
++package com.limelight.poca;
++
++import android.animation.ValueAnimator;
++import android.content.Context;
++import android.graphics.Canvas;
++import android.graphics.Paint;
++import android.graphics.Rect;
++import android.graphics.drawable.ClipDrawable;
++import android.graphics.drawable.Drawable;
++import android.graphics.drawable.GradientDrawable;
++import android.graphics.drawable.InsetDrawable;
++import android.graphics.drawable.LayerDrawable;
++import android.os.Build;
++import android.provider.Settings;
++import android.view.Gravity;
++import android.view.View;
++import android.view.ViewGroup;
++import android.view.accessibility.AccessibilityNodeInfo;
++import android.view.animation.DecelerateInterpolator;
++import android.widget.HorizontalScrollView;
++import android.widget.ImageView;
++import android.widget.LinearLayout;
++import android.widget.ScrollView;
++import android.widget.SeekBar;
++import android.widget.TextView;
++
++import com.limelight.R;
++
++import java.util.List;
++
++/**
++ * 串流设置页专用控件：`.switch-row` / `.seg` / `.slider-row` / `.opt` + `.optlist` / `.dep` / `.confirm`。
++ *
++ * <p>几何取自 {@code design/bento/stream-settings.html} 与 UI-SPEC §5.17–5.23（触控档 44dp 命中区，
++ * `.touch` 只放大尺寸）。所有色/圆角/字号使用 {@link PocaTokens}，不出现字面色值。
++ * 依赖归属只用结构表达：缩进 12dp + 左侧 1px hairline，不写「需先开启 X」。
++ */
++public final class SettingsViews {
++    private SettingsViews() {}
++
++    /** 行间 1px hairline（settings 页页面级 `.rows-tight`）。 */
++    public static View hairline(Context c) {
++        View v = new View(c);
++        v.setBackgroundColor(PocaTokens.LINE_HAIRLINE);
++        v.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
++        v.setLayoutParams(new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
++                Math.max(1, PocaTokens.px(c, 0.6f))));
++        return v;
++    }
++
++    /** 卡内小标题：12sp/500 dim + 右侧附加（等宽值 / 状态短词）。 */
++    public static LinearLayout sectionHead(Context c, CharSequence title, View... trailing) {
++        LinearLayout head = PocaUi.row(c);
++        head.setMinimumHeight(PocaTokens.px(c, 20));
++        if (title != null && title.length() > 0) {
++            TextView t = PocaUi.text(c, title, PocaTokens.TYPE_CAPTION, PocaTokens.TEXT_SECONDARY, true);
++            t.setLetterSpacing(0.02f);
++            head.addView(t, new LinearLayout.LayoutParams(
++                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
++        }
++        head.addView(PocaUi.spacer(c));
++        for (View v : trailing) {
++            if (v == null) continue;
++            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
++                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++            lp.leftMargin = PocaTokens.px(c, PocaTokens.SPACE_2);
++            head.addView(v, lp);
++        }
++        return head;
++    }
++
++    /** 卡头等宽当前值（`1920×1080` / `60 fps` / `6 声道`）。 */
++    public static TextView monoValue(Context c, CharSequence text) {
++        return PocaUi.mono(c, text, PocaTokens.TYPE_CAPTION, PocaTokens.TEXT_MUTED);
++    }
++
++    /** 12sp 弱化 caption（非等宽），用于「已保存 / 4 项」这类静态说明词。 */
++    public static TextView caption(Context c, CharSequence text) {
++        return PocaUi.caption(c, text);
++    }
++
++    /** 状态短词 tag（6dp 圆角，非胶囊）。 */
++    public static TextView tag(Context c, CharSequence text, int tone) {
++        return PocaUi.tag(c, text, tone);
++    }
++
++    // ================= .switch-row =================
++
++    /**
++     * 开关行：整行点击切换，44dp 命中区；不可用（依赖父项关闭 / 能力不支持）时
++     * 整行 0.45 透明 + 无命中，并保留（可选的）状态短词。
++     */
++    public static final class SwitchRow extends LinearLayout {
++        public interface OnChange {
++            void onChange(SwitchRow row, boolean checked);
++        }
++
++        public final PocaUi.PocaSwitch toggle;
++        private final TextView name;
++        private final View tagView;
++        private final CharSequence title;
++        private boolean rowEnabled = true;
++        private CharSequence stateTag;
++
++        public SwitchRow(Context c, CharSequence title, boolean checked, CharSequence stateTag,
++                         int tagTone, boolean enabled, final OnChange listener) {
++            super(c);
++            this.title = title;
++            this.stateTag = stateTag;
++            setOrientation(HORIZONTAL);
++            setGravity(Gravity.CENTER_VERTICAL);
++            setMinimumHeight(PocaTokens.px(c, PocaTokens.CONTROL_H));
++            setBackground(PocaTokens.ripple(c, transparentRound(c, PocaTokens.RADIUS_CONTROL), rippleColor()));
++            setClickable(true);
++            setFocusable(false); // 可访问元素是右侧 switch（带完整名称+状态描述）
++
++            name = PocaUi.text(c, title, PocaTokens.TYPE_BODY, PocaTokens.TEXT_PRIMARY, false);
++            addView(name, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
++
++            tagView = stateTag == null ? null : PocaUi.tag(c, stateTag, tagTone);
++            if (tagView != null) {
++                LinearLayout.LayoutParams tagLp = new LinearLayout.LayoutParams(
++                        LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++                tagLp.rightMargin = PocaTokens.px(c, PocaTokens.SPACE_2);
++                addView(tagView, tagLp);
++            }
++
++            toggle = new PocaUi.PocaSwitch(c, checked);
++            toggle.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
++            toggle.setOnCheckedChange((value) -> {
++                updateAccessibility();
++                if (listener != null) listener.onChange(SwitchRow.this, value);
++            });
++            addView(toggle, new LinearLayout.LayoutParams(
++                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
++
++            setOnClickListener(v -> {
++                if (!rowEnabled) return;
++                toggle.setChecked(!toggle.isChecked(), true);
++            });
++            setRowEnabled(enabled);
++            updateAccessibility();
++        }
++
++        public boolean isRowChecked() {
++            return toggle.isChecked();
++        }
++
++        public void setChecked(boolean checked, boolean animate) {
++            toggle.setChecked(checked, animate);
++            updateAccessibility();
++        }
++
++        public void setRowEnabled(boolean enabled) {
++            rowEnabled = enabled;
++            setAlpha(enabled ? 1f : 0.45f);
++            setClickable(enabled);
++            setEnabled(enabled);
++            toggle.setEnabled(enabled);
++            toggle.setClickable(enabled);
++            toggle.setAlpha(1f);
++            updateAccessibility();
++        }
++
++        public boolean isRowEnabled() {
++            return rowEnabled;
++        }
++
++        /** 更新行内状态短词（如屏幕按钮卡头的全局开关状态）。 */
++        public void setStateTag(CharSequence text, int tone) {
++            stateTag = text;
++            if (tagView instanceof TextView) {
++                TextView tv = (TextView) tagView;
++                tv.setText(text);
++                tv.setVisibility(text == null ? View.GONE : View.VISIBLE);
++            }
++        }
++
++        private void updateAccessibility() {
++            CharSequence state;
++            if (stateTag != null && !rowEnabled) {
++                state = stateTag;
++            } else {
++                state = getContext().getString(toggle.isChecked()
++                        ? R.string.ss_state_on : R.string.ss_state_off);
++            }
++            final CharSequence description =
++                    getContext().getString(R.string.ss_a11y_switch_fmt, title, state);
++            toggle.setContentDescription(description);
++            if (Build.VERSION.SDK_INT >= 30) {
++                toggle.setStateDescription(state);
++            }
++            if (Build.VERSION.SDK_INT >= 21) {
++                final boolean enabled = rowEnabled;
++                toggle.setAccessibilityDelegate(new View.AccessibilityDelegate() {
++                    @Override
++                    public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfo info) {
++                        super.onInitializeAccessibilityNodeInfo(host, info);
++                        info.setClassName("android.widget.Switch");
++                        info.setCheckable(true);
++                        info.setChecked(toggle.isChecked());
++                        info.setEnabled(enabled);
++                        info.setContentDescription(description);
++                    }
++                });
++            }
++        }
++    }
++
++    /** 开关行工厂：整行点击切换，写回由 {@code listener} 负责。 */
++    public static SwitchRow switchRow(Context c, CharSequence title, boolean checked,
++                                      CharSequence stateTag, int tagTone, boolean enabled,
++                                      SwitchRow.OnChange listener) {
++        return new SwitchRow(c, title, checked, stateTag, tagTone, enabled, listener);
++    }
++
++    // ================= .seg =================
++
++    public interface OnOptionPick {
++        void onPick(SettingsCatalog.Option option);
++    }
++
++    /**
++     * 分段控件（≤5 项）：sunken 槽 + 等宽选项，选中白底 + water.6 + 500。
++     * 不可用选项 `aria-disabled` 等价（enabled=false + 0.45 + 状态描述），不靠颜色单独表达。
++     */
++    public static LinearLayout seg(Context c, final List<SettingsCatalog.Option> options,
++                                   String selectedValue, final OnOptionPick listener) {
++        LinearLayout track = PocaUi.row(c);
++        track.setBackground(PocaTokens.fill(c, PocaTokens.SURFACE_SUNKEN, PocaTokens.RADIUS_CONTROL));
++        track.setPadding(PocaTokens.px(c, 3), PocaTokens.px(c, 3),
++                PocaTokens.px(c, 3), PocaTokens.px(c, 3));
++        int selectedIndex = -1;
++        for (int i = 0; i < options.size(); i++) {
++            if (options.get(i).value.equals(selectedValue)) {
++                selectedIndex = i;
++                break;
++            }
++        }
++        for (int i = 0; i < options.size(); i++) {
++            final SettingsCatalog.Option option = options.get(i);
++            final int index = i;
++            TextView optionView = new TextView(c);
++            optionView.setText(option.label);
++            optionView.setGravity(Gravity.CENTER);
++            optionView.setTextSize(PocaTokens.TYPE_BODY);
++            optionView.setIncludeFontPadding(false);
++            optionView.setMinWidth(0);
++            optionView.setMinimumWidth(0);
++            optionView.setPadding(PocaTokens.px(c, PocaTokens.SPACE_2), 0,
++                    PocaTokens.px(c, PocaTokens.SPACE_2), 0);
++            optionView.setClickable(true);
++            optionView.setFocusable(true);
++            optionView.setEnabled(option.enabled);
++            optionView.setAlpha(option.enabled ? 1f : 0.45f);
++            optionView.setTag("seg");
++            final CharSequence description = option.stateTag == null
++                    ? option.label
++                    : c.getString(R.string.ss_a11y_option_fmt, option.label, option.stateTag);
++            optionView.setContentDescription(description);
++            optionView.setOnClickListener(v -> {
++                if (!option.enabled) return;
++                if (listener != null) listener.onPick(option);
++            });
++            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
++                    0, PocaTokens.px(c, PocaTokens.CONTROL_H), 1f);
++            if (i > 0) lp.leftMargin = PocaTokens.px(c, 2);
++            track.addView(optionView, lp);
++            paintSegOption(optionView, index == selectedIndex, option.enabled);
++        }
++        return track;
++    }
++
++    private static void paintSegOption(TextView option, boolean selected, boolean enabled) {
++        Context c = option.getContext();
++        option.setSelected(selected);
++        option.setTextColor(selected ? PocaTokens.WATER_6 : PocaTokens.TEXT_SECONDARY);
++        option.setTypeface(android.graphics.Typeface.create(
++                selected ? PocaTokens.FONT_SANS_MEDIUM : PocaTokens.FONT_SANS,
++                android.graphics.Typeface.NORMAL));
++        if (selected) {
++            option.setBackground(PocaTokens.fill(c, PocaTokens.SURFACE_CARD, 7));
++            if (Build.VERSION.SDK_INT >= 21) option.setElevation(PocaTokens.px(c, 1));
++        } else {
++            option.setBackground(PocaTokens.ripple(c, transparentRound(c, 7), rippleColor()));
++            if (Build.VERSION.SDK_INT >= 21) option.setElevation(0);
++        }
++        option.setAlpha(enabled ? 1f : 0.45f);
++        if (Build.VERSION.SDK_INT >= 30) {
++            option.setStateDescription(selected ? "已选中" : "未选中");
++        }
++    }
++
++    // ================= .slider-row =================
++
++    public interface OnSliderValue {
++        void onValue(SliderRow row, int value);
++    }
++
++    /** 滑块行：标题 + 实时等宽数值/单位 + 两端极值；拖动即时回调（写回由调用方负责）。 */
++    public static final class SliderRow extends LinearLayout {
++        public final SeekBar bar;
++        private final TextView number;
++        private final TextView unitView;
++        private final String key;
++        public final int min, max, step;
++
++        public SliderRow(Context c, CharSequence title, String key, int value,
++                         int min, int max, int step, final OnSliderValue listener) {
++            super(c);
++            this.key = key;
++            this.min = min;
++            this.max = max;
++            this.step = step;
++            setOrientation(VERTICAL);
++
++            LinearLayout head = PocaUi.row(c);
++            head.addView(PocaUi.text(c, title, PocaTokens.TYPE_BODY, PocaTokens.TEXT_PRIMARY, false),
++                    new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
++            number = PocaUi.mono(c, "0", PocaTokens.TYPE_BODY, PocaTokens.TEXT_PRIMARY);
++            head.addView(number, new LinearLayout.LayoutParams(
++                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
++            unitView = PocaUi.text(c, SettingsCatalog.sliderUnit(c, key),
++                    PocaTokens.TYPE_BODY, PocaTokens.TEXT_SECONDARY, false);
++            LinearLayout.LayoutParams unitLp = new LinearLayout.LayoutParams(
++                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++            unitLp.leftMargin = PocaTokens.px(c, 3);
++            head.addView(unitView, unitLp);
++            addView(head, new LinearLayout.LayoutParams(
++                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
++
++            bar = new SeekBar(c);
++            bar.setMax(steps());
++            bar.setProgressDrawable(progressDrawable(c));
++            bar.setThumb(thumbDrawable(c));
++            if (Build.VERSION.SDK_INT >= 21) bar.setSplitTrack(false);
++            bar.setPadding(0, 0, 0, 0);
++            bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
++                @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
++                    int raw = clampRaw(min + progress * step);
++                    updateValue(raw, listener);
++                    if (fromUser && listener != null) listener.onValue(SliderRow.this, raw);
++                }
++
++                @Override public void onStartTrackingTouch(SeekBar seekBar) { }
++
++                @Override public void onStopTrackingTouch(SeekBar seekBar) { }
++            });
++            LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(
++                    LinearLayout.LayoutParams.MATCH_PARENT, PocaTokens.px(c, PocaTokens.CONTROL_H));
++            barLp.topMargin = PocaTokens.px(c, 2);
++            addView(bar, barLp);
++
++            LinearLayout scale = PocaUi.row(c);
++            scale.addView(PocaUi.text(c, SettingsCatalog.sliderMinLabel(c, key),
++                    PocaTokens.TYPE_TINY, PocaTokens.TEXT_MUTED, false),
++                    new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
++            TextView maxLabel = PocaUi.text(c, SettingsCatalog.sliderMaxLabel(c, key),
++                    PocaTokens.TYPE_TINY, PocaTokens.TEXT_MUTED, false);
++            maxLabel.setGravity(Gravity.END);
++            scale.addView(maxLabel, new LinearLayout.LayoutParams(0,
++                    LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
++            addView(scale, new LinearLayout.LayoutParams(
++                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
++
++            setValue(value);
++        }
++
++        private int steps() {
++            return Math.max(1, (max - min) / Math.max(1, step));
++        }
++
++        private int clampRaw(int raw) {
++            return Math.max(min, Math.min(max, raw));
++        }
++
++        private int rawOf(int progress) {
++            return clampRaw(min + progress * step);
++        }
++
++        public int getRawValue() {
++            return rawOf(bar.getProgress());
++        }
++
++        public void setValue(int raw) {
++            int progress = (clampRaw(raw) - min) / Math.max(1, step);
++            bar.setProgress(progress);
++            updateValue(rawOf(progress), null);
++        }
++
++        public void setRowEnabled(boolean enabled) {
++            setAlpha(enabled ? 1f : 0.45f);
++            bar.setEnabled(enabled);
++            bar.setAlpha(1f);
++            setEnabled(enabled);
++        }
++
++        private void updateValue(int raw, OnSliderValue listener) {
++            number.setText(SettingsCatalog.sliderNumber(key, raw));
++            String text = SettingsCatalog.formatSlider(getContext(), key, raw);
++            bar.setContentDescription(getContext().getString(
++                    R.string.ss_a11y_slider_fmt, getTitleText(), text));
++            if (Build.VERSION.SDK_INT >= 30) {
++                bar.setStateDescription(text);
++            }
++            if (listener != null) listener.onValue(this, raw);
++        }
++
++        private CharSequence getTitleText() {
++            // 标题在 head 的第一个子 View；读出来拼 a11y 文本（不额外持有引用）。
++            LinearLayout head = (LinearLayout) getChildAt(0);
++            View first = head.getChildAt(0);
++            if (first instanceof TextView) return ((TextView) first).getText();
++            return "";
++        }
++
++        private static Drawable progressDrawable(Context c) {
++            int trackH = Math.max(1, PocaTokens.px(c, 4));
++            // 轨道：sunken 底 + 1dp hairline 描边（白卡上保证可见），进展提亮 water.4。
++            GradientDrawable bg = PocaTokens.outlined(c, PocaTokens.SURFACE_SUNKEN,
++                    PocaTokens.LINE_HAIRLINE, 2, 1);
++            GradientDrawable progress = PocaTokens.fill(c, PocaTokens.WATER_4, 2);
++            ClipDrawable clip = new ClipDrawable(progress, Gravity.LEFT, ClipDrawable.HORIZONTAL);
++            int vInset = Math.max(0, (PocaTokens.px(c, PocaTokens.CONTROL_H) - trackH) / 2);
++            LayerDrawable layers = new LayerDrawable(new Drawable[]{
++                    new InsetDrawable(bg, 0, vInset, 0, vInset),
++                    new InsetDrawable(clip, 0, vInset, 0, vInset)});
++            layers.setId(0, android.R.id.background);
++            layers.setId(1, android.R.id.progress);
++            return layers;
++        }
++
++        private static Drawable thumbDrawable(Context c) {
++            int size = PocaTokens.px(c, 16);
++            GradientDrawable thumb = new GradientDrawable();
++            thumb.setShape(GradientDrawable.OVAL);
++            thumb.setColor(PocaTokens.SURFACE_CARD);
++            thumb.setStroke(Math.max(1, PocaTokens.px(c, 1)), PocaTokens.LINE_STRONG);
++            thumb.setSize(size, size);
++            return thumb;
++        }
++    }
++
++    // ================= .opt + .optlist =================
++
++    public interface OnOptionRowPick {
++        void onPick(OptRow row, SettingsCatalog.Option option);
++    }
++
++    /**
++     * 选择行 + 内联选项列表（不弹窗）：名称 + 当前值 + chevron，点击在**同一布局内**展开；
++     * 选中项 info 底 + water.6 + 对勾。长列表（语言 26 项）用 `+N` 一次性披露。
++     */
++    public static final class OptRow extends LinearLayout {
++        private final TextView name;
++        private final TextView value;
++        private final ImageView arrow;
++        private final LinearLayout header;
++        private final LinearLayout listBox;
++        private final LinearLayout confirmBox;
++        private final String iconName;
++        private List<SettingsCatalog.Option> options;
++        private String selectedValue;
++        private OnOptionRowPick listener;
++        private int visibleLimit = Integer.MAX_VALUE;
++        private boolean showAll;
++        private boolean expanded;
++        private boolean rowEnabled = true;
++        private Runnable headerAction;
++
++        public OptRow(Context c, CharSequence title, CharSequence valueText, String iconName) {
++            super(c);
++            this.iconName = iconName;
++            setOrientation(VERTICAL);
++
++            header = PocaUi.row(c);
++            header.setMinimumHeight(PocaTokens.px(c, PocaTokens.CONTROL_H));
++            header.setPadding(PocaTokens.px(c, 2), 0, PocaTokens.px(c, 2), 0);
++            header.setBackground(PocaTokens.ripple(c, transparentRound(c, PocaTokens.RADIUS_CONTROL), rippleColor()));
++            header.setClickable(true);
++            header.setFocusable(true);
++            name = PocaUi.text(c, title, PocaTokens.TYPE_BODY, PocaTokens.TEXT_PRIMARY, false);
++            header.addView(name, new LinearLayout.LayoutParams(0,
++                    LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
++            value = PocaUi.text(c, valueText, PocaTokens.TYPE_BODY, PocaTokens.TEXT_BODY, false);
++            PocaTokens.tabular(value);
++            header.addView(value, new LinearLayout.LayoutParams(
++                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
++            arrow = PocaUi.iconView(c, iconName, 16, PocaTokens.TEXT_MUTED);
++            LinearLayout.LayoutParams arrowLp = new LinearLayout.LayoutParams(
++                    PocaTokens.px(c, 16), PocaTokens.px(c, 16));
++            arrowLp.leftMargin = PocaTokens.px(c, PocaTokens.SPACE_2);
++            header.addView(arrow, arrowLp);
++            header.setOnClickListener(v -> {
++                if (!rowEnabled) return;
++                if (headerAction != null) {
++                    headerAction.run();
++                } else {
++                    setExpanded(!expanded, true);
++                }
++            });
++            addView(header, new LinearLayout.LayoutParams(
++                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
++
++            listBox = PocaUi.column(c);
++            listBox.setVisibility(GONE);
++            addView(listBox, new LinearLayout.LayoutParams(
++                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
++
++            confirmBox = PocaUi.column(c);
++            addView(confirmBox, new LinearLayout.LayoutParams(
++                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
++            updateAccessibility();
++        }
++
++        public void setValueText(CharSequence text) {
++            value.setText(text);
++            updateAccessibility();
++        }
++
++        /** 动作行（例如「重置屏幕按钮布局」）：点击整行触发动作，不展开选项列表。 */
++        public void setHeaderAction(Runnable action) {
++            this.headerAction = action;
++        }
++
++        public void setVisibleLimit(int limit) {
++            visibleLimit = limit;
++        }
++
++        public void bindOptions(List<SettingsCatalog.Option> options, String selectedValue,
++                                OnOptionRowPick listener) {
++            this.options = options;
++            this.selectedValue = selectedValue;
++            this.listener = listener;
++            rebuildList();
++        }
++
++        public void refreshSelection(String selectedValue) {
++            this.selectedValue = selectedValue;
++            rebuildList();
++        }
++
++        public boolean isExpanded() {
++            return expanded;
++        }
++
++        public LinearLayout confirmArea() {
++            return confirmBox;
++        }
++
++        public void setRowEnabled(boolean enabled) {
++            rowEnabled = enabled;
++            setAlpha(enabled ? 1f : 0.45f);
++            header.setEnabled(enabled);
++            header.setClickable(enabled);
++            if (!enabled) setExpanded(false, false);
++            updateAccessibility();
++        }
++
++        public void setExpanded(boolean expand, boolean animate) {
++            if (expanded == expand) return;
++            expanded = expand;
++            arrow.setRotation(expand ? 180f : 0f);
++            updateAccessibility();
++            int from = listBox.getHeight();
++            listBox.setVisibility(View.VISIBLE);
++            listBox.measure(MeasureSpec.makeMeasureSpec(getWidth() > 0 ? getWidth()
++                            : PocaTokens.px(getContext(), 320), MeasureSpec.AT_MOST),
++                    MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
++            final int target = listBox.getMeasuredHeight();
++            if (expand) listBox.getLayoutParams().height = target;
++            if (!animate || !animationsEnabled(getContext())) {
++                listBox.setVisibility(expand ? View.VISIBLE : View.GONE);
++                listBox.getLayoutParams().height = ViewGroup.LayoutParams.WRAP_CONTENT;
++                listBox.requestLayout();
++                return;
++            }
++            ValueAnimator anim = ValueAnimator.ofInt(expand ? 0 : target, expand ? target : 0);
++            anim.setDuration(180);
++            anim.setInterpolator(new DecelerateInterpolator());
++            anim.addUpdateListener(a -> {
++                listBox.getLayoutParams().height = (int) a.getAnimatedValue();
++                listBox.requestLayout();
++            });
++            anim.addListener(new android.animation.AnimatorListenerAdapter() {
++                @Override public void onAnimationEnd(android.animation.Animator animation) {
++                    if (!expand) listBox.setVisibility(View.GONE);
++                    listBox.getLayoutParams().height = ViewGroup.LayoutParams.WRAP_CONTENT;
++                    listBox.requestLayout();
++                }
++            });
++            anim.start();
++        }
++
++        private void rebuildList() {
++            listBox.removeAllViews();
++            if (options == null || options.isEmpty()) return;
++            int limit = Math.min(options.size(), showAll ? options.size() : visibleLimit);
++            LinearLayout row = null;
++            for (int i = 0; i < limit; i++) {
++                if (i % 2 == 0) {
++                    row = PocaUi.row(getContext());
++                    LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
++                            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++                    if (i > 0) rowLp.topMargin = PocaTokens.px(getContext(), 6);
++                    listBox.addView(row, rowLp);
++                }
++                View optionView = optionButton(row, options.get(i));
++                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
++                        0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
++                if (row.getChildCount() > 0) lp.leftMargin = PocaTokens.px(getContext(), 6);
++                row.addView(optionView, lp);
++                if (i == limit - 1 && row.getChildCount() == 1) {
++                    // 奇数个选项时补一个占位，保持两列等宽。
++                    View spacer = new View(getContext());
++                    LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(0, 1, 1f);
++                    sp.leftMargin = PocaTokens.px(getContext(), 6);
++                    row.addView(spacer, sp);
++                }
++            }
++            if (!showAll && options.size() > limit) {
++                int hidden = options.size() - limit;
++                TextView more = PocaUi.text(getContext(),
++                        getContext().getString(R.string.ss_a11y_more_fmt, hidden),
++                        PocaTokens.TYPE_CAPTION, PocaTokens.WATER_6, true);
++                more.setGravity(Gravity.CENTER);
++                more.setMinHeight(PocaTokens.px(getContext(), PocaTokens.CONTROL_H));
++                more.setBackground(PocaTokens.ripple(getContext(),
++                        PocaTokens.outlined(getContext(), PocaTokens.SURFACE_SUBTLE,
++                                PocaTokens.LINE_HAIRLINE, PocaTokens.RADIUS_CONTROL, 1), rippleColor()));
++                more.setClickable(true);
++                more.setFocusable(true);
++                more.setOnClickListener(v -> {
++                    showAll = true;
++                    rebuildList();
++                });
++                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
++                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++                lp.topMargin = PocaTokens.px(getContext(), 6);
++                listBox.addView(more, lp);
++            }
++        }
++
++        private View optionButton(LinearLayout parentRow, final SettingsCatalog.Option option) {
++            Context c = getContext();
++            boolean selected = option.value.equals(selectedValue);
++            LinearLayout btn = PocaUi.row(c);
++            btn.setMinimumHeight(PocaTokens.px(c, PocaTokens.CONTROL_H));
++            btn.setPadding(PocaTokens.px(c, PocaTokens.SPACE_3), 0,
++                    PocaTokens.px(c, PocaTokens.SPACE_2), 0);
++            btn.setClickable(true);
++            btn.setFocusable(true);
++            btn.setSelected(selected);
++            if (selected) {
++                btn.setBackground(PocaTokens.outlined(c, PocaTokens.SIGNAL_INFO_BG,
++                        PocaTokens.WATER_3, PocaTokens.RADIUS_CONTROL, 1));
++            } else {
++                btn.setBackground(PocaTokens.ripple(c, PocaTokens.outlined(c, PocaTokens.SURFACE_SUBTLE,
++                        PocaTokens.LINE_HAIRLINE, PocaTokens.RADIUS_CONTROL, 1), rippleColor()));
++            }
++            TextView label = PocaUi.text(c, option.label, PocaTokens.TYPE_BODY,
++                    selected ? PocaTokens.WATER_6 : PocaTokens.TEXT_BODY, selected);
++            btn.addView(label, new LinearLayout.LayoutParams(0,
++                    LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
++            ImageView check = PocaUi.iconView(c, PocaIcons.CHECK, 14,
++                    selected ? PocaTokens.ACCENT : PocaTokens.ACCENT);
++            check.setAlpha(selected ? 1f : 0f);
++            btn.addView(check, new LinearLayout.LayoutParams(
++                    PocaTokens.px(c, 14), PocaTokens.px(c, 14)));
++            btn.setContentDescription(c.getString(R.string.ss_a11y_option_fmt, option.label,
++                    selected ? "已选中" : "未选中"));
++            btn.setOnClickListener(v -> {
++                if (!rowEnabled) return;
++                if (listener != null) listener.onPick(this, option);
++            });
++            return btn;
++        }
++
++        private void updateAccessibility() {
++            final boolean isExpanded = expanded;
++            final CharSequence expandedWord = getContext().getString(expanded
++                    ? R.string.ss_a11y_opt_expanded : R.string.ss_a11y_opt_collapsed);
++            CharSequence desc = name.getText() + "，" + value.getText() + "，"
++                    + (headerAction != null ? "" : expandedWord);
++            header.setContentDescription(desc);
++            if (Build.VERSION.SDK_INT >= 30) {
++                header.setStateDescription(headerAction != null ? "" : expandedWord);
++            }
++            if (Build.VERSION.SDK_INT >= 21) {
++                header.setAccessibilityDelegate(new View.AccessibilityDelegate() {
++                    @Override
++                    public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfo info) {
++                        super.onInitializeAccessibilityNodeInfo(host, info);
++                        info.setClassName("android.widget.Button");
++                        info.setSelected(isExpanded);
++                        if (headerAction == null) {
++                            // aria-expanded / aria-controls 的等价语义（API 33+ 支持 expanded state）。
++                            info.addAction(isExpanded
++                                    ? AccessibilityNodeInfo.ACTION_COLLAPSE
++                                    : AccessibilityNodeInfo.ACTION_EXPAND);
++                            if (Build.VERSION.SDK_INT >= 33) {
++                                info.setExpandedState(isExpanded
++                                        ? AccessibilityNodeInfo.EXPANDED_STATE_FULL
++                                        : AccessibilityNodeInfo.EXPANDED_STATE_COLLAPSED);
++                            }
++                        }
++                        info.setContentDescription(host.getContentDescription());
++                    }
++                });
++            }
++        }
++    }
++
++    public static OptRow optRow(Context c, CharSequence title, CharSequence valueText, String iconName) {
++        return new OptRow(c, title, valueText, iconName);
++    }
++
++    // ================= .confirm =================
++
++    /** 就地确认条：只写操作后果一句话 + 取消/确认；入场 rise 180ms（尊重系统动画缩放）。 */
++    public static LinearLayout confirm(Context c, int tone, CharSequence message,
++                                       CharSequence cancelText, CharSequence confirmText,
++                                       int confirmVariant, final Runnable onCancel,
++                                       final Runnable onConfirm) {
++        LinearLayout bar = PocaUi.row(c);
++        int bg = tone == PocaTokens.TONE_DANGER ? PocaTokens.SIGNAL_DANGER_BG : PocaTokens.SIGNAL_WARN_BG;
++        int fg = tone == PocaTokens.TONE_DANGER ? PocaTokens.SIGNAL_DANGER : PocaTokens.SIGNAL_WARN;
++        bar.setBackground(PocaTokens.fill(c, bg, PocaTokens.RADIUS_CONTROL));
++        bar.setPadding(PocaTokens.px(c, PocaTokens.SPACE_3), PocaTokens.px(c, 10),
++                PocaTokens.px(c, PocaTokens.SPACE_3), PocaTokens.px(c, 10));
++        TextView msg = PocaUi.text(c, message, PocaTokens.TYPE_BODY, fg, false);
++        bar.addView(msg, new LinearLayout.LayoutParams(0,
++                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
++        android.widget.Button cancel = PocaUi.btn(c, cancelText, PocaTokens.SECONDARY);
++        LinearLayout.LayoutParams cancelLp = new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++        cancelLp.leftMargin = PocaTokens.px(c, PocaTokens.SPACE_2);
++        cancel.setOnClickListener(v -> {
++            if (onCancel != null) onCancel.run();
++        });
++        bar.addView(cancel, cancelLp);
++        android.widget.Button confirm = PocaUi.btn(c, confirmText, confirmVariant);
++        LinearLayout.LayoutParams confirmLp = new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++        confirmLp.leftMargin = PocaTokens.px(c, PocaTokens.SPACE_2);
++        confirm.setOnClickListener(v -> {
++            if (onConfirm != null) onConfirm.run();
++        });
++        bar.addView(confirm, confirmLp);
++        riseIn(bar);
++        return bar;
++    }
++
++    // ================= .dep =================
++
++    /** 依赖组：整组缩进 12dp + 左侧 1px hairline；父项关闭时 0.45 + 不可命中。 */
++    public static LinearLayout depGroup(Context c) {
++        LinearLayout dep = PocaUi.column(c);
++        dep.setPadding(PocaTokens.px(c, PocaTokens.SPACE_3), 0, 0, 0);
++        dep.setBackground(new LeftLineDrawable(c, PocaTokens.LINE_HAIRLINE));
++        dep.setTag("dep");
++        return dep;
++    }
++
++    /** 递归地把依赖组里的控件置为不可用（开关/滑块/选择行都覆盖）。 */
++    public static void setSubtreeEnabled(View view, boolean enabled) {
++        if (view == null) return;
++        view.setEnabled(enabled);
++        if (view instanceof PocaUi.PocaSwitch) {
++            ((PocaUi.PocaSwitch) view).setEnabled(enabled);
++        } else if (view instanceof SeekBar) {
++            view.setEnabled(enabled);
++        }
++        if (view instanceof SwitchRow) {
++            ((SwitchRow) view).setRowEnabled(enabled);
++            return;
++        }
++        if (view instanceof SliderRow) {
++            ((SliderRow) view).setRowEnabled(enabled);
++            return;
++        }
++        if (view instanceof OptRow) {
++            ((OptRow) view).setRowEnabled(enabled);
++            return;
++        }
++        if (view instanceof ViewGroup) {
++            ViewGroup group = (ViewGroup) view;
++            for (int i = 0; i < group.getChildCount(); i++) {
++                setSubtreeEnabled(group.getChildAt(i), enabled);
++            }
++        }
++    }
++
++    /** 只改整组透明度 + 命中，不写任何说明句。 */
++    public static void setDepEnabled(View dep, boolean parentEnabled) {
++        if (dep == null) return;
++        dep.setAlpha(parentEnabled ? 1f : 0.45f);
++        setSubtreeEnabled(dep, parentEnabled);
++    }
++
++    // ================= 动画 =================
++
++    /** 系统动画缩放为 0（移除动画）时全部降为直接跳变。 */
++    public static boolean animationsEnabled(Context c) {
++        try {
++            float scale = Settings.Global.getFloat(c.getContentResolver(),
++                    Settings.Global.ANIMATOR_DURATION_SCALE, 1f);
++            return scale != 0f;
++        } catch (Throwable ignored) {
++            return true;
++        }
++    }
++
++    /** 分类切换 / 入场：180ms 淡入 + 6dp 上移；动画关闭时直接显示。 */
++    public static void riseIn(View view) {
++        if (view == null) return;
++        Context c = view.getContext();
++        if (!animationsEnabled(c)) {
++            view.setAlpha(1f);
++            view.setTranslationY(0f);
++            return;
++        }
++        view.setAlpha(0f);
++        view.setTranslationY(PocaTokens.px(c, 6));
++        view.animate().alpha(1f).translationY(0f)
++                .setDuration(180)
++                .setInterpolator(new DecelerateInterpolator())
++                .start();
++    }
++
++    /** 横向分类 chips 容器（可滚动、隐藏滚动条）。 */
++    public static HorizontalScrollView chipsScroll(Context c, View chips) {
++        HorizontalScrollView scroll = new HorizontalScrollView(c);
++        scroll.setHorizontalScrollBarEnabled(false);
++        scroll.setFillViewport(true);
++        scroll.setClipToPadding(false);
++        scroll.addView(chips, new HorizontalScrollView.LayoutParams(
++                HorizontalScrollView.LayoutParams.WRAP_CONTENT,
++                HorizontalScrollView.LayoutParams.WRAP_CONTENT));
++        return scroll;
++    }
++
++    /** 滚动容器：纵向、fillViewport、无滚动条（用于 pane 内容）。 */
++    public static ScrollView scroll(Context c) {
++        ScrollView scroll = new ScrollView(c);
++        scroll.setFillViewport(true);
++        scroll.setClipToPadding(false);
++        scroll.setVerticalScrollBarEnabled(false);
++        scroll.setBackgroundColor(PocaTokens.SURFACE_CANVAS);
++        return scroll;
++    }
++
++    /** 行/按钮按压涟漪：8% accent（不用字面色值）。 */
++    static int rippleColor() {
++        return PocaUi.colorAlpha(PocaTokens.ACCENT, 0.08f);
++    }
++
++    static GradientDrawable transparentRound(Context c, int radiusDp) {
++        GradientDrawable d = new GradientDrawable();
++        d.setColor(0x00000000);
++        d.setCornerRadius(PocaTokens.px(c, radiusDp));
++        return d;
++    }
++
++    /** 左侧 1px 竖线（`.dep` 归属线）：只画左边框，高度跟随内容。 */
++    private static final class LeftLineDrawable extends Drawable {
++        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
++        private final int width;
++        private final Rect bounds = new Rect();
++
++        LeftLineDrawable(Context c, int color) {
++            paint.setColor(color);
++            width = Math.max(1, PocaTokens.px(c, 1));
++        }
++
++        @Override public void draw(Canvas canvas) {
++            bounds.set(0, 0, width, getBounds().height());
++            canvas.drawRect(bounds, paint);
++        }
++
++        @Override public void setAlpha(int alpha) { paint.setAlpha(alpha); }
++        @Override public void setColorFilter(android.graphics.ColorFilter cf) { paint.setColorFilter(cf); }
++        @Override public int getOpacity() { return android.graphics.PixelFormat.TRANSLUCENT; }
++    }
++}
+diff --git a/app/src/main/res/values/strings_stream_settings.xml b/app/src/main/res/values/strings_stream_settings.xml
+new file mode 100644
+index 0000000..65e635e
+--- /dev/null
++++ b/app/src/main/res/values/strings_stream_settings.xml
+@@ -0,0 +1,143 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- 串流设置（Bento 重实现）文案。文案规则：名词短语标题、不写解释性 summary、
++     只在操作后果处写一句（确认条），数值带单位，空值 —。 -->
++<resources>
++    <string name="ss_title">串流设置</string>
++    <string name="ss_auto_save">自动保存</string>
++    <string name="ss_nav_group">分类</string>
++
++    <!-- 分类 -->
++    <string name="ss_cat_video">画面</string>
++    <string name="ss_cat_audio">音频</string>
++    <string name="ss_cat_gamepad">手柄</string>
++    <string name="ss_cat_input">输入</string>
++    <string name="ss_cat_osc">屏幕按钮</string>
++    <string name="ss_cat_host">被控端</string>
++    <string name="ss_cat_ui">界面</string>
++    <string name="ss_cat_advanced">高级</string>
++
++    <!-- 41 项标题（顺序与 preferences.xml 一致） -->
++    <string name="ss_t_resolution">视频分辨率</string>
++    <string name="ss_t_fps">视频帧数</string>
++    <string name="ss_t_bitrate">视频码率</string>
++    <string name="ss_t_frame_pacing">视频帧速调节</string>
++    <string name="ss_t_stretch">将画面拉伸至全屏</string>
++    <string name="ss_t_audio_config">环绕声设置</string>
++    <string name="ss_t_audiofx">系统均衡器</string>
++    <string name="ss_t_deadzone">摇杆死区</string>
++    <string name="ss_t_multi_controller">自动检测手柄</string>
++    <string name="ss_t_usb_driver">Xbox 360 / One 手柄驱动</string>
++    <string name="ss_t_usb_bind_all">覆盖安卓手柄支持</string>
++    <string name="ss_t_mouse_emulation">通过手柄模拟鼠标</string>
++    <string name="ss_t_analog_scrolling">使用摇杆控制鼠标移动</string>
++    <string name="ss_t_vibrate_fallback">用设备震动模拟游戏震动</string>
++    <string name="ss_t_vibrate_strength">模拟震动强度</string>
++    <string name="ss_t_flip_face_buttons">反转技能键</string>
++    <string name="ss_t_touchpad_as_mouse">始终使用触摸板控制鼠标</string>
++    <string name="ss_t_motion_sensors">允许使用手柄的运动传感器</string>
++    <string name="ss_t_motion_fallback">模拟手柄运动传感器</string>
++    <string name="ss_t_touchscreen_trackpad">将触控屏作为触控板使用</string>
++    <string name="ss_t_mouse_nav_buttons">启用前进后退鼠标键</string>
++    <string name="ss_t_absolute_mouse_mode">适合远程桌面的鼠标模式</string>
++    <string name="ss_t_show_osc">显示屏幕控制按钮</string>
++    <string name="ss_t_vibrate_osc">启用震动</string>
++    <string name="ss_t_only_l3r3">只显示 L3 和 R3</string>
++    <string name="ss_t_show_guide">显示导航键</string>
++    <string name="ss_t_osc_opacity">透明度</string>
++    <string name="ss_t_reset_osc">重置屏幕按钮布局</string>
++    <string name="ss_t_sops">优化游戏设置</string>
++    <string name="ss_t_host_audio">在电脑上播放声音</string>
++    <string name="ss_t_pip">画中画观察模式</string>
++    <string name="ss_t_language">显示语言</string>
++    <string name="ss_t_small_icon">使用小图标</string>
++    <string name="ss_t_unlock_fps">解锁所有可用帧数</string>
++    <string name="ss_t_reduce_refresh">允许降低刷新率</string>
++    <string name="ss_t_disable_warnings">禁用错误提示</string>
++    <string name="ss_t_video_format">编解码器</string>
++    <string name="ss_t_hdr">启用 HDR</string>
++    <string name="ss_t_full_range">强制完全动态范围</string>
++    <string name="ss_t_perf_overlay">启用性能信息</string>
++    <string name="ss_t_latency_toast">串流完毕显示延迟信息</string>
++
++    <!-- 卡内分组标题 -->
++    <string name="ss_head_resolution">分辨率</string>
++    <string name="ss_head_fps">帧率</string>
++    <string name="ss_head_bitrate">码率</string>
++    <string name="ss_head_pacing">帧速调节</string>
++    <string name="ss_head_surround">环绕声</string>
++    <string name="ss_head_audiofx">音效</string>
++    <string name="ss_head_stick_driver">摇杆与驱动</string>
++    <string name="ss_head_mouse">鼠标模拟</string>
++    <string name="ss_head_vibrate">震动</string>
++    <string name="ss_head_buttons">按键与传感器</string>
++    <string name="ss_head_touch">触控</string>
++    <string name="ss_head_remote">远程桌面</string>
++    <string name="ss_head_osc">屏幕控制按钮</string>
++    <string name="ss_head_layout">布局</string>
++    <string name="ss_head_game">游戏</string>
++    <string name="ss_head_sound">声音</string>
++    <string name="ss_head_language">语言</string>
++    <string name="ss_head_display">显示</string>
++    <string name="ss_head_fps_hints">帧率与提示</string>
++    <string name="ss_head_encode">编码</string>
++    <string name="ss_head_info">信息</string>
++
++    <!-- 选项 -->
++    <string name="ss_opt_stereo">立体声</string>
++    <string name="ss_opt_51">5.1</string>
++    <string name="ss_opt_71">7.1</string>
++    <string name="ss_opt_pacing_latency">延迟</string>
++    <string name="ss_opt_pacing_balanced">平衡</string>
++    <string name="ss_opt_pacing_cap_fps">限帧</string>
++    <string name="ss_opt_pacing_smoothness">流畅</string>
++    <string name="ss_opt_none">无</string>
++    <string name="ss_opt_left_stick">左摇杆</string>
++    <string name="ss_opt_right_stick">右摇杆</string>
++    <string name="ss_opt_codec_auto">自动</string>
++    <string name="ss_opt_codec_av1">AV1</string>
++    <string name="ss_opt_codec_hevc">HEVC</string>
++    <string name="ss_opt_codec_h264">H.264</string>
++    <string name="ss_lang_follow_system">跟随系统</string>
++
++    <!-- 运行时追加项（原生分辨率 / 原生帧率） -->
++    <string name="ss_native">原生</string>
++    <string name="ss_native_fullscreen">原生全屏</string>
++    <string name="ss_native_portrait">竖屏</string>
++    <string name="ss_native_landscape">横屏</string>
++    <string name="ss_native_fps_fmt">原生 (%1$d fps)</string>
++
++    <!-- 状态短词 / 值 -->
++    <string name="ss_tag_experimental">实验性</string>
++    <string name="ss_tag_unsupported">不支持</string>
++    <string name="ss_tag_locked">未解锁</string>
++    <string name="ss_tag_unlocked">已解锁</string>
++    <string name="ss_tag_on">开</string>
++    <string name="ss_tag_off">关</string>
++    <string name="ss_saved">已保存</string>
++    <string name="ss_default_value">默认</string>
++    <string name="ss_empty">—</string>
++    <string name="ss_count_fmt">%1$d 项</string>
++    <string name="ss_channels_fmt">%1$d 声道</string>
++    <string name="ss_fps_fmt">%1$d fps</string>
++    <string name="ss_mbps_fmt">%1$s Mbps</string>
++    <string name="ss_percent_fmt">%1$s %%</string>
++
++    <!-- 确认条：只写操作后果 -->
++    <string name="ss_confirm_native_res_fmt">将以 %1$s 串流，设备或网络不足时可能卡顿</string>
++    <string name="ss_confirm_reset">屏幕按钮将恢复默认大小与位置</string>
++    <string name="ss_cancel">取消</string>
++    <string name="ss_confirm">确认</string>
++    <string name="ss_reset">重置</string>
++
++    <!-- 无障碍 -->
++    <string name="ss_state_on">已开启</string>
++    <string name="ss_state_off">已关闭</string>
++    <string name="ss_unavailable">不可用</string>
++    <string name="ss_a11y_category_fmt">%1$s，%2$d 项</string>
++    <string name="ss_a11y_switch_fmt">%1$s，%2$s</string>
++    <string name="ss_a11y_opt_expanded">已展开</string>
++    <string name="ss_a11y_opt_collapsed">已收起</string>
++    <string name="ss_a11y_option_fmt">%1$s，%2$s</string>
++    <string name="ss_a11y_more_fmt">+%1$d</string>
++    <string name="ss_a11y_slider_fmt">%1$s %2$s</string>
++</resources>
+diff --git a/app/src/test/java/com/limelight/poca/StreamSettingsCatalogTest.java b/app/src/test/java/com/limelight/poca/StreamSettingsCatalogTest.java
+new file mode 100644
+index 0000000..85d2857
+--- /dev/null
++++ b/app/src/test/java/com/limelight/poca/StreamSettingsCatalogTest.java
+@@ -0,0 +1,794 @@
++package com.limelight.poca;
++
++import android.app.Application;
++import android.content.Context;
++import android.content.Intent;
++import android.content.SharedPreferences;
++import android.preference.PreferenceManager;
++import android.util.Xml;
++import android.view.View;
++import android.view.ViewGroup;
++import android.widget.TextView;
++
++import com.limelight.R;
++
++import org.junit.Before;
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.Robolectric;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.RuntimeEnvironment;
++import org.robolectric.annotation.Config;
++import org.xmlpull.v1.XmlPullParser;
++
++import java.util.ArrayList;
++import java.util.LinkedHashMap;
++import java.util.List;
++import java.util.Map;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertNotNull;
++import static org.junit.Assert.assertNull;
++import static org.junit.Assert.assertTrue;
++
++/**
++ * {@link SettingsCatalog} / {@link PocaStreamSettingsActivity} 的契约测试：
++ * 41 项与 preferences.xml 的 key/默认值不漂移、5 组依赖、能力剔除矩阵、取值格式化、
++ * SharedPreferences 读写与副作用、平板/手机布局骨架。
++ */
++@RunWith(RobolectricTestRunner.class)
++@Config(sdk = 28, application = Application.class)
++public class StreamSettingsCatalogTest {
++    private static final String ANDROID_NS = "http://schemas.android.com/apk/res/android";
++
++    private Context context;
++    private SharedPreferences prefs;
++
++    @Before
++    public void setUp() {
++        context = RuntimeEnvironment.getApplication();
++        prefs = PreferenceManager.getDefaultSharedPreferences(context);
++        prefs.edit().clear().commit();
++        Fixture.override = null;
++    }
++
++    // ================= 工具 =================
++
++    private SettingsCatalog.State fullState() {
++        return new SettingsCatalog.State(context, SettingsCatalog.Capabilities.forTest());
++    }
++
++    private SettingsCatalog.State stateWith(Mutator mutator) {
++        SettingsCatalog.Capabilities caps = SettingsCatalog.Capabilities.forTest();
++        mutator.mutate(caps);
++        return new SettingsCatalog.State(context, caps);
++    }
++
++    private interface Mutator {
++        void mutate(SettingsCatalog.Capabilities caps);
++    }
++
++    private boolean visible(SettingsCatalog.State state, String key) {
++        return state.isVisible(SettingsCatalog.item(key));
++    }
++
++    private List<String> optionValues(List<SettingsCatalog.Option> options) {
++        List<String> values = new ArrayList<>();
++        for (SettingsCatalog.Option option : options) values.add(option.value);
++        return values;
++    }
++
++    private SettingsCatalog.Option option(List<SettingsCatalog.Option> options, String value) {
++        for (SettingsCatalog.Option option : options) {
++            if (option.value.equals(value)) return option;
++        }
++        return null;
++    }
++
++    private Map<String, String> xmlKeysAndDefaults() throws Exception {
++        XmlPullParser parser = context.getResources().getXml(R.xml.preferences);
++        Map<String, String> out = new LinkedHashMap<>();
++        int event;
++        while ((event = parser.next()) != XmlPullParser.END_DOCUMENT) {
++            if (event != XmlPullParser.START_TAG) continue;
++            String tag = parser.getName();
++            if ("PreferenceScreen".equals(tag) || "PreferenceCategory".equals(tag)) continue;
++            String key = parser.getAttributeValue(ANDROID_NS, "key");
++            if (key == null) continue;
++            out.put(key, parser.getAttributeValue(ANDROID_NS, "defaultValue"));
++        }
++        return out;
++    }
++
++    private static View findTagged(View root, String tag) {
++        if (root == null) return null;
++        if (tag.equals(root.getTag())) return root;
++        if (root instanceof ViewGroup) {
++            ViewGroup group = (ViewGroup) root;
++            for (int i = 0; i < group.getChildCount(); i++) {
++                View found = findTagged(group.getChildAt(i), tag);
++                if (found != null) return found;
++            }
++        }
++        return null;
++    }
++
++    private static boolean containsText(View root, String text) {
++        if (root instanceof TextView) {
++            CharSequence value = ((TextView) root).getText();
++            if (value != null && text.contentEquals(value)) return true;
++        }
++        if (root instanceof ViewGroup) {
++            ViewGroup group = (ViewGroup) root;
++            for (int i = 0; i < group.getChildCount(); i++) {
++                if (containsText(group.getChildAt(i), text)) return true;
++            }
++        }
++        return false;
++    }
++
++    private static int countTaggedPrefix(ViewGroup root, String prefix) {
++        int count = 0;
++        for (int i = 0; i < root.getChildCount(); i++) {
++            View child = root.getChildAt(i);
++            if (child.getTag() instanceof String && ((String) child.getTag()).startsWith(prefix)) {
++                count++;
++            }
++        }
++        return count;
++    }
++
++    /** 可注入能力 stub 的 Activity；静态 override 必须在 build 之前设置。 */
++    public static class Fixture extends PocaStreamSettingsActivity {
++        static SettingsCatalog.Capabilities override;
++
++        @Override
++        protected SettingsCatalog.Capabilities detectCapabilities() {
++            return override != null ? override : SettingsCatalog.Capabilities.forTest();
++        }
++    }
++
++    private Fixture build(boolean useOverride) {
++        if (!useOverride) Fixture.override = null;
++        return Robolectric.buildActivity(Fixture.class).create().start().resume().get();
++    }
++
++    // ================= 目录 / key / 默认值 =================
++
++    @Test
++    public void 目录恰好41项与8分类() {
++        assertEquals(41, SettingsCatalog.ITEMS.size());
++        int sum = 0;
++        for (SettingsCatalog.Category category : SettingsCatalog.Category.values()) {
++            sum += SettingsCatalog.items(category).size();
++        }
++        assertEquals(41, sum);
++        assertEquals(8, SettingsCatalog.Category.values().length);
++    }
++
++    @Test
++    public void 分类项数与XML一致() {
++        assertEquals(5, SettingsCatalog.items(SettingsCatalog.Category.VIDEO).size());
++        assertEquals(2, SettingsCatalog.items(SettingsCatalog.Category.AUDIO).size());
++        assertEquals(12, SettingsCatalog.items(SettingsCatalog.Category.GAMEPAD).size());
++        assertEquals(3, SettingsCatalog.items(SettingsCatalog.Category.INPUT).size());
++        assertEquals(6, SettingsCatalog.items(SettingsCatalog.Category.OSC).size());
++        assertEquals(2, SettingsCatalog.items(SettingsCatalog.Category.HOST).size());
++        assertEquals(3, SettingsCatalog.items(SettingsCatalog.Category.UI).size());
++        assertEquals(8, SettingsCatalog.items(SettingsCatalog.Category.ADVANCED).size());
++    }
++
++    @Test
++    public void key集合与顺序和preferencesXml完全一致() throws Exception {
++        Map<String, String> xml = xmlKeysAndDefaults();
++        // preferences.xml：40 个 android:key（6 个 category key 除外）+ 1 个无 key 的
++        // ConfirmDeleteOscPreference = 41 项。
++        assertEquals(40, xml.size());
++        List<String> xmlKeys = new ArrayList<>(xml.keySet());
++        List<String> catalogKeys = new ArrayList<>();
++        for (SettingsCatalog.Item item : SettingsCatalog.ITEMS) {
++            if (SettingsCatalog.KEY_RESET_OSC.equals(item.key)) continue;
++            catalogKeys.add(item.key);
++        }
++        assertEquals(40, catalogKeys.size());
++        assertEquals(xmlKeys, catalogKeys);
++        assertEquals(40, SettingsCatalog.KEYS.length);
++        for (int i = 0; i < SettingsCatalog.KEYS.length; i++) {
++            assertEquals(SettingsCatalog.KEYS[i], catalogKeys.get(i));
++        }
++        // 唯一无 key 的动作项就是「重置屏幕按钮布局」。
++        SettingsCatalog.Item reset = SettingsCatalog.item(SettingsCatalog.KEY_RESET_OSC);
++        assertNotNull(reset);
++        assertEquals(SettingsCatalog.Category.OSC, reset.category);
++        assertEquals(SettingsCatalog.Control.ACTION, reset.control);
++    }
++
++    @Test
++    public void 静态默认值与preferencesXml逐项一致() throws Exception {
++        Map<String, String> xml = xmlKeysAndDefaults();
++        int asserted = 0;
++        for (Map.Entry<String, String> entry : xml.entrySet()) {
++            if (entry.getValue() == null) continue;
++            SettingsCatalog.Item item = SettingsCatalog.item(entry.getKey());
++            assertNotNull("目录缺少 key: " + entry.getKey(), item);
++            assertEquals("默认值不一致: " + entry.getKey(), entry.getValue(), item.defaultValue);
++            asserted++;
++        }
++        // 38 项有 android:defaultValue；码率与「使用小图标」的默认值是运行时动态计算。
++        assertEquals(38, asserted);
++        assertNull("码率默认值按分辨率/帧率动态计算", SettingsCatalog.item(SettingsCatalog.BITRATE).defaultValue);
++        assertNull("小图标默认值按设备类型动态计算", SettingsCatalog.item(SettingsCatalog.SMALL_ICON).defaultValue);
++    }
++
++    // ================= 依赖关系（5 组） =================
++
++    @Test
++    public void 同分类依赖组4组() {
++        assertEquals(SettingsCatalog.USB_DRIVER, SettingsCatalog.item(SettingsCatalog.USB_BIND_ALL).dependsOn);
++        assertEquals(SettingsCatalog.MOUSE_EMULATION,
++                SettingsCatalog.item(SettingsCatalog.ANALOG_SCROLLING).dependsOn);
++        assertEquals(SettingsCatalog.VIBRATE_FALLBACK,
++                SettingsCatalog.item(SettingsCatalog.VIBRATE_STRENGTH).dependsOn);
++        assertEquals(SettingsCatalog.SHOW_OSC, SettingsCatalog.item(SettingsCatalog.VIBRATE_OSC).dependsOn);
++        assertEquals(SettingsCatalog.SHOW_OSC, SettingsCatalog.item(SettingsCatalog.ONLY_L3R3).dependsOn);
++        assertEquals(SettingsCatalog.SHOW_OSC, SettingsCatalog.item(SettingsCatalog.SHOW_GUIDE).dependsOn);
++        assertEquals(SettingsCatalog.SHOW_OSC, SettingsCatalog.item(SettingsCatalog.OSC_OPACITY).dependsOn);
++    }
++
++    @Test
++    public void 跨分类依赖_unlockFps控制90和120帧() {
++        // 跨分类：unlock_fps 在「高级」，被它控制的是「画面」的 90/120。
++        assertEquals(SettingsCatalog.Category.ADVANCED, SettingsCatalog.item(SettingsCatalog.UNLOCK_FPS).category);
++        assertEquals(SettingsCatalog.Category.VIDEO, SettingsCatalog.item(SettingsCatalog.FPS).category);
++
++        SettingsCatalog.Capabilities caps = SettingsCatalog.Capabilities.forTest();
++        caps.unlockFps = false;
++        caps.maxSupportedFps = 120f;
++        SettingsCatalog.State locked = new SettingsCatalog.State(context, caps);
++        List<SettingsCatalog.Option> options = locked.options(SettingsCatalog.item(SettingsCatalog.FPS));
++        assertFalse(option(options, "90").enabled);
++        assertFalse(option(options, "120").enabled);
++        assertNotNull(option(options, "90").stateTag);
++        assertTrue(option(options, "30").enabled);
++
++        caps.unlockFps = true;
++        SettingsCatalog.State unlocked = new SettingsCatalog.State(context, caps);
++        options = unlocked.options(SettingsCatalog.item(SettingsCatalog.FPS));
++        assertTrue(option(options, "90").enabled);
++        assertTrue(option(options, "120").enabled);
++        assertEquals(context.getString(R.string.ss_tag_unlocked), unlocked.fpsLockTag());
++    }
++
++    @Test
++    public void 前置关闭时依赖项不可用() {
++        prefs.edit().putBoolean(SettingsCatalog.USB_DRIVER, false)
++                .putBoolean(SettingsCatalog.MOUSE_EMULATION, false)
++                .putBoolean(SettingsCatalog.VIBRATE_FALLBACK, false)
++                .putBoolean(SettingsCatalog.SHOW_OSC, false).commit();
++        SettingsCatalog.State state = fullState();
++        assertFalse(state.isEnabled(SettingsCatalog.item(SettingsCatalog.USB_BIND_ALL)));
++        assertFalse(state.isEnabled(SettingsCatalog.item(SettingsCatalog.ANALOG_SCROLLING)));
++        assertFalse(state.isEnabled(SettingsCatalog.item(SettingsCatalog.VIBRATE_STRENGTH)));
++        for (String key : new String[]{SettingsCatalog.VIBRATE_OSC, SettingsCatalog.ONLY_L3R3,
++                SettingsCatalog.SHOW_GUIDE, SettingsCatalog.OSC_OPACITY}) {
++            assertFalse(key + " 应在 show_osc 关闭时不可用", state.isEnabled(SettingsCatalog.item(key)));
++            assertNull("依赖只用结构表达，不给文字说明", state.disabledTag(SettingsCatalog.item(key)));
++        }
++        prefs.edit().putBoolean(SettingsCatalog.SHOW_OSC, true).commit();
++        assertTrue(fullState().isEnabled(SettingsCatalog.item(SettingsCatalog.VIBRATE_OSC)));
++    }
++
++    // ================= 能力剔除矩阵 =================
++
++    @Test
++    public void 全能力设备上41项全部可见() {
++        SettingsCatalog.State state = fullState();
++        int visible = 0;
++        for (SettingsCatalog.Item item : SettingsCatalog.ITEMS) {
++            if (state.isVisible(item)) visible++;
++        }
++        assertEquals(41, visible);
++        assertEquals(8, state.categories().size());
++        assertEquals(5, state.count(SettingsCatalog.Category.VIDEO));
++        assertEquals(12, state.count(SettingsCatalog.Category.GAMEPAD));
++        assertEquals(6, state.count(SettingsCatalog.Category.OSC));
++    }
++
++    @Test
++    public void 无触屏时整个屏幕按钮分类移除() {
++        SettingsCatalog.State state = stateWith(caps -> caps.touchscreen = false);
++        assertEquals(7, state.categories().size());
++        assertFalse(state.categories().contains(SettingsCatalog.Category.OSC));
++        assertEquals(0, state.count(SettingsCatalog.Category.OSC));
++        assertFalse(visible(state, SettingsCatalog.SHOW_OSC));
++    }
++
++    @Test
++    public void 无振动器时震动相关项移除() {
++        SettingsCatalog.State state = stateWith(caps -> caps.vibrator = false);
++        assertFalse(visible(state, SettingsCatalog.VIBRATE_FALLBACK));
++        assertFalse(visible(state, SettingsCatalog.VIBRATE_STRENGTH));
++        assertFalse(visible(state, SettingsCatalog.VIBRATE_OSC));
++        assertEquals(10, state.count(SettingsCatalog.Category.GAMEPAD));
++        assertEquals(5, state.count(SettingsCatalog.Category.OSC));
++    }
++
++    @Test
++    public void 无振幅控制时只移除震动强度() {
++        SettingsCatalog.State state = stateWith(caps -> caps.amplitudeControl = false);
++        assertTrue(visible(state, SettingsCatalog.VIBRATE_FALLBACK));
++        assertFalse(visible(state, SettingsCatalog.VIBRATE_STRENGTH));
++        assertEquals(11, state.count(SettingsCatalog.Category.GAMEPAD));
++    }
++
++    @Test
++    public void 无USB主机时两项手驱动移除() {
++        SettingsCatalog.State state = stateWith(caps -> caps.usbHost = false);
++        assertFalse(visible(state, SettingsCatalog.USB_DRIVER));
++        assertFalse(visible(state, SettingsCatalog.USB_BIND_ALL));
++        assertEquals(10, state.count(SettingsCatalog.Category.GAMEPAD));
++    }
++
++    @Test
++    public void HDR不支持时保留项但禁用并标记不支持() {
++        SettingsCatalog.State state = stateWith(caps -> caps.hdr10 = false);
++        SettingsCatalog.Item hdr = SettingsCatalog.item(SettingsCatalog.HDR);
++        assertTrue("按 UI-SPEC 保留行", state.isVisible(hdr));
++        assertFalse(state.isEnabled(hdr));
++        assertEquals(context.getString(R.string.ss_tag_unsupported), state.disabledTag(hdr));
++        // Apple 低版本：Android 7 以下同样不支持。
++        SettingsCatalog.State oldState = stateWith(caps -> caps.sdkInt = 23);
++        assertFalse(oldState.isEnabled(SettingsCatalog.item(SettingsCatalog.HDR)));
++        // 支持时可用且无状态词。
++        SettingsCatalog.State ok = fullState();
++        assertTrue(ok.isEnabled(SettingsCatalog.item(SettingsCatalog.HDR)));
++        assertNull(ok.disabledTag(SettingsCatalog.item(SettingsCatalog.HDR)));
++    }
++
++    @Test
++    public void 画中画不支持或FireOS时移除() {
++        assertFalse(visible(stateWith(caps -> caps.pip = false), SettingsCatalog.PIP));
++        assertFalse(visible(stateWith(caps -> caps.fireOs = true), SettingsCatalog.PIP));
++        assertFalse(visible(stateWith(caps -> caps.sdkInt = 25), SettingsCatalog.PIP));
++        assertTrue(visible(fullState(), SettingsCatalog.PIP));
++        assertEquals(2, stateWith(caps -> caps.pip = false).count(SettingsCatalog.Category.UI));
++    }
++
++    @Test
++    public void 手柄运动传感器按Android12与传感器能力剔除() {
++        assertFalse(visible(stateWith(caps -> caps.sdkInt = 30), SettingsCatalog.MOTION_SENSORS));
++        assertTrue(visible(stateWith(caps -> caps.sdkInt = 31), SettingsCatalog.MOTION_SENSORS));
++        assertFalse(visible(stateWith(caps -> {
++            caps.accelerometer = false;
++            caps.gyroscope = false;
++        }), SettingsCatalog.MOTION_FALLBACK));
++        assertTrue(visible(stateWith(caps -> caps.accelerometer = false), SettingsCatalog.MOTION_FALLBACK));
++    }
++
++    @Test
++    public void 远程桌面鼠标模式在低版本与SHIELD上移除() {
++        assertFalse(visible(stateWith(caps -> caps.sdkInt = 25), SettingsCatalog.ABSOLUTE_MOUSE));
++        assertFalse(visible(stateWith(caps -> caps.shield = true), SettingsCatalog.ABSOLUTE_MOUSE));
++        assertTrue(visible(fullState(), SettingsCatalog.ABSOLUTE_MOUSE));
++    }
++
++    @Test
++    public void 分辨率按显示与解码能力剔除并追加原生项() {
++        SettingsCatalog.Item item = SettingsCatalog.item(SettingsCatalog.RESOLUTION);
++        SettingsCatalog.State full = fullState();
++        assertEquals(6, full.options(item).size());
++
++        SettingsCatalog.State capped = stateWith(caps -> caps.maxSupportedResW = 1920);
++        List<String> values = optionValues(capped.options(item));
++        assertTrue(values.contains("1920x1080"));
++        assertFalse(values.contains("2560x1440"));
++        assertFalse(values.contains("3840x2160"));
++        assertEquals(4, values.size());
++
++        SettingsCatalog.State unknown = stateWith(caps -> caps.maxSupportedResW = 0);
++        assertEquals("能力未知时不剔除", 6, unknown.options(item).size());
++
++        SettingsCatalog.Capabilities caps = SettingsCatalog.Capabilities.forTest();
++        caps.nativeResolutions.add(new SettingsCatalog.NativeRes("2560x1600", "原生 2560x1600"));
++        SettingsCatalog.State nativeState = new SettingsCatalog.State(context, caps);
++        SettingsCatalog.Option nativeOption = option(nativeState.options(item), "2560x1600");
++        assertNotNull("运行时追加的原生分辨率选项", nativeOption);
++        assertEquals("原生 2560x1600", nativeOption.label.toString());
++    }
++
++    @Test
++    public void 帧率按刷新率剔除并追加原生帧率() {
++        SettingsCatalog.Item item = SettingsCatalog.item(SettingsCatalog.FPS);
++        SettingsCatalog.State sixty = stateWith(caps -> {
++            caps.unlockFps = false;
++            caps.maxSupportedFps = 60f;
++        });
++        assertEquals(java.util.Arrays.asList("30", "60"), optionValues(sixty.options(item)));
++
++        SettingsCatalog.State ninety = stateWith(caps -> {
++            caps.unlockFps = false;
++            caps.maxSupportedFps = 90f;
++        });
++        assertEquals(java.util.Arrays.asList("30", "60", "90"), optionValues(ninety.options(item)));
++
++        SettingsCatalog.State odd = stateWith(caps -> {
++            caps.unlockFps = false;
++            caps.maxSupportedFps = 75f;
++        });
++        List<String> values = optionValues(odd.options(item));
++        assertTrue(values.contains("75"));
++        assertEquals("原生 (75 fps)", option(odd.options(item), "75").label.toString());
++    }
++
++    @Test
++    public void 被剔除的当前值按原生逻辑回落并重置码率() {
++        prefs.edit()
++                .putString(SettingsCatalog.RESOLUTION, "3840x2160")
++                .putString(SettingsCatalog.FPS, "120")
++                .putInt(SettingsCatalog.BITRATE, 50000)
++                .commit();
++        SettingsCatalog.Capabilities caps = SettingsCatalog.Capabilities.forTest();
++        caps.maxSupportedResW = 1920;
++        caps.maxSupportedFps = 60f;
++        SettingsCatalog.State state = new SettingsCatalog.State(context, caps);
++        SettingsCatalog.normalizeCulledValues(state);
++        assertEquals("1920x1080", prefs.getString(SettingsCatalog.RESOLUTION, null));
++        assertEquals("60", prefs.getString(SettingsCatalog.FPS, null));
++        assertEquals(20000, prefs.getInt(SettingsCatalog.BITRATE, -1));
++    }
++
++    // ================= 格式化 =================
++
++    @Test
++    public void 码率格式化带Mbps且保留一位小数() {
++        assertEquals("20 Mbps", SettingsCatalog.formatBitrate(context, 20000));
++        assertEquals("5.5 Mbps", SettingsCatalog.formatBitrate(context, 5500));
++        assertEquals("0.5 Mbps", SettingsCatalog.formatBitrate(context, 500));
++        assertEquals("150 Mbps", SettingsCatalog.formatBitrate(context, 150000));
++        assertEquals("—", SettingsCatalog.formatBitrate(context, 0));
++        assertEquals("20", SettingsCatalog.sliderNumber(SettingsCatalog.BITRATE, 20000));
++        assertEquals("5.5", SettingsCatalog.sliderNumber(SettingsCatalog.BITRATE, 5500));
++    }
++
++    @Test
++    public void 百分比与帧率格式化带单位() {
++        assertEquals("7 %", SettingsCatalog.formatPercent(context, 7));
++        assertEquals("90 %", SettingsCatalog.formatPercent(context, 90));
++        assertEquals("200 %", SettingsCatalog.formatPercent(context, 200));
++        assertEquals("60 fps", SettingsCatalog.formatFps(context, 60));
++        assertEquals("6 声道", SettingsCatalog.formatChannels(context, 6));
++        assertEquals("Mbps", SettingsCatalog.sliderUnit(context, SettingsCatalog.BITRATE));
++        assertEquals("%", SettingsCatalog.sliderUnit(context, SettingsCatalog.DEADZONE));
++        assertEquals("0", SettingsCatalog.sliderMinLabel(context, SettingsCatalog.DEADZONE));
++        assertEquals("20", SettingsCatalog.sliderMaxLabel(context, SettingsCatalog.DEADZONE));
++        assertEquals("0.5", SettingsCatalog.sliderMinLabel(context, SettingsCatalog.BITRATE));
++        assertEquals("150", SettingsCatalog.sliderMaxLabel(context, SettingsCatalog.BITRATE));
++    }
++
++    @Test
++    public void 选择项当前值格式化() {
++        SettingsCatalog.State state = fullState();
++        assertEquals("1280×720", state.resolutionSummary("1280x720"));
++        assertEquals("—", state.resolutionSummary(null));
++        assertEquals("跟随系统", state.valueText(SettingsCatalog.item(SettingsCatalog.LANGUAGE)).toString());
++        assertEquals("2 声道", state.trailingValue(SettingsCatalog.item(SettingsCatalog.AUDIO_CONFIG)).toString());
++        assertEquals("立体声", state.valueText(SettingsCatalog.item(SettingsCatalog.AUDIO_CONFIG)).toString());
++        assertEquals("自动", state.valueText(SettingsCatalog.item(SettingsCatalog.VIDEO_FORMAT)).toString());
++        assertEquals("延迟", state.valueText(SettingsCatalog.item(SettingsCatalog.FRAME_PACING)).toString());
++        assertEquals("右摇杆", state.valueText(SettingsCatalog.item(SettingsCatalog.ANALOG_SCROLLING)).toString());
++
++        prefs.edit().putString(SettingsCatalog.VIDEO_FORMAT, "forceh265")
++                .putString(SettingsCatalog.AUDIO_CONFIG, "71").commit();
++        state = fullState();
++        assertEquals("HEVC", state.valueText(SettingsCatalog.item(SettingsCatalog.VIDEO_FORMAT)).toString());
++        assertEquals("8 声道", state.trailingValue(SettingsCatalog.item(SettingsCatalog.AUDIO_CONFIG)).toString());
++    }
++
++    @Test
++    public void 语言选项26项且首项为跟随系统() {
++        List<SettingsCatalog.Option> options =
++                fullState().options(SettingsCatalog.item(SettingsCatalog.LANGUAGE));
++        assertEquals(26, options.size());
++        assertEquals("default", options.get(0).value);
++        assertEquals("跟随系统", options.get(0).label.toString());
++        assertEquals("中文(简体)", option(options, "zh-CN").label.toString());
++    }
++
++    @Test
++    public void 静态选项值顺序按label映射不按下标() {
++        // analog_scrolling 的 XML entryValues 顺序是 none/right/left，界面顺序是无/左/右。
++        List<SettingsCatalog.Option> analog =
++                fullState().options(SettingsCatalog.item(SettingsCatalog.ANALOG_SCROLLING));
++        assertEquals("none", analog.get(0).value);
++        assertEquals("left", analog.get(1).value);
++        assertEquals("right", analog.get(2).value);
++        assertEquals("左摇杆", analog.get(1).label.toString());
++        assertEquals("右摇杆", analog.get(2).label.toString());
++    }
++
++    @Test
++    public void 滑块取值范围与默认值() {
++        SettingsCatalog.State state = fullState();
++        SettingsCatalog.Item bitrate = SettingsCatalog.item(SettingsCatalog.BITRATE);
++        assertEquals(500, bitrate.sliderMin);
++        assertEquals(150000, bitrate.sliderMax);
++        assertEquals(500, bitrate.sliderStep);
++        // 码率默认值 = 1280x720 @ 60fps 的默认码率（5 × 2 Mbps = 10000 kbps）。
++        assertEquals(10000, state.intValue(bitrate));
++        SettingsCatalog.Item deadzone = SettingsCatalog.item(SettingsCatalog.DEADZONE);
++        assertEquals(0, deadzone.sliderMin);
++        assertEquals(20, deadzone.sliderMax);
++        assertEquals(7, state.intValue(deadzone));
++        assertEquals(200, SettingsCatalog.item(SettingsCatalog.VIBRATE_STRENGTH).sliderMax);
++        assertEquals(100, state.intValue(SettingsCatalog.item(SettingsCatalog.VIBRATE_STRENGTH)));
++        assertEquals(100, SettingsCatalog.item(SettingsCatalog.OSC_OPACITY).sliderMax);
++        assertEquals(90, state.intValue(SettingsCatalog.item(SettingsCatalog.OSC_OPACITY)));
++    }
++
++    // ================= 读写 / 副作用 =================
++
++    @Test
++    public void 开关与选项写回正确的preferenceKey() {
++        assertTrue(SettingsCatalog.writeBool(prefs, SettingsCatalog.STRETCH, true));
++        assertTrue(prefs.getBoolean(SettingsCatalog.STRETCH, false));
++        assertTrue(SettingsCatalog.writeString(prefs, SettingsCatalog.AUDIO_CONFIG, "71"));
++        assertEquals("71", prefs.getString(SettingsCatalog.AUDIO_CONFIG, null));
++        assertTrue(SettingsCatalog.writeInt(prefs, SettingsCatalog.DEADZONE, 15));
++        assertEquals(15, prefs.getInt(SettingsCatalog.DEADZONE, -1));
++        // 状态读取也走同一个 SharedPreferences。
++        SettingsCatalog.State state = fullState();
++        assertTrue(state.bool(SettingsCatalog.item(SettingsCatalog.STRETCH)));
++        assertEquals("71", state.stringValue(SettingsCatalog.item(SettingsCatalog.AUDIO_CONFIG)));
++        assertEquals(15, state.intValue(SettingsCatalog.item(SettingsCatalog.DEADZONE)));
++    }
++
++    @Test
++    public void 改分辨率或帧率会按默认值重置码率() {
++        prefs.edit().putInt(SettingsCatalog.BITRATE, 40000).commit();
++        // 与 Activity 一致：先写入新值，再触发默认码率重算。
++        SettingsCatalog.writeString(prefs, SettingsCatalog.RESOLUTION, "1920x1080");
++        SettingsCatalog.applyChoiceSideEffect(context, prefs, SettingsCatalog.RESOLUTION, "1920x1080");
++        assertEquals(20000, prefs.getInt(SettingsCatalog.BITRATE, -1));
++
++        SettingsCatalog.writeString(prefs, SettingsCatalog.FPS, "120");
++        SettingsCatalog.applyChoiceSideEffect(context, prefs, SettingsCatalog.FPS, "120");
++        // 1080p@120 的默认码率 = round(10 * sqrt(2)*2) * 1000 = 28000。
++        assertEquals(28000, prefs.getInt(SettingsCatalog.BITRATE, -1));
++
++        // 非分辨率/帧率的改动不重置码率。
++        prefs.edit().putInt(SettingsCatalog.BITRATE, 40000).commit();
++        SettingsCatalog.applyChoiceSideEffect(context, prefs, SettingsCatalog.STRETCH, "true");
++        assertEquals(40000, prefs.getInt(SettingsCatalog.BITRATE, -1));
++    }
++
++    @Test
++    public void 重置屏幕按钮布局清空OSC偏好() {
++        context.getSharedPreferences(
++                com.limelight.binding.input.virtual_controller.VirtualControllerConfigurationLoader.OSC_PREFERENCE,
++                Context.MODE_PRIVATE).edit().putBoolean("osc_button_1", true).commit();
++        SettingsCatalog.resetOnScreenControlsLayout(context);
++        assertTrue(context.getSharedPreferences(
++                com.limelight.binding.input.virtual_controller.VirtualControllerConfigurationLoader.OSC_PREFERENCE,
++                Context.MODE_PRIVATE).getAll().isEmpty());
++    }
++
++    // ================= 页面 / 布局 =================
++
++    /**
++     * 视觉走查用：本机（Robolectric sdk=28）按真实能力探测后的分类计数。
++     * 输出 `COUNTS VIDEO=.. AUDIO=.. ...`，用于报告里的「设计数 vs 剔除后数」对照。
++     */
++    @Test
++    public void 本机能力探测可解析且分类计数在合理范围() {
++        SettingsCatalog.Capabilities caps = SettingsCatalog.Capabilities.detect(context);
++        SettingsCatalog.State detected = new SettingsCatalog.State(context, caps);
++        StringBuilder line = new StringBuilder("COUNTS");
++        int total = 0;
++        for (SettingsCatalog.Category category : SettingsCatalog.Category.values()) {
++            int count = detected.count(category);
++            total += count;
++            line.append(' ').append(category.name()).append('=').append(count);
++        }
++        line.append(" TOTAL=").append(total);
++        System.out.println(line);
++        System.out.println("CAPS sdk=" + caps.sdkInt + " touch=" + caps.touchscreen
++                + " vibrator=" + caps.vibrator + " amplitude=" + caps.amplitudeControl
++                + " usbHost=" + caps.usbHost + " pip=" + caps.pip + " hdr10=" + caps.hdr10
++                + " accel=" + caps.accelerometer + " gyro=" + caps.gyroscope
++                + " maxFps=" + caps.maxSupportedFps + " maxResW=" + caps.maxSupportedResW);
++        // 能力无关的分类必须是设计数；被能力影响的分类在合理区间内。
++        assertEquals(5, detected.count(SettingsCatalog.Category.VIDEO));
++        assertEquals(2, detected.count(SettingsCatalog.Category.AUDIO));
++        assertEquals(3, detected.count(SettingsCatalog.Category.INPUT));
++        assertEquals(2, detected.count(SettingsCatalog.Category.HOST));
++        assertEquals(8, detected.count(SettingsCatalog.Category.ADVANCED));
++        assertTrue(detected.count(SettingsCatalog.Category.GAMEPAD) >= 6);
++        assertTrue(detected.count(SettingsCatalog.Category.GAMEPAD) <= 12);
++        assertTrue(detected.count(SettingsCatalog.Category.UI) >= 2);
++        assertTrue(detected.count(SettingsCatalog.Category.UI) <= 3);
++        assertTrue(detected.count(SettingsCatalog.Category.OSC) >= 5);
++        assertTrue(detected.count(SettingsCatalog.Category.OSC) <= 6);
++        assertTrue("总项数不超过 41", total <= 41);
++    }
++
++    @Test
++    public void intent指向串流设置Activity() {
++        Intent intent = PocaStreamSettingsActivity.intent(context);
++        assertNotNull(intent.getComponent());
++        assertEquals(PocaStreamSettingsActivity.class.getName(), intent.getComponent().getClassName());
++    }
++
++    @Test
++    @Config(qualifiers = "sw600dp-w1280dp-h800dp")
++    public void 宽屏平板_rail加subnav加pane() {
++        Fixture activity = build(true);
++        assertNotNull("平板必须有 PadShell 外壳", activity.shell);
++        assertNotNull(activity.shell.rail());
++        assertNotNull(activity.subnavBox);
++        assertEquals("8 个分类行 + 1 个分组标题", 9, activity.subnavBox.getChildCount());
++        assertEquals(8, countTaggedPrefix(activity.subnavBox, "subnav:"));
++        assertNotNull(activity.paneContent);
++        assertTrue(activity.paneContent.getChildCount() > 0);
++        // 画面分类宽屏是一行 → 2 张卡（7 + 5）。
++        View row = activity.paneContent.getChildAt(0);
++        assertTrue(row instanceof ViewGroup);
++        assertEquals(2, ((ViewGroup) row).getChildCount());
++        // 顶栏 crumb = 串流设置 · 画面；右侧当前生效值 caption（分辨率 · 帧率 · 码率）。
++        assertTrue(containsText(activity.getWindow().getDecorView(), "串流设置 · 画面"));
++        assertTrue("顶栏需要当前 profile 摘要",
++                containsText(activity.shell.topbar(), "720p · 60 fps · 10 Mbps"));
++    }
++
++    @Test
++    @Config(qualifiers = "sw600dp-w800dp-h1280dp")
++    public void 竖屏平板_顶部chips加单列() {
++        Fixture activity = build(true);
++        assertNotNull(activity.shell);
++        assertNull("竖屏平板不再用侧 subnav", activity.subnavBox);
++        assertNotNull(activity.chipsBox);
++        assertEquals(8, countTaggedPrefix(activity.chipsBox, "chip:"));
++        assertEquals("画面分类单列 = 2 张通栏卡片", 2, activity.paneContent.getChildCount());
++        // 竖屏平板 crumb 只写「串流设置」，不追加分类。
++        assertTrue(containsText(activity.shell.topbar(), "串流设置"));
++        assertFalse(containsText(activity.shell.topbar(), "串流设置 · "));
++    }
++
++    @Test
++    @Config(qualifiers = "sw411dp-w411dp-h891dp")
++    public void 手机_无rail且标题加chips加单列() {
++        Fixture activity = build(true);
++        assertNull("手机不使用 PadShell", activity.shell);
++        assertNotNull(activity.chipsBox);
++        assertEquals(8, countTaggedPrefix(activity.chipsBox, "chip:"));
++        assertEquals(2, activity.paneContent.getChildCount());
++        assertTrue(containsText(activity.getWindow().getDecorView(), "自动保存"));
++    }
++
++    @Test
++    @Config(qualifiers = "sw411dp-w411dp-h891dp")
++    public void 点击分类chips切换内容区() {
++        Fixture activity = build(true);
++        View chip = findTagged(activity.getWindow().getDecorView(), "chip:AUDIO");
++        assertNotNull(chip);
++        chip.performClick();
++        assertEquals(SettingsCatalog.Category.AUDIO, activity.currentCategory);
++        assertTrue("切到音频后卡片内容更新", containsText(activity.paneContent, "环绕声"));
++        assertFalse("旧分类内容应被移除", containsText(activity.paneContent, "视频分辨率"));
++    }
++
++    @Test
++    @Config(qualifiers = "sw411dp-w411dp-h891dp")
++    public void 依赖组在前置关闭时整组变淡且不可点() {
++        Fixture activity = build(true);
++        activity.switchCategory(SettingsCatalog.Category.OSC);
++        View dep = findTagged(activity.paneContent, "dep:" + SettingsCatalog.SHOW_OSC);
++        assertNotNull("屏幕按钮控制项应有依赖组", dep);
++        assertEquals(0.45f, dep.getAlpha(), 0.001f);
++        assertFalse(dep.isEnabled());
++
++        SettingsViews.SwitchRow parentRow = (SettingsViews.SwitchRow)
++                findTagged(activity.paneContent, "row:" + SettingsCatalog.SHOW_OSC);
++        assertNotNull(parentRow);
++        assertFalse(parentRow.isRowChecked());
++        parentRow.toggle.setChecked(true, false);
++        assertTrue("点击开关写回同一 preference key",
++                prefs.getBoolean(SettingsCatalog.SHOW_OSC, false));
++        assertEquals("父项开启后依赖组恢复正常", 1f, dep.getAlpha(), 0.001f);
++        assertTrue(dep.isEnabled());
++    }
++
++    @Test
++    @Config(qualifiers = "sw411dp-w411dp-h891dp")
++    public void 滑块行显示当前值与单位() {
++        SettingsCatalog.writeInt(prefs, SettingsCatalog.DEADZONE, 12);
++        Fixture activity = build(true);
++        activity.switchCategory(SettingsCatalog.Category.GAMEPAD);
++        View slider = findTagged(activity.paneContent, "slider:" + SettingsCatalog.DEADZONE);
++        assertNotNull(slider);
++        assertTrue(slider instanceof SettingsViews.SliderRow);
++        SettingsViews.SliderRow row = (SettingsViews.SliderRow) slider;
++        assertEquals(12, row.getRawValue());
++        assertEquals("12", SettingsCatalog.sliderNumber(SettingsCatalog.DEADZONE, 12));
++        assertTrue(String.valueOf(row.bar.getContentDescription()).contains("12 %"));
++    }
++
++    @Test
++    @Config(qualifiers = "sw411dp-w411dp-h891dp")
++    public void HDR不可用行置灰并带状态短词() {
++        SettingsCatalog.Capabilities caps = SettingsCatalog.Capabilities.forTest();
++        caps.hdr10 = false;
++        Fixture.override = caps;
++        Fixture activity = build(true);
++        activity.switchCategory(SettingsCatalog.Category.ADVANCED);
++        SettingsViews.SwitchRow hdr = (SettingsViews.SwitchRow)
++                findTagged(activity.paneContent, "row:" + SettingsCatalog.HDR);
++        assertNotNull(hdr);
++        assertFalse(hdr.isRowEnabled());
++        assertEquals(0.45f, hdr.getAlpha(), 0.001f);
++        assertTrue(containsText(hdr, "启用 HDR"));
++        assertTrue("状态短词必须存在", containsText(hdr, "不支持"));
++    }
++
++    @Test
++    @Config(qualifiers = "sw411dp-w411dp-h891dp")
++    public void 分辨率选择行展开内联列表且原生项出现确认条() {
++        SettingsCatalog.Capabilities caps = SettingsCatalog.Capabilities.forTest();
++        caps.nativeResolutions.add(new SettingsCatalog.NativeRes("2560x1600", "原生 2560x1600"));
++        Fixture.override = caps;
++        Fixture activity = build(true);
++        SettingsViews.OptRow row = (SettingsViews.OptRow)
++                findTagged(activity.paneContent, "row:" + SettingsCatalog.RESOLUTION);
++        assertNotNull(row);
++        assertFalse(row.isExpanded());
++        // 展开内联列表（不是弹窗）。
++        View header = null;
++        for (int i = 0; i < row.getChildCount(); i++) {
++            if (row.getChildAt(i) != null && row.getChildAt(i).getTag() == null) { header = row.getChildAt(i); break; }
++        }
++        assertNotNull(header);
++        header.performClick();
++        assertTrue("选择行在同一布局内展开", row.isExpanded());
++        // 选中原生分辨率 → 出现内联确认条（只写操作后果），未写入前 pref 不变。
++        clickOptionWithText(row, "原生 2560x1600");
++        assertTrue(containsText(row, "将以 2560×1600 串流，设备或网络不足时可能卡顿"));
++        assertEquals("确认前不写入", "1280x720", prefs.getString(SettingsCatalog.RESOLUTION, "1280x720"));
++        // 确认后写入 + 按默认码率重置。
++        clickButtonWithText(row, "确认");
++        assertEquals("2560x1600", prefs.getString(SettingsCatalog.RESOLUTION, null));
++    }
++
++    private void clickOptionWithText(View root, String text) {
++        View target = findClickableWithText(root, text);
++        assertNotNull("找不到选项: " + text, target);
++        target.performClick();
++    }
++
++    private void clickButtonWithText(View root, String text) {
++        View target = findClickableWithText(root, text);
++        assertNotNull("找不到按钮: " + text, target);
++        target.performClick();
++    }
++
++    private View findClickableWithText(View root, String text) {
++        if (root instanceof TextView && root.isClickable()) {
++            CharSequence value = ((TextView) root).getText();
++            if (value != null && text.contentEquals(value)) return root;
++        }
++        // 选项按钮：文本在子 TextView 上，可点击的是父容器。
++        if (root instanceof ViewGroup) {
++            ViewGroup group = (ViewGroup) root;
++            for (int i = 0; i < group.getChildCount(); i++) {
++                View child = group.getChildAt(i);
++                if (child instanceof TextView && child.isClickable()
++                        && text.contentEquals(((TextView) child).getText())) {
++                    return child;
++                }
++                if (containsText(child, text) && child.isClickable()) return child;
++                View found = findClickableWithText(child, text);
++                if (found != null) return found;
++            }
++        }
++        return null;
++    }
++}

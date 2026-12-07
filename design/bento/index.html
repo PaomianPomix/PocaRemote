@@ -87,7 +87,7 @@
     <div class="mark"><svg class="ic"><use href="#i-grid"/></svg></div>
     <div>
       <h1>PocaRemote · Bento 重设计</h1>
-      <p>被控端控制台 · 主控端登录与控制台 · 串流工具箱</p>
+      <p>被控端控制台 · 主控端登录与控制台 · 串流工具箱 · 主控端平板 · 串流设置</p>
     </div>
     <span class="spacer"></span>
     <span class="tag info">泳池水青</span>
@@ -157,6 +157,54 @@
       </div>
     </a>
 
+    <a class="entry c8 r2 rise d3" href="pad-client.html">
+      <div style="display:flex;align-items:center;gap:12px">
+        <div class="ic-wrap"><svg class="ic"><use href="#i-devices"/></svg></div>
+        <h2>主控端 · 平板</h2>
+        <span class="spacer" style="flex:1"></span>
+        <svg class="ic muted"><use href="#i-chevR"/></svg>
+      </div>
+      <div class="thumb">
+        <div style="display:grid;grid-template-columns:64px 1fr;gap:8px">
+          <div style="display:flex;flex-direction:column;gap:5px">
+            <div class="line"></div><div class="line w60"></div><div class="line w40"></div><div class="line"></div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:5px">
+            <div style="height:30px;border-radius:7px;background:linear-gradient(118deg,var(--grad-light),var(--grad-mid) 44%,var(--grad-dark))"></div>
+            <div class="grid2"><div class="on"></div><div></div></div>
+          </div>
+        </div>
+        <div class="dots" style="margin-top:2px"><span class="dot ok"></span><span class="dot ok"></span><span class="dot idle"></span><span class="caption muted" style="margin-left:4px">rail + 12 列</span></div>
+      </div>
+      <div class="tags">
+        <span class="tag">登录</span><span class="tag">设备</span><span class="tag">会话 · 玻璃</span><span class="tag">管理</span><span class="tag">账号</span><span class="tag">竖屏重排</span>
+      </div>
+    </a>
+
+    <a class="entry c8 r2 rise d4" href="stream-settings.html">
+      <div style="display:flex;align-items:center;gap:12px">
+        <div class="ic-wrap"><svg class="ic"><use href="#i-sliders"/></svg></div>
+        <h2>串流设置 · Bento 统一</h2>
+        <span class="spacer" style="flex:1"></span>
+        <svg class="ic muted"><use href="#i-chevR"/></svg>
+      </div>
+      <div class="thumb">
+        <div style="display:grid;grid-template-columns:56px 1fr;gap:8px">
+          <div style="display:flex;flex-direction:column;gap:5px">
+            <div class="line on" style="background:var(--info-bg);height:8px"></div><div class="line"></div><div class="line"></div><div class="line w60"></div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:5px">
+            <div class="grid2"><div class="on"></div><div></div><div></div><div></div></div>
+            <div class="line"></div>
+          </div>
+        </div>
+        <div class="dots" style="margin-top:2px"><span class="caption muted">8 分类 · 41 项 · 依赖组 · 不可用态</span></div>
+      </div>
+      <div class="tags">
+        <span class="tag">画面</span><span class="tag">音频</span><span class="tag">手柄</span><span class="tag">输入</span><span class="tag">屏幕按钮</span><span class="tag">被控端</span><span class="tag">界面</span><span class="tag">高级</span>
+      </div>
+    </a>
+
     <div class="card c4 r2 rise d2">
       <div class="card-head"><span class="card-title">色板</span><span class="spacer"></span><span class="caption muted mono">h184→202</span></div>
       <div class="palette" style="grid-template-columns:repeat(7,1fr)">
@@ -177,10 +225,10 @@
       </div>
     </div>
 
-    <div class="card c8 r2 rise d3">
+    <div class="card c12 r2 rise d3">
       <div class="card-head"><span class="card-title">规则</span><span class="spacer"></span><span class="caption muted">6</span></div>
       <div class="rules">
-        <div class="r"><span class="n">1</span><span class="t">面积即层级：唯一反白卡承载主状态</span><span class="v">inverse</span></div>
+        <div class="r"><span class="n">1</span><span class="t">面积即层级：唯一渐变主卡承载主状态</span><span class="v">card.inverse</span></div>
         <div class="r"><span class="n">2</span><span class="t">状态用形状：3px 状态条 / 6px 色点 / 行首条</span><span class="v">data-tone</span></div>
         <div class="r"><span class="n">3</span><span class="t">空态是一条虚线，不写字</span><span class="v">.empty</span></div>
         <div class="r"><span class="n">4</span><span class="t">确认条只写操作后果</span><span class="v">.confirm</span></div>

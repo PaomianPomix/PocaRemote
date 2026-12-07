@@ -61,7 +61,7 @@
 ## 六、依赖许可证清单与复核方式
 
 - **Go 依赖**（`server/go.mod`、`cli/pocactl/go.mod`、`cli/pocatun/go.mod`、`host/pocahost-agent/go.mod`、`common/p2p/go.mod`，加 `go.sum`）：共 40 个 required 模块。本地 module cache 已核对的许可证为 MIT、BSD-3-Clause、Apache-2.0、MPL-2.0（`hashicorp/golang-lru/v2`，MPL-2.0 与 GPL-3.0 兼容），**未发现** AGPL / GPL / SSPL / BSL / Commons-Clause / unRAR 依赖。
-- **Node 依赖**（`host/poca-console/web/package.json` + `pnpm-lock.yaml`，锁文件 236 条条目）：本地可读的 63 个包核对为 MIT、Apache-2.0、ISC、BSD-3-Clause、MPL-2.0（`lightningcss`）、0BSD、BlueOak-1.0.0，**未发现**不兼容许可证。前端为构建期依赖，构建产物不随仓库分发。
+- **Node 依赖**（`host/poca-console/web/package.json` + `pnpm-lock.yaml`，锁文件 236 条条目）：本地可读的 63 个包核对为 MIT、Apache-2.0、ISC、BSD-3-Clause、MPL-2.0（`lightningcss`）、0BSD、BlueOak-1.0.0，**未发现**不兼容许可证。前端为构建期依赖，构建产物不随仓库分发。其中 `iconoir-react` 7.12.2（MIT）的图标路径数据派生为 Android 端 `app/src/main/res/drawable/ic_poca_*.xml`（仅 24×24 路径几何，无运行时代码；另 7 个图标为 `design/bento/icons.js` 自有 path），随 APK 分发时按 MIT 许可证保留版权与许可声明（版权归 Iconoir 贡献者，https://github.com/iconoir-icons/iconoir）。
 - **控制台守护进程**（`host/poca-console/daemon/`）：无 npm 依赖，仅使用 Node.js 内置模块。
 - **Android 客户端**（按上游 `app/build.gradle` 的 Gradle 依赖，仅在将来发布 APK 时需随附声明）：BouncyCastle（Bouncy Castle Licence）、jcodec（FreeBSD）、okhttp / jmdns（Apache-2.0）、`desugar_jdk_libs`（GPL-2.0 + Classpath Exception）、`com.github.cgutman:ShieldControllerExtensions`（**需复核**）；junit（EPL-1.0）与 robolectric（MIT）仅测试期使用。本轮不发布 APK。
 - 复核方式：提交前由维护者依据锁文件与本地模块缓存人工核对；本仓库暂无 CI 自动许可证扫描，新增依赖须在 PR 中人工确认。

@@ -1,0 +1,736 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PocaRemote · 串流设置（Bento 统一）</title>
+<link rel="stylesheet" href="tokens.css">
+<script src="icons.js"></script>
+<style>
+  body {
+    display: flex; flex-direction: column; align-items: center;
+    padding: 36px 32px 56px; gap: 44px;
+  }
+  .stage { display: flex; flex-direction: column; gap: 12px; align-items: center; }
+  .stage > .cap { font-size: 12px; color: var(--muted); letter-spacing: 0.04em; }
+
+  .pad {
+    width: 1280px; height: 800px; flex: none;
+    border-radius: 28px;
+    box-shadow: 0 0 0 10px #1b2b31, 0 0 0 11px #2f444b, var(--shadow-overlay);
+  }
+
+  /* 设置内容：分类 subnav + 卡片区 */
+  .settings .bento { grid-auto-rows: minmax(72px, auto); }
+  .settings .card { gap: 10px; }
+  .settings .card-head { min-height: 24px; }
+  .rows-tight { display: flex; flex-direction: column; gap: 2px; }
+  .rows-tight > .switch-row + .switch-row { border-top: 1px solid var(--hairline); }
+
+  /* 手机回退：分类 chips 横向滚动 + 单列卡片 */
+  .phone {
+    width: 392px; height: 852px; flex: none;
+    border-radius: 44px;
+    box-shadow: 0 0 0 10px #1b2b31, 0 0 0 11px #2f444b, var(--shadow-overlay);
+  }
+  .phone .statusbar {
+    height: 44px; flex: none;
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 26px; font-size: 13px; font-weight: 600; color: var(--ink);
+  }
+  .phone .statusbar .r { display: flex; align-items: center; gap: 6px; color: var(--dim); }
+  .phone .screen { flex: 1; min-height: 0; overflow: auto; padding: 4px 16px 20px; display: flex; flex-direction: column; gap: 12px; }
+  .phone .screen::-webkit-scrollbar { display: none; }
+  .chips { overflow-x: auto; scrollbar-width: none; padding-bottom: 2px; }
+  .chips::-webkit-scrollbar { display: none; }
+  .chips .seg { display: inline-flex; }
+  .chips .seg button { flex: none; white-space: nowrap; }
+  .phone .card { gap: 10px; }
+</style>
+</head>
+<body>
+
+<!-- ================= 平板横屏：三栏 ================= -->
+<div class="stage">
+  <div class="pad touch" id="ss">
+    <div class="statusbar"><span>21:25</span><span class="r"><svg class="ic sm"><use href="#i-wifi"/></svg><svg class="ic sm"><use href="#i-wave"/></svg></span></div>
+
+    <div class="shell">
+      <aside class="side">
+        <div class="brand">
+          <div class="mark"><svg class="ic"><use href="#i-grid"/></svg></div>
+          <div><div class="name">PocaRemote</div><div class="sub">主控端</div></div>
+        </div>
+        <div class="nav-group">主控</div>
+        <a class="nav" href="pad-client.html"><svg class="ic"><use href="#i-devices"/></svg><span class="label">设备</span><span class="badge">3</span></a>
+        <button class="nav" aria-current="page"><svg class="ic"><use href="#i-sliders"/></svg><span class="label">串流设置</span></button>
+        <a class="nav" href="pad-client.html"><svg class="ic"><use href="#i-session"/></svg><span class="label">会话</span></a>
+        <a class="nav" href="pad-client.html"><svg class="ic"><use href="#i-shield"/></svg><span class="label">管理</span></a>
+        <a class="nav" href="pad-client.html"><svg class="ic"><use href="#i-user"/></svg><span class="label">账号</span></a>
+        <div class="side-foot" style="margin-top:auto">
+          <div class="n"><span class="dot ok live"></span>pomix</div>
+          <div class="s">管理员 · 2 / 3 在线</div>
+        </div>
+      </aside>
+
+      <main class="main">
+        <div class="top">
+          <span class="crumb" data-crumb>串流设置 · 画面</span>
+          <span class="tag">自动保存</span>
+          <span class="spacer"></span>
+          <span class="caption muted mono">1080p · 60 fps · 20 Mbps</span>
+        </div>
+
+        <div class="content">
+          <div class="settings">
+
+            <!-- 分类 subnav -->
+            <nav class="side sub" aria-label="设置分类">
+              <div class="nav-group">分类</div>
+              <button class="nav" data-cat-nav="video" aria-current="page" onclick="pickCat('ss','video')"><svg class="ic"><use href="#i-display"/></svg><span class="label">画面</span><span class="badge">5</span></button>
+              <button class="nav" data-cat-nav="audio" onclick="pickCat('ss','audio')"><svg class="ic"><use href="#i-volume"/></svg><span class="label">音频</span><span class="badge">2</span></button>
+              <button class="nav" data-cat-nav="gamepad" onclick="pickCat('ss','gamepad')"><svg class="ic"><use href="#i-gamepad"/></svg><span class="label">手柄</span><span class="badge">12</span></button>
+              <button class="nav" data-cat-nav="input" onclick="pickCat('ss','input')"><svg class="ic"><use href="#i-mouse"/></svg><span class="label">输入</span><span class="badge">3</span></button>
+              <button class="nav" data-cat-nav="osc" onclick="pickCat('ss','osc')"><svg class="ic"><use href="#i-puzzle"/></svg><span class="label">屏幕按钮</span><span class="badge">6</span></button>
+              <button class="nav" data-cat-nav="host" onclick="pickCat('ss','host')"><svg class="ic"><use href="#i-server"/></svg><span class="label">被控端</span><span class="badge">2</span></button>
+              <button class="nav" data-cat-nav="ui" onclick="pickCat('ss','ui')"><svg class="ic"><use href="#i-grid"/></svg><span class="label">界面</span><span class="badge">3</span></button>
+              <button class="nav" data-cat-nav="advanced" onclick="pickCat('ss','advanced')"><svg class="ic"><use href="#i-cpu"/></svg><span class="label">高级</span><span class="badge">8</span></button>
+            </nav>
+
+            <div class="pane">
+
+              <!-- ============ 画面 ============ -->
+              <section data-cat="video">
+                <div class="bento">
+                  <div class="card c7 rise">
+                    <div class="card-head"><span class="card-title">分辨率</span><span class="spacer"></span><span class="mono caption muted">1920×1080</span></div>
+                    <button class="opt" aria-expanded="true" aria-controls="res-list" onclick="toggleOpt(this,'res-list')">
+                      <span class="name">视频分辨率</span>
+                      <span class="val" id="res-val">1080p</span>
+                      <svg class="ic go"><use href="#i-chevD"/></svg>
+                    </button>
+                    <div class="optlist" id="res-list">
+                      <button aria-pressed="false" data-label="360p" onclick="pickOpt(this,'res-val','res-confirm')">360p<svg class="ic sm ck"><use href="#i-check"/></svg></button>
+                      <button aria-pressed="false" data-label="480p" onclick="pickOpt(this,'res-val','res-confirm')">480p<svg class="ic sm ck"><use href="#i-check"/></svg></button>
+                      <button aria-pressed="false" data-label="720p" onclick="pickOpt(this,'res-val','res-confirm')">720p<svg class="ic sm ck"><use href="#i-check"/></svg></button>
+                      <button aria-pressed="true" data-label="1080p" onclick="pickOpt(this,'res-val','res-confirm')">1080p<svg class="ic sm ck"><use href="#i-check"/></svg></button>
+                      <button aria-pressed="false" data-label="1440p" onclick="pickOpt(this,'res-val','res-confirm')">1440p<svg class="ic sm ck"><use href="#i-check"/></svg></button>
+                      <button aria-pressed="false" data-label="4K" onclick="pickOpt(this,'res-val','res-confirm')">4K<svg class="ic sm ck"><use href="#i-check"/></svg></button>
+                      <button aria-pressed="false" data-label="原生 2560×1600" data-native="true" onclick="pickOpt(this,'res-val','res-confirm')">原生 2560×1600<svg class="ic sm ck"><use href="#i-check"/></svg></button>
+                      <button aria-pressed="false" data-label="原生全屏 2560×1600" data-native="true" onclick="pickOpt(this,'res-val','res-confirm')">原生全屏 2560×1600<svg class="ic sm ck"><use href="#i-check"/></svg></button>
+                    </div>
+                    <div class="confirm" id="res-confirm" hidden>
+                      <span class="msg">将以 2560×1600 串流，设备或网络不足时可能卡顿</span>
+                      <button class="btn sm" onclick="closeConfirm('res-confirm')">取消</button>
+                      <button class="btn primary sm" onclick="closeConfirm('res-confirm')">确认</button>
+                    </div>
+
+                    <div class="card-head" style="margin-top:4px">
+                      <span class="card-title">帧率</span><span class="spacer"></span>
+                      <span class="tag" id="fps-tag">未解锁</span>
+                      <span class="mono caption muted">60 fps</span>
+                    </div>
+                    <div class="seg full" id="fps-seg">
+                      <button aria-pressed="false" onclick="BentoUI.seg(this)">30</button>
+                      <button aria-pressed="true" onclick="BentoUI.seg(this)">60</button>
+                      <button aria-pressed="false" aria-disabled="true">90</button>
+                      <button aria-pressed="false" aria-disabled="true">120</button>
+                    </div>
+                  </div>
+
+                  <div class="card c5 rise d1">
+                    <div class="card-head"><span class="card-title">码率</span><span class="spacer"></span><span class="tag info">建议 20</span></div>
+                    <div class="slider-row">
+                      <div class="head"><span class="name">视频码率</span><span class="val"><span class="n">20</span><span class="unit">Mbps</span></span></div>
+                      <input class="slider" type="range" min="1" max="150" step="1" value="20" aria-label="视频码率 20 Mbps" oninput="syncSlider(this)">
+                      <div class="scale"><span>1</span><span>150</span></div>
+                    </div>
+
+                    <div class="card-head" style="margin-top:4px"><span class="card-title">帧速调节</span><span class="spacer"></span><span class="caption muted">延迟 ↔ 流畅</span></div>
+                    <div class="seg full">
+                      <button aria-pressed="true" onclick="BentoUI.seg(this)">延迟</button>
+                      <button aria-pressed="false" onclick="BentoUI.seg(this)">平衡</button>
+                      <button aria-pressed="false" onclick="BentoUI.seg(this)">限帧</button>
+                      <button aria-pressed="false" onclick="BentoUI.seg(this)">流畅</button>
+                    </div>
+
+                    <div class="rows-tight">
+                      <div class="switch-row"><span class="name">将画面拉伸至全屏</span><button class="switch" role="switch" aria-checked="false" aria-label="将画面拉伸至全屏" onclick="BentoUI.toggle(this)"></button></div>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <!-- ============ 音频 ============ -->
+              <section data-cat="audio" hidden>
+                <div class="bento">
+                  <div class="card c6 rise">
+                    <div class="card-head"><span class="card-title">环绕声</span><span class="spacer"></span><span class="mono caption muted">2 声道</span></div>
+                    <div class="seg full">
+                      <button aria-pressed="true" onclick="BentoUI.seg(this)">立体声</button>
+                      <button aria-pressed="false" onclick="BentoUI.seg(this)">5.1</button>
+                      <button aria-pressed="false" onclick="BentoUI.seg(this)">7.1</button>
+                    </div>
+                  </div>
+                  <div class="card c6 rise d1">
+                    <div class="card-head"><span class="card-title">音效</span><span class="spacer"></span><span class="tag">实验性</span></div>
+                    <div class="rows-tight">
+                      <div class="switch-row"><span class="name">系统均衡器</span><button class="switch" role="switch" aria-checked="false" aria-label="系统均衡器" onclick="BentoUI.toggle(this)"></button></div>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <!-- ============ 手柄 ============ -->
+              <section data-cat="gamepad" hidden>
+                <div class="bento">
+                  <div class="card c6 rise">
+                    <div class="card-head"><span class="card-title">摇杆与驱动</span><span class="spacer"></span><span class="caption muted mono">2 已连接</span></div>
+                    <div class="slider-row">
+                      <div class="head"><span class="name">摇杆死区</span><span class="val"><span class="n">7</span><span class="unit">%</span></span></div>
+                      <input class="slider" type="range" min="0" max="20" step="1" value="7" aria-label="摇杆死区 7%" oninput="syncSlider(this)">
+                      <div class="scale"><span>0</span><span>20</span></div>
+                    </div>
+                    <div class="rows-tight">
+                      <div class="switch-row"><span class="name">自动检测手柄</span><button class="switch" role="switch" aria-checked="true" aria-label="自动检测手柄" onclick="BentoUI.toggle(this)"></button></div>
+                      <div class="switch-row"><span class="name">Xbox 360 / One 手柄驱动</span><button class="switch" role="switch" aria-checked="true" aria-label="Xbox 360 / One 手柄驱动" onclick="BentoUI.toggle(this);dep(this,'dep-usb')"></button></div>
+                    </div>
+                    <div class="dep" id="dep-usb" data-off="false">
+                      <div class="switch-row"><span class="name">覆盖安卓手柄支持</span><button class="switch" role="switch" aria-checked="false" aria-label="覆盖安卓手柄支持" onclick="BentoUI.toggle(this)"></button></div>
+                    </div>
+                  </div>
+
+                  <div class="card c6 rise d1">
+                    <div class="card-head"><span class="card-title">鼠标模拟</span><span class="spacer"></span><span class="tag ok">开</span></div>
+                    <div class="rows-tight">
+                      <div class="switch-row"><span class="name">通过手柄模拟鼠标</span><button class="switch" role="switch" aria-checked="true" aria-label="通过手柄模拟鼠标" onclick="BentoUI.toggle(this);dep(this,'dep-mouse')"></button></div>
+                    </div>
+                    <div class="dep" id="dep-mouse" data-off="false">
+                      <div class="card-head"><span class="card-title">摇杆控制鼠标移动</span><span class="spacer"></span><span class="caption muted">右摇杆</span></div>
+                      <div class="seg full">
+                        <button aria-pressed="false" onclick="BentoUI.seg(this)">无</button>
+                        <button aria-pressed="false" onclick="BentoUI.seg(this)">左摇杆</button>
+                        <button aria-pressed="true" onclick="BentoUI.seg(this)">右摇杆</button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="card c6 rise d2">
+                    <div class="card-head"><span class="card-title">震动</span><span class="spacer"></span><span class="tag">关</span></div>
+                    <div class="rows-tight">
+                      <div class="switch-row"><span class="name">用设备震动模拟游戏震动</span><button class="switch" role="switch" aria-checked="false" aria-label="用设备震动模拟游戏震动" onclick="BentoUI.toggle(this);dep(this,'dep-vibe')"></button></div>
+                    </div>
+                    <div class="dep" id="dep-vibe" data-off="true">
+                      <div class="slider-row">
+                        <div class="head"><span class="name">模拟震动强度</span><span class="val"><span class="n">100</span><span class="unit">%</span></span></div>
+                        <input class="slider" type="range" min="0" max="200" step="5" value="100" aria-label="模拟震动强度 100%" oninput="syncSlider(this)">
+                        <div class="scale"><span>0</span><span>200</span></div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="card c6 rise d3">
+                    <div class="card-head"><span class="card-title">按键与传感器</span><span class="spacer"></span><span class="caption muted">4 项</span></div>
+                    <div class="rows-tight">
+                      <div class="switch-row"><span class="name">反转技能键</span><button class="switch" role="switch" aria-checked="false" aria-label="反转技能键" onclick="BentoUI.toggle(this)"></button></div>
+                      <div class="switch-row"><span class="name">始终使用触摸板控制鼠标</span><button class="switch" role="switch" aria-checked="false" aria-label="始终使用触摸板控制鼠标" onclick="BentoUI.toggle(this)"></button></div>
+                      <div class="switch-row"><span class="name">允许使用手柄的运动传感器</span><button class="switch" role="switch" aria-checked="true" aria-label="允许使用手柄的运动传感器" onclick="BentoUI.toggle(this)"></button></div>
+                      <div class="switch-row"><span class="name">模拟手柄运动传感器</span><button class="switch" role="switch" aria-checked="false" aria-label="模拟手柄运动传感器" onclick="BentoUI.toggle(this)"></button></div>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <!-- ============ 输入 ============ -->
+              <section data-cat="input" hidden>
+                <div class="bento">
+                  <div class="card c6 rise">
+                    <div class="card-head"><span class="card-title">触控</span><span class="spacer"></span><span class="caption muted">2 项</span></div>
+                    <div class="rows-tight">
+                      <div class="switch-row"><span class="name">将触控屏作为触控板使用</span><button class="switch" role="switch" aria-checked="false" aria-label="将触控屏作为触控板使用" onclick="BentoUI.toggle(this)"></button></div>
+                      <div class="switch-row"><span class="name">启用前进后退鼠标键</span><button class="switch" role="switch" aria-checked="false" aria-label="启用前进后退鼠标键" onclick="BentoUI.toggle(this)"></button></div>
+                    </div>
+                  </div>
+                  <div class="card c6 rise d1">
+                    <div class="card-head"><span class="card-title">远程桌面</span><span class="spacer"></span><span class="tag">关</span></div>
+                    <div class="rows-tight">
+                      <div class="switch-row"><span class="name">适合远程桌面的鼠标模式</span><button class="switch" role="switch" aria-checked="false" aria-label="适合远程桌面的鼠标模式" onclick="BentoUI.toggle(this)"></button></div>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <!-- ============ 屏幕按钮 ============ -->
+              <section data-cat="osc" hidden>
+                <div class="bento">
+                  <div class="card c7 rise">
+                    <div class="card-head"><span class="card-title">屏幕控制按钮</span><span class="spacer"></span><span class="tag" id="osc-tag">关</span></div>
+                    <div class="rows-tight">
+                      <div class="switch-row"><span class="name">显示屏幕控制按钮</span><button class="switch" role="switch" aria-checked="false" aria-label="显示屏幕控制按钮" onclick="BentoUI.toggle(this);dep(this,'dep-osc');oscTag(this)"></button></div>
+                    </div>
+                    <div class="dep" id="dep-osc" data-off="true">
+                      <div class="switch-row"><span class="name">启用震动</span><button class="switch" role="switch" aria-checked="true" aria-label="启用震动" onclick="BentoUI.toggle(this)"></button></div>
+                      <div class="switch-row"><span class="name">只显示 L3 和 R3</span><button class="switch" role="switch" aria-checked="false" aria-label="只显示 L3 和 R3" onclick="BentoUI.toggle(this)"></button></div>
+                      <div class="switch-row"><span class="name">显示导航键</span><button class="switch" role="switch" aria-checked="true" aria-label="显示导航键" onclick="BentoUI.toggle(this)"></button></div>
+                      <div class="slider-row">
+                        <div class="head"><span class="name">透明度</span><span class="val"><span class="n">90</span><span class="unit">%</span></span></div>
+                        <input class="slider" type="range" min="0" max="100" step="1" value="90" aria-label="透明度 90%" oninput="syncSlider(this)">
+                        <div class="scale"><span>0</span><span>100</span></div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="card c5 rise d1">
+                    <div class="card-head"><span class="card-title">布局</span><span class="spacer"></span><span class="caption muted">已保存</span></div>
+                    <button class="opt" onclick="askReset()">
+                      <span class="name">重置屏幕按钮布局</span>
+                      <span class="val">默认</span>
+                      <svg class="ic go"><use href="#i-refresh"/></svg>
+                    </button>
+                    <div class="confirm danger" id="osc-confirm" hidden>
+                      <span class="msg">屏幕按钮将恢复默认大小与位置</span>
+                      <button class="btn sm" onclick="closeConfirm('osc-confirm')">取消</button>
+                      <button class="btn danger sm" onclick="closeConfirm('osc-confirm')">重置</button>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <!-- ============ 被控端 ============ -->
+              <section data-cat="host" hidden>
+                <div class="bento">
+                  <div class="card c6 rise">
+                    <div class="card-head"><span class="card-title">游戏</span><span class="spacer"></span><span class="tag ok">开</span></div>
+                    <div class="rows-tight">
+                      <div class="switch-row"><span class="name">优化游戏设置</span><button class="switch" role="switch" aria-checked="true" aria-label="优化游戏设置" onclick="BentoUI.toggle(this)"></button></div>
+                    </div>
+                  </div>
+                  <div class="card c6 rise d1">
+                    <div class="card-head"><span class="card-title">声音</span><span class="spacer"></span><span class="tag">关</span></div>
+                    <div class="rows-tight">
+                      <div class="switch-row"><span class="name">在电脑上播放声音</span><button class="switch" role="switch" aria-checked="false" aria-label="在电脑上播放声音" onclick="BentoUI.toggle(this)"></button></div>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <!-- ============ 界面 ============ -->
+              <section data-cat="ui" hidden>
+                <div class="bento">
+                  <div class="card c7 rise">
+                    <div class="card-head"><span class="card-title">语言</span><span class="spacer"></span><span class="caption muted">跟随系统</span></div>
+                    <button class="opt" aria-expanded="false" aria-controls="lang-list" onclick="toggleOpt(this,'lang-list')">
+                      <span class="name">显示语言</span>
+                      <span class="val" id="lang-val">中文(简体)</span>
+                      <svg class="ic go"><use href="#i-chevD"/></svg>
+                    </button>
+                    <div class="optlist" id="lang-list" hidden>
+                      <button aria-pressed="false" data-label="跟随系统" onclick="pickOpt(this,'lang-val')">跟随系统<svg class="ic sm ck"><use href="#i-check"/></svg></button>
+                      <button aria-pressed="false" data-label="English" onclick="pickOpt(this,'lang-val')">English<svg class="ic sm ck"><use href="#i-check"/></svg></button>
+                      <button aria-pressed="false" data-label="Italiano" onclick="pickOpt(this,'lang-val')">Italiano<svg class="ic sm ck"><use href="#i-check"/></svg></button>
+                      <button aria-pressed="false" data-label="日本語" onclick="pickOpt(this,'lang-val')">日本語<svg class="ic sm ck"><use href="#i-check"/></svg></button>
+                      <button aria-pressed="false" data-label="Русский" onclick="pickOpt(this,'lang-val')">Русский<svg class="ic sm ck"><use href="#i-check"/></svg></button>
+                      <button aria-pressed="true" data-label="中文(简体)" onclick="pickOpt(this,'lang-val')">中文(简体)<svg class="ic sm ck"><use href="#i-check"/></svg></button>
+                      <button aria-pressed="false" data-label="中文(繁體)" onclick="pickOpt(this,'lang-val')">中文(繁體)<svg class="ic sm ck"><use href="#i-check"/></svg></button>
+                      <button aria-pressed="false" data-label="한국어" onclick="pickOpt(this,'lang-val')">한국어<svg class="ic sm ck"><use href="#i-check"/></svg></button>
+                      <button aria-pressed="false" data-label="Español" onclick="pickOpt(this,'lang-val')">Español<svg class="ic sm ck"><use href="#i-check"/></svg></button>
+                      <button aria-pressed="false" data-label="Français" onclick="pickOpt(this,'lang-val')">Français<svg class="ic sm ck"><use href="#i-check"/></svg></button>
+                      <button aria-pressed="false" data-label="Deutsch" onclick="pickOpt(this,'lang-val')">Deutsch<svg class="ic sm ck"><use href="#i-check"/></svg></button>
+                      <button aria-pressed="false" data-label="Português do Brasil" onclick="pickOpt(this,'lang-val')">Português do Brasil<svg class="ic sm ck"><use href="#i-check"/></svg></button>
+                      <button id="lang-more" onclick="moreLang()">+14<svg class="ic sm ck" aria-hidden="true"></svg></button>
+                    </div>
+                  </div>
+
+                  <div class="card c5 rise d1">
+                    <div class="card-head"><span class="card-title">显示</span><span class="spacer"></span><span class="caption muted">2 项</span></div>
+                    <div class="rows-tight">
+                      <div class="switch-row"><span class="name">画中画观察模式</span><button class="switch" role="switch" aria-checked="false" aria-label="画中画观察模式" onclick="BentoUI.toggle(this)"></button></div>
+                      <div class="switch-row"><span class="name">使用小图标</span><button class="switch" role="switch" aria-checked="false" aria-label="使用小图标" onclick="BentoUI.toggle(this)"></button></div>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <!-- ============ 高级 ============ -->
+              <section data-cat="advanced" hidden>
+                <div class="bento">
+                  <div class="card c6 rise">
+                    <div class="card-head"><span class="card-title">帧率与提示</span><span class="spacer"></span><span class="caption muted">3 项</span></div>
+                    <div class="rows-tight">
+                      <div class="switch-row"><span class="name">解锁所有可用帧数</span><button class="switch" role="switch" aria-checked="false" aria-label="解锁所有可用帧数" onclick="BentoUI.toggle(this);unlockFps(this)"></button></div>
+                      <div class="switch-row"><span class="name">允许降低刷新率</span><button class="switch" role="switch" aria-checked="false" aria-label="允许降低刷新率" onclick="BentoUI.toggle(this)"></button></div>
+                      <div class="switch-row"><span class="name">禁用错误提示</span><button class="switch" role="switch" aria-checked="false" aria-label="禁用错误提示" onclick="BentoUI.toggle(this)"></button></div>
+                    </div>
+                  </div>
+
+                  <div class="card c6 rise d1">
+                    <div class="card-head"><span class="card-title">编码</span><span class="spacer"></span><span class="mono caption muted">HEVC</span></div>
+                    <div class="seg full">
+                      <button aria-pressed="true" onclick="BentoUI.seg(this)">自动</button>
+                      <button aria-pressed="false" onclick="BentoUI.seg(this)">AV1</button>
+                      <button aria-pressed="false" onclick="BentoUI.seg(this)">HEVC</button>
+                      <button aria-pressed="false" onclick="BentoUI.seg(this)">H.264</button>
+                    </div>
+                    <div class="rows-tight">
+                      <div class="switch-row is-off"><span class="name">HDR</span><span class="tag">不支持</span><button class="switch" role="switch" aria-checked="false" aria-label="HDR（当前显示不支持）" aria-disabled="true"></button></div>
+                      <div class="switch-row"><span class="name">强制完全动态范围</span><span class="tag">实验性</span><button class="switch" role="switch" aria-checked="false" aria-label="强制完全动态范围" onclick="BentoUI.toggle(this)"></button></div>
+                    </div>
+                  </div>
+
+                  <div class="card c12 rise d2">
+                    <div class="card-head"><span class="card-title">信息</span><span class="spacer"></span><span class="caption muted">2 项</span></div>
+                    <div class="rows-tight">
+                      <div class="switch-row"><span class="name">启用性能信息</span><button class="switch" role="switch" aria-checked="false" aria-label="启用性能信息" onclick="BentoUI.toggle(this)"></button></div>
+                      <div class="switch-row"><span class="name">串流完毕显示延迟信息</span><button class="switch" role="switch" aria-checked="false" aria-label="串流完毕显示延迟信息" onclick="BentoUI.toggle(this)"></button></div>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+            </div>
+          </div>
+        </div>
+      </main>
+    </div>
+  </div>
+  <div class="cap">串流设置 · 平板横屏 1280×800 · 应用 rail + 分类 subnav 184px + 12 列 bento · 8 分类 41 项全部映射</div>
+</div>
+
+<!-- ================= 手机回退：单列 ================= -->
+<div class="stage">
+  <div class="phone touch" id="ss-phone">
+    <div class="statusbar"><span>21:25</span><span class="r"><svg class="ic sm"><use href="#i-wifi"/></svg><svg class="ic sm"><use href="#i-wave"/></svg></span></div>
+
+    <div class="screen">
+      <div style="display:flex;align-items:center;gap:8px;padding:6px 4px 0">
+        <div class="heading" style="flex:1">串流设置</div>
+        <span class="tag">自动保存</span>
+      </div>
+
+      <div class="chips">
+        <div class="seg" aria-label="设置分类">
+          <button aria-pressed="true" onclick="BentoUI.seg(this);pickCat('ss-phone','video')">画面</button>
+          <button aria-pressed="false" onclick="BentoUI.seg(this);pickCat('ss-phone','audio')">音频</button>
+          <button aria-pressed="false" onclick="BentoUI.seg(this);pickCat('ss-phone','gamepad')">手柄</button>
+          <button aria-pressed="false" onclick="BentoUI.seg(this);pickCat('ss-phone','input')">输入</button>
+          <button aria-pressed="false" onclick="BentoUI.seg(this);pickCat('ss-phone','osc')">屏幕按钮</button>
+          <button aria-pressed="false" onclick="BentoUI.seg(this);pickCat('ss-phone','host')">被控端</button>
+          <button aria-pressed="false" onclick="BentoUI.seg(this);pickCat('ss-phone','ui')">界面</button>
+          <button aria-pressed="false" onclick="BentoUI.seg(this);pickCat('ss-phone','advanced')">高级</button>
+        </div>
+      </div>
+
+      <section data-cat="video" style="display:flex;flex-direction:column;gap:12px">
+        <div class="card">
+          <div class="card-head"><span class="card-title">分辨率</span><span class="spacer"></span><span class="mono caption muted">1920×1080</span></div>
+          <button class="opt" aria-expanded="false" aria-controls="res-list-m" onclick="toggleOpt(this,'res-list-m')">
+            <span class="name">视频分辨率</span>
+            <span class="val" id="res-val-m">1080p</span>
+            <svg class="ic go"><use href="#i-chevD"/></svg>
+          </button>
+          <div class="optlist" id="res-list-m" hidden>
+            <button aria-pressed="false" data-label="360p" onclick="pickOpt(this,'res-val-m')">360p<svg class="ic sm ck"><use href="#i-check"/></svg></button>
+            <button aria-pressed="false" data-label="480p" onclick="pickOpt(this,'res-val-m')">480p<svg class="ic sm ck"><use href="#i-check"/></svg></button>
+            <button aria-pressed="false" data-label="720p" onclick="pickOpt(this,'res-val-m')">720p<svg class="ic sm ck"><use href="#i-check"/></svg></button>
+            <button aria-pressed="true" data-label="1080p" onclick="pickOpt(this,'res-val-m')">1080p<svg class="ic sm ck"><use href="#i-check"/></svg></button>
+            <button aria-pressed="false" data-label="1440p" onclick="pickOpt(this,'res-val-m')">1440p<svg class="ic sm ck"><use href="#i-check"/></svg></button>
+            <button aria-pressed="false" data-label="4K" onclick="pickOpt(this,'res-val-m')">4K<svg class="ic sm ck"><use href="#i-check"/></svg></button>
+            <button aria-pressed="false" data-label="原生 2560×1600" data-native="true" onclick="pickOpt(this,'res-val-m')">原生 2560×1600<svg class="ic sm ck"><use href="#i-check"/></svg></button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><span class="card-title">帧率</span><span class="spacer"></span><span class="tag">未解锁</span></div>
+          <div class="seg full">
+            <button aria-pressed="false" onclick="BentoUI.seg(this)">30</button>
+            <button aria-pressed="true" onclick="BentoUI.seg(this)">60</button>
+            <button aria-pressed="false" aria-disabled="true">90</button>
+            <button aria-pressed="false" aria-disabled="true">120</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><span class="card-title">码率</span><span class="spacer"></span><span class="tag info">建议 20</span></div>
+          <div class="slider-row">
+            <div class="head"><span class="name">视频码率</span><span class="val"><span class="n">20</span><span class="unit">Mbps</span></span></div>
+            <input class="slider" type="range" min="1" max="150" step="1" value="20" aria-label="视频码率 20 Mbps" oninput="syncSlider(this)">
+            <div class="scale"><span>1</span><span>150</span></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><span class="card-title">帧速调节</span><span class="spacer"></span><span class="caption muted">延迟 ↔ 流畅</span></div>
+          <div class="seg full">
+            <button aria-pressed="true" onclick="BentoUI.seg(this)">延迟</button>
+            <button aria-pressed="false" onclick="BentoUI.seg(this)">平衡</button>
+            <button aria-pressed="false" onclick="BentoUI.seg(this)">限帧</button>
+            <button aria-pressed="false" onclick="BentoUI.seg(this)">流畅</button>
+          </div>
+          <div class="rows-tight">
+            <div class="switch-row"><span class="name">将画面拉伸至全屏</span><button class="switch" role="switch" aria-checked="false" aria-label="将画面拉伸至全屏" onclick="BentoUI.toggle(this)"></button></div>
+          </div>
+        </div>
+      </section>
+
+      <section data-cat="audio" hidden style="display:flex;flex-direction:column;gap:12px">
+        <div class="card">
+          <div class="card-head"><span class="card-title">环绕声</span><span class="spacer"></span><span class="mono caption muted">2 声道</span></div>
+          <div class="seg full">
+            <button aria-pressed="true" onclick="BentoUI.seg(this)">立体声</button>
+            <button aria-pressed="false" onclick="BentoUI.seg(this)">5.1</button>
+            <button aria-pressed="false" onclick="BentoUI.seg(this)">7.1</button>
+          </div>
+          <div class="rows-tight">
+            <div class="switch-row"><span class="name">系统均衡器</span><button class="switch" role="switch" aria-checked="false" aria-label="系统均衡器" onclick="BentoUI.toggle(this)"></button></div>
+          </div>
+        </div>
+      </section>
+
+      <section data-cat="gamepad" hidden style="display:flex;flex-direction:column;gap:12px">
+        <div class="card">
+          <div class="card-head"><span class="card-title">摇杆与驱动</span><span class="spacer"></span><span class="caption muted mono">2 已连接</span></div>
+          <div class="slider-row">
+            <div class="head"><span class="name">摇杆死区</span><span class="val"><span class="n">7</span><span class="unit">%</span></span></div>
+            <input class="slider" type="range" min="0" max="20" step="1" value="7" aria-label="摇杆死区 7%" oninput="syncSlider(this)">
+          </div>
+          <div class="rows-tight">
+            <div class="switch-row"><span class="name">自动检测手柄</span><button class="switch" role="switch" aria-checked="true" aria-label="自动检测手柄" onclick="BentoUI.toggle(this)"></button></div>
+            <div class="switch-row"><span class="name">Xbox 360 / One 手柄驱动</span><button class="switch" role="switch" aria-checked="true" aria-label="Xbox 360 / One 手柄驱动" onclick="BentoUI.toggle(this);dep(this,'dep-usb-m')"></button></div>
+          </div>
+          <div class="dep" id="dep-usb-m" data-off="false">
+            <div class="switch-row"><span class="name">覆盖安卓手柄支持</span><button class="switch" role="switch" aria-checked="false" aria-label="覆盖安卓手柄支持" onclick="BentoUI.toggle(this)"></button></div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head"><span class="card-title">鼠标模拟</span><span class="spacer"></span><span class="tag ok">开</span></div>
+          <div class="rows-tight">
+            <div class="switch-row"><span class="name">通过手柄模拟鼠标</span><button class="switch" role="switch" aria-checked="true" aria-label="通过手柄模拟鼠标" onclick="BentoUI.toggle(this);dep(this,'dep-mouse-m')"></button></div>
+          </div>
+          <div class="dep" id="dep-mouse-m" data-off="false">
+            <div class="seg full">
+              <button aria-pressed="false" onclick="BentoUI.seg(this)">无</button>
+              <button aria-pressed="false" onclick="BentoUI.seg(this)">左摇杆</button>
+              <button aria-pressed="true" onclick="BentoUI.seg(this)">右摇杆</button>
+            </div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head"><span class="card-title">震动</span><span class="spacer"></span><span class="tag">关</span></div>
+          <div class="rows-tight">
+            <div class="switch-row"><span class="name">用设备震动模拟游戏震动</span><button class="switch" role="switch" aria-checked="false" aria-label="用设备震动模拟游戏震动" onclick="BentoUI.toggle(this);dep(this,'dep-vibe-m')"></button></div>
+          </div>
+          <div class="dep" id="dep-vibe-m" data-off="true">
+            <div class="slider-row">
+              <div class="head"><span class="name">模拟震动强度</span><span class="val"><span class="n">100</span><span class="unit">%</span></span></div>
+              <input class="slider" type="range" min="0" max="200" step="5" value="100" aria-label="模拟震动强度 100%" oninput="syncSlider(this)">
+              <div class="scale"><span>0</span><span>200</span></div>
+            </div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head"><span class="card-title">按键与传感器</span><span class="spacer"></span><span class="caption muted">4 项</span></div>
+          <div class="rows-tight">
+            <div class="switch-row"><span class="name">反转技能键</span><button class="switch" role="switch" aria-checked="false" aria-label="反转技能键" onclick="BentoUI.toggle(this)"></button></div>
+            <div class="switch-row"><span class="name">始终使用触摸板控制鼠标</span><button class="switch" role="switch" aria-checked="false" aria-label="始终使用触摸板控制鼠标" onclick="BentoUI.toggle(this)"></button></div>
+            <div class="switch-row"><span class="name">允许使用手柄的运动传感器</span><button class="switch" role="switch" aria-checked="true" aria-label="允许使用手柄的运动传感器" onclick="BentoUI.toggle(this)"></button></div>
+            <div class="switch-row"><span class="name">模拟手柄运动传感器</span><button class="switch" role="switch" aria-checked="false" aria-label="模拟手柄运动传感器" onclick="BentoUI.toggle(this)"></button></div>
+          </div>
+        </div>
+      </section>
+
+      <section data-cat="input" hidden style="display:flex;flex-direction:column;gap:12px">
+        <div class="card">
+          <div class="card-head"><span class="card-title">输入</span><span class="spacer"></span><span class="caption muted">3 项</span></div>
+          <div class="rows-tight">
+            <div class="switch-row"><span class="name">将触控屏作为触控板使用</span><button class="switch" role="switch" aria-checked="false" aria-label="将触控屏作为触控板使用" onclick="BentoUI.toggle(this)"></button></div>
+            <div class="switch-row"><span class="name">启用前进后退鼠标键</span><button class="switch" role="switch" aria-checked="false" aria-label="启用前进后退鼠标键" onclick="BentoUI.toggle(this)"></button></div>
+            <div class="switch-row"><span class="name">适合远程桌面的鼠标模式</span><button class="switch" role="switch" aria-checked="false" aria-label="适合远程桌面的鼠标模式" onclick="BentoUI.toggle(this)"></button></div>
+          </div>
+        </div>
+      </section>
+
+      <section data-cat="osc" hidden style="display:flex;flex-direction:column;gap:12px">
+        <div class="card">
+          <div class="card-head"><span class="card-title">屏幕控制按钮</span><span class="spacer"></span><span class="tag">关</span></div>
+          <div class="rows-tight">
+            <div class="switch-row"><span class="name">显示屏幕控制按钮</span><button class="switch" role="switch" aria-checked="false" aria-label="显示屏幕控制按钮" onclick="BentoUI.toggle(this);dep(this,'dep-osc-m')"></button></div>
+          </div>
+          <div class="dep" id="dep-osc-m" data-off="true">
+            <div class="switch-row"><span class="name">启用震动</span><button class="switch" role="switch" aria-checked="true" aria-label="启用震动" onclick="BentoUI.toggle(this)"></button></div>
+            <div class="switch-row"><span class="name">只显示 L3 和 R3</span><button class="switch" role="switch" aria-checked="false" aria-label="只显示 L3 和 R3" onclick="BentoUI.toggle(this)"></button></div>
+            <div class="switch-row"><span class="name">显示导航键</span><button class="switch" role="switch" aria-checked="true" aria-label="显示导航键" onclick="BentoUI.toggle(this)"></button></div>
+            <div class="slider-row">
+              <div class="head"><span class="name">透明度</span><span class="val"><span class="n">90</span><span class="unit">%</span></span></div>
+              <input class="slider" type="range" min="0" max="100" step="1" value="90" aria-label="透明度 90%" oninput="syncSlider(this)">
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section data-cat="host" hidden style="display:flex;flex-direction:column;gap:12px">
+        <div class="card">
+          <div class="card-head"><span class="card-title">被控端</span><span class="spacer"></span><span class="caption muted">2 项</span></div>
+          <div class="rows-tight">
+            <div class="switch-row"><span class="name">优化游戏设置</span><button class="switch" role="switch" aria-checked="true" aria-label="优化游戏设置" onclick="BentoUI.toggle(this)"></button></div>
+            <div class="switch-row"><span class="name">在电脑上播放声音</span><button class="switch" role="switch" aria-checked="false" aria-label="在电脑上播放声音" onclick="BentoUI.toggle(this)"></button></div>
+          </div>
+        </div>
+      </section>
+
+      <section data-cat="ui" hidden style="display:flex;flex-direction:column;gap:12px">
+        <div class="card">
+          <div class="card-head"><span class="card-title">界面</span><span class="spacer"></span><span class="caption muted">3 项</span></div>
+          <button class="opt" aria-expanded="false" aria-controls="lang-list-m" onclick="toggleOpt(this,'lang-list-m')">
+            <span class="name">显示语言</span>
+            <span class="val" id="lang-val-m">中文(简体)</span>
+            <svg class="ic go"><use href="#i-chevD"/></svg>
+          </button>
+          <div class="optlist" id="lang-list-m" hidden>
+            <button aria-pressed="false" data-label="跟随系统" onclick="pickOpt(this,'lang-val-m')">跟随系统<svg class="ic sm ck"><use href="#i-check"/></svg></button>
+            <button aria-pressed="false" data-label="English" onclick="pickOpt(this,'lang-val-m')">English<svg class="ic sm ck"><use href="#i-check"/></svg></button>
+            <button aria-pressed="true" data-label="中文(简体)" onclick="pickOpt(this,'lang-val-m')">中文(简体)<svg class="ic sm ck"><use href="#i-check"/></svg></button>
+            <button aria-pressed="false" data-label="中文(繁體)" onclick="pickOpt(this,'lang-val-m')">中文(繁體)<svg class="ic sm ck"><use href="#i-check"/></svg></button>
+            <button aria-pressed="false" data-label="日本語" onclick="pickOpt(this,'lang-val-m')">日本語<svg class="ic sm ck"><use href="#i-check"/></svg></button>
+            <button aria-pressed="false" data-label="한국어" onclick="pickOpt(this,'lang-val-m')">한국어<svg class="ic sm ck"><use href="#i-check"/></svg></button>
+          </div>
+          <div class="rows-tight">
+            <div class="switch-row"><span class="name">画中画观察模式</span><button class="switch" role="switch" aria-checked="false" aria-label="画中画观察模式" onclick="BentoUI.toggle(this)"></button></div>
+            <div class="switch-row"><span class="name">使用小图标</span><button class="switch" role="switch" aria-checked="false" aria-label="使用小图标" onclick="BentoUI.toggle(this)"></button></div>
+          </div>
+        </div>
+      </section>
+
+      <section data-cat="advanced" hidden style="display:flex;flex-direction:column;gap:12px">
+        <div class="card">
+          <div class="card-head"><span class="card-title">编码</span><span class="spacer"></span><span class="mono caption muted">HEVC</span></div>
+          <div class="seg full">
+            <button aria-pressed="true" onclick="BentoUI.seg(this)">自动</button>
+            <button aria-pressed="false" onclick="BentoUI.seg(this)">AV1</button>
+            <button aria-pressed="false" onclick="BentoUI.seg(this)">HEVC</button>
+            <button aria-pressed="false" onclick="BentoUI.seg(this)">H.264</button>
+          </div>
+          <div class="rows-tight">
+            <div class="switch-row is-off"><span class="name">HDR</span><span class="tag">不支持</span><button class="switch" role="switch" aria-checked="false" aria-label="HDR（当前显示不支持）" aria-disabled="true"></button></div>
+            <div class="switch-row"><span class="name">强制完全动态范围</span><span class="tag">实验性</span><button class="switch" role="switch" aria-checked="false" aria-label="强制完全动态范围" onclick="BentoUI.toggle(this)"></button></div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head"><span class="card-title">帧率与信息</span><span class="spacer"></span><span class="caption muted">5 项</span></div>
+          <div class="rows-tight">
+            <div class="switch-row"><span class="name">解锁所有可用帧数</span><button class="switch" role="switch" aria-checked="false" aria-label="解锁所有可用帧数" onclick="BentoUI.toggle(this)"></button></div>
+            <div class="switch-row"><span class="name">允许降低刷新率</span><button class="switch" role="switch" aria-checked="false" aria-label="允许降低刷新率" onclick="BentoUI.toggle(this)"></button></div>
+            <div class="switch-row"><span class="name">禁用错误提示</span><button class="switch" role="switch" aria-checked="false" aria-label="禁用错误提示" onclick="BentoUI.toggle(this)"></button></div>
+            <div class="switch-row"><span class="name">启用性能信息</span><button class="switch" role="switch" aria-checked="false" aria-label="启用性能信息" onclick="BentoUI.toggle(this)"></button></div>
+            <div class="switch-row"><span class="name">串流完毕显示延迟信息</span><button class="switch" role="switch" aria-checked="false" aria-label="串流完毕显示延迟信息" onclick="BentoUI.toggle(this)"></button></div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+  <div class="cap">手机回退 392×852 · 分类 chips 横向滚动 + 单列卡片 · 同一套控件与令牌</div>
+</div>
+
+<script>
+/* 滑块：进度写进 --p，轨道用渐变表达进展色 */
+function syncSlider(el) {
+  var min = parseFloat(el.min || 0), max = parseFloat(el.max || 100);
+  var p = ((parseFloat(el.value) - min) / (max - min)) * 100;
+  el.style.setProperty('--p', p.toFixed(2) + '%');
+  var row = el.closest('.slider-row');
+  if (row) {
+    var n = row.querySelector('.val .n');
+    if (n) n.textContent = el.value;
+    el.setAttribute('aria-label', (el.getAttribute('aria-label') || '').replace(/[\d.]+/, el.value));
+  }
+}
+document.addEventListener('DOMContentLoaded', function () {
+  document.querySelectorAll('.slider').forEach(function (el) { syncSlider(el); });
+});
+
+/* 分类切换：subnav / chips → 内容区 */
+function pickCat(scopeId, name) {
+  var scope = document.getElementById(scopeId);
+  scope.querySelectorAll('[data-cat]').forEach(function (el) { el.hidden = el.dataset.cat !== name; });
+  scope.querySelectorAll('[data-cat-nav]').forEach(function (el) {
+    if (el.dataset.catNav === name) el.setAttribute('aria-current', 'page');
+    else el.removeAttribute('aria-current');
+  });
+  var crumb = scope.querySelector('[data-crumb]');
+  var btn = scope.querySelector('[data-cat-nav="' + name + '"] .label');
+  if (crumb && btn) crumb.textContent = '串流设置 · ' + btn.textContent;
+}
+
+/* 选择行展开 / 收起 */
+function toggleOpt(btn, listId) {
+  var list = document.getElementById(listId);
+  var open = list.hidden;
+  list.hidden = !open;
+  btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+}
+
+/* 选项列表选中：写回选择行的当前值；原生分辨率给出操作后果确认 */
+function pickOpt(btn, valId, confirmId) {
+  btn.parentElement.querySelectorAll('button').forEach(function (b) { b.setAttribute('aria-pressed', b === btn); });
+  var val = document.getElementById(valId);
+  if (val) val.textContent = btn.dataset.label;
+  if (confirmId) {
+    var c = document.getElementById(confirmId);
+    if (c) c.hidden = btn.dataset.native !== 'true';
+  }
+}
+function closeConfirm(id) { document.getElementById(id).hidden = true; }
+
+/* 依赖组：父开关关闭 → 子组整组禁用（形状表达归属，不写说明句） */
+function dep(toggle, groupId) {
+  var g = document.getElementById(groupId);
+  if (!g) return;
+  g.dataset.off = toggle.getAttribute('aria-checked') === 'true' ? 'false' : 'true';
+}
+function oscTag(toggle) {
+  var t = document.getElementById('osc-tag');
+  if (!t) return;
+  var on = toggle.getAttribute('aria-checked') === 'true';
+  t.textContent = on ? '开' : '关';
+  t.className = on ? 'tag ok' : 'tag';
+}
+
+/* 解锁帧数：开启后 90 / 120 才可选（跨分类依赖，用禁用态表达） */
+function unlockFps(toggle) {
+  var on = toggle.getAttribute('aria-checked') === 'true';
+  var seg = document.getElementById('fps-seg');
+  var tag = document.getElementById('fps-tag');
+  if (seg) seg.querySelectorAll('button').forEach(function (b) {
+    if (b.textContent === '90' || b.textContent === '120') {
+      if (on) b.removeAttribute('aria-disabled'); else b.setAttribute('aria-disabled', 'true');
+    }
+  });
+  if (tag) { tag.textContent = on ? '已解锁' : '未解锁'; tag.className = on ? 'tag ok' : 'tag'; }
+}
+
+function askReset() { document.getElementById('osc-confirm').hidden = false; }
+
+/* 语言长列表：+N 折叠披露 */
+function moreLang() {
+  var list = document.getElementById('lang-list');
+  var more = document.getElementById('lang-more');
+  if (!list || !more) return;
+  var extra = ['Nederlands', 'Română', 'Українська', 'Norsk bokmål', 'Tiếng Việt', 'Magyar', 'Ελληνικά', 'Čeština', 'עִבְרִית', 'Svenska', 'Bahasa Indonesia', 'Esperanto', 'Latviešu valoda', 'தமிழ்'];
+  extra.forEach(function (name) {
+    var b = document.createElement('button');
+    b.setAttribute('aria-pressed', 'false');
+    b.dataset.label = name;
+    b.textContent = name;
+    b.setAttribute('onclick', "pickOpt(this,'lang-val')");
+    var ck = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    ck.setAttribute('class', 'ic sm ck');
+    var use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+    use.setAttribute('href', '#i-check');
+    ck.appendChild(use);
+    b.appendChild(ck);
+    list.insertBefore(b, more);
+  });
+  more.remove();
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,2079 @@
+diff --git a/app/src/main/java/com/limelight/poca/AdminPanelActivity.java b/app/src/main/java/com/limelight/poca/AdminPanelActivity.java
+index 9743219..90c936e 100644
+--- a/app/src/main/java/com/limelight/poca/AdminPanelActivity.java
++++ b/app/src/main/java/com/limelight/poca/AdminPanelActivity.java
+@@ -2,7 +2,13 @@ package com.limelight.poca;
+ 
+ import android.app.Activity;
+ import android.app.AlertDialog;
++import android.content.Intent;
+ import android.content.SharedPreferences;
++import android.graphics.Canvas;
++import android.graphics.ColorFilter;
++import android.graphics.Paint;
++import android.graphics.PixelFormat;
++import android.graphics.drawable.Drawable;
+ import android.graphics.drawable.GradientDrawable;
+ import android.os.Bundle;
+ import android.text.InputType;
+@@ -15,12 +21,15 @@ import android.widget.ArrayAdapter;
+ import android.widget.Button;
+ import android.widget.EditText;
+ import android.widget.FrameLayout;
++import android.widget.ImageView;
+ import android.widget.LinearLayout;
+ import android.widget.ScrollView;
+ import android.widget.Spinner;
+ import android.widget.TextView;
+ import android.widget.Toast;
+ 
++import com.limelight.R;
++
+ import org.json.JSONArray;
+ import org.json.JSONException;
+ import org.json.JSONObject;
+@@ -35,9 +44,12 @@ import java.util.concurrent.ExecutorService;
+ import java.util.concurrent.Executors;
+ 
+ /**
+- * 服务管理面板的手机竖屏 Bento 界面。
+- * API 调用、错误与 401/403 处理、busy/generation 防护、AlertDialog 的确认与提交语义保持既有行为；
+- * 本次只替换视图层：页头卡 + 六入口卡片网格，子页面为标题 + 返回/刷新 chip + 卡片列表。
++ * 服务管理面板。手机保持原有竖屏 Bento 界面（页头卡 + 六入口 + 子页面卡片列表）；
++ * 平板（{@link PadShell#isPad}）复用 {@link PadShell} 主壳，管理首页为 bento 仪表盘：
++ * 管理头卡 + 用户表 + 设备表 + 能力权限表 + 活跃会话/审计卡，子页面在原壳内切换为双列卡片。
++ *
++ * <p>API 调用、错误与 401/403 处理、busy/generation 防护、AlertDialog 的确认与提交语义保持既有行为，
++ * 本次只替换视图层并新增表格/三态按钮等页面内私有控件。
+  */
+ public final class AdminPanelActivity extends Activity {
+     private interface Result<T> { void use(T result); }
+@@ -49,6 +61,7 @@ public final class AdminPanelActivity extends Activity {
+ 
+     private final ExecutorService worker = Executors.newSingleThreadExecutor();
+     private final SimpleDateFormat auditStamp = new SimpleDateFormat("MM-dd HH:mm:ss", Locale.ROOT);
++    private final SimpleDateFormat clockStamp = new SimpleDateFormat("HH:mm:ss", Locale.ROOT);
+     private final ArrayList<SessionRow> sessionRows = new ArrayList<>();
+ 
+     private SharedPreferences account;
+@@ -59,6 +72,24 @@ public final class AdminPanelActivity extends Activity {
+     private Runnable back;
+     private int generation;
+     private boolean busy;
++    /** 当前视图是否为平板布局（extra()/rows() 的排布分支）。 */
++    private boolean padLayout;
++
++    // ---- 平板仪表盘状态（Activity 重建后重置：设备分段筛选、能力主体选择会回到默认） ----
++    private PadShell.Frame frame;
++    private LinearLayout dashboard;
++    private JSONObject dashMe, dashMeta;
++    private JSONArray dashDevices;
++    private Table usersTable, devicesTable, capsTable, sessionsTable;
++    private LinearLayout deviceSeg;
++    private int padDeviceFilter;
++    private LinearLayout capsSeg;
++    private TextView capsSubjectTag, capsHeadCount;
++    private int padCapKind;
++    private long padCapId;
++    private String padCapName = "";
++    private TextView sessionHint, sessionsHeadCount, auditHeadCount;
++    private final ArrayList<TextView> skeletonHints = new ArrayList<>();
+ 
+     private static final class SessionRow {
+         long expiresAt, createdAt;
+@@ -71,6 +102,28 @@ public final class AdminPanelActivity extends Activity {
+         JSONObject me, meta;
+     }
+ 
++    /** 平板仪表盘一次加载的数据；部分请求失败只影响对应卡片。 */
++    private static final class DashboardData {
++        JSONObject me, meta;
++        JSONArray users, devices, sessions, audit, caps;
++        String metaError, usersError, devicesError, sessionsError, auditError, capsError;
++        String capKind = "user";
++        long capId;
++        String capName = "";
++    }
++
++    /** 页面内私有宽表格：container 含表头，body 由调用方追加 tableRow。 */
++    private static final class Table {
++        final LinearLayout container;
++        final LinearLayout body;
++        final float[] weights;
++        Table(LinearLayout container, LinearLayout body, float[] weights) {
++            this.container = container;
++            this.body = body;
++            this.weights = weights;
++        }
++    }
++
+     @Override public void onCreate(Bundle saved) {
+         super.onCreate(saved);
+         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+@@ -93,8 +146,10 @@ public final class AdminPanelActivity extends Activity {
+ 
+     private int dp(int n) { return PocaTokens.px(this, n); }
+     private int rippleColor() { return PocaUi.colorAlpha(PocaTokens.SIGNAL_INFO, 0.125f); }
++    private boolean pad() { return PadShell.isPad(this); }
++    private String str(int res) { return getString(res); }
+ 
+-    // ================= 页面骨架 =================
++    // ================= 手机页面骨架 =================
+ 
+     private void buildShell(String title, Runnable parent, Runnable refresh) {
+         LinearLayout root = PocaUi.column(this);
+@@ -150,7 +205,10 @@ public final class AdminPanelActivity extends Activity {
+     private void page(String title, Runnable parent, Runnable refresh) {
+         generation++; busy = false; back = parent;
+         sessionRows.clear();
+-        buildShell(title, parent, refresh);
++        sessionHint = null;
++        dashboard = null;
++        if (pad()) buildPadPage(title, parent, refresh);
++        else { padLayout = false; buildShell(title, parent, refresh); }
+     }
+ 
+     private Button navChip(String text, Runnable action) {
+@@ -167,7 +225,11 @@ public final class AdminPanelActivity extends Activity {
+         b.setText(title);
+         PocaTokens.button(b, PocaTokens.PRIMARY);
+         b.setOnClickListener(v -> { if (!busy) action.run(); });
+-        actions.addView(b, new LinearLayout.LayoutParams(MP, WC));
++        if (padLayout) {
++            actions.addView(b, new LinearLayout.LayoutParams(WC, WC));
++        } else {
++            actions.addView(b, new LinearLayout.LayoutParams(MP, WC));
++        }
+         actions.setVisibility(View.VISIBLE);
+     }
+ 
+@@ -337,6 +399,7 @@ public final class AdminPanelActivity extends Activity {
+     private void rows(JSONArray values, Label label, Result<JSONObject> select,
+                       Tone tone, String action, int actionVariant) {
+         content.removeAllViews();
++        ArrayList<View> cards = new ArrayList<>();
+         int count = 0;
+         for (int i = 0; i < values.length(); i++) {
+             JSONObject row = values.optJSONObject(i);
+@@ -345,16 +408,32 @@ public final class AdminPanelActivity extends Activity {
+             final JSONObject item = row;
+             Runnable click = select == null ? null : () -> select.use(item);
+             int rowTone = tone == null ? PocaTokens.TONE_IDLE : tone.of(row);
+-            addContent(itemCard(parts[0], parts[1], rowTone, action, actionVariant, click));
++            cards.add(itemCard(parts[0], parts[1], rowTone, action, actionVariant, click));
+             count++;
+         }
+         if (count == 0) addEmpty();
++        if (padLayout && PadShell.isWide(this)) {
++            for (int i = 0; i < cards.size(); i += 2) {
++                LinearLayout pair = PadShell.row(this);
++                PadShell.span(pair, cards.get(i), 6);
++                if (i + 1 < cards.size()) PadShell.span(pair, cards.get(i + 1), 6);
++                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(MP, WC);
++                lp.topMargin = dp(PocaTokens.SPACE_2);
++                content.addView(pair, lp);
++            }
++        } else {
++            for (View card : cards) addContent(card);
++        }
+         showCount(count);
+     }
+ 
+     // ================= 数据请求 =================
+ 
+     private <T> void run(String message, Callable<T> request, Result<T> done) {
++        run(message, request, done, null);
++    }
++
++    private <T> void run(String message, Callable<T> request, Result<T> done, Runnable fail) {
+         if (busy) return;
+         busy = true; final int epoch = generation; final String session = bearer;
+         status.setVisibility(View.VISIBLE);
+@@ -377,11 +456,22 @@ public final class AdminPanelActivity extends Activity {
+                     }
+                 }
+                 PocaTokens.statusTone(status, PocaTokens.TONE_DANGER);
+-                status.setText(e instanceof JSONException ? "服务响应格式不正确" :
+-                        e.getMessage() == null ? "请求失败" : e.getMessage());
++                status.setText(failureText(e));
++                if (fail != null) fail.run();
+             }); }
+         });
+     }
++
++    private static String failureText(Exception e) {
++        return e instanceof JSONException ? "服务响应格式不正确" :
++                e.getMessage() == null ? "请求失败" : e.getMessage();
++    }
++
++    private static boolean isAuthError(Exception e) {
++        return e instanceof PocaClient.ApiError &&
++                (((PocaClient.ApiError) e).code == 401 || ((PocaClient.ApiError) e).code == 403);
++    }
++
+     private void choices(String[] names, Result<Integer> select) {
+         content.removeAllViews();
+         for (int i = 0; i < names.length; i++) {
+@@ -413,6 +503,7 @@ public final class AdminPanelActivity extends Activity {
+         LinearLayout f=new LinearLayout(this);f.setOrientation(LinearLayout.VERTICAL);f.setPadding(dp(20),dp(4),dp(20),0);return f;
+     }
+     private String stamp(long seconds) { return seconds <= 0 ? "—" : auditStamp.format(new Date(seconds*1000)); }
++    private String clock(long seconds) { return seconds <= 0 ? "—" : clockStamp.format(new Date(seconds*1000)); }
+     private static String remaining(long expiresAtSeconds) {
+         long left = expiresAtSeconds - System.currentTimeMillis() / 1000L;
+         if (left <= 0) return "已过期";
+@@ -427,12 +518,52 @@ public final class AdminPanelActivity extends Activity {
+             default: return source;
+         }
+     }
++    private String categoryLabel(String category) {
++        if (category == null) return "—";
++        switch (category) {
++            case "capture": return str(R.string.pad_admin_category_capture);
++            case "input": return str(R.string.pad_admin_category_input);
++            case "data": return str(R.string.pad_admin_category_data);
++            case "power": return str(R.string.pad_admin_category_power);
++            case "resource": return str(R.string.pad_admin_category_resource);
++            default: return category;
++        }
++    }
++    private static String capKindName(int kind) {
++        return kind == 1 ? "group" : kind == 2 ? "device" : "user";
++    }
++    private static int capKindIndex(String kind) {
++        if ("group".equals(kind)) return 1;
++        if ("device".equals(kind)) return 2;
++        return 0;
++    }
++    /** 覆盖状态 → 三态按钮下标（拒绝 0 / 继承 1 / 允许 2）。 */
++    private static int capStateIndex(String state) {
++        if ("deny".equals(state)) return 0;
++        if ("allow".equals(state)) return 2;
++        return 1;
++    }
++    private static JSONObject firstObject(JSONArray values) {
++        if (values == null) return null;
++        for (int i = 0; i < values.length(); i++) {
++            JSONObject row = values.optJSONObject(i);
++            if (row != null) return row;
++        }
++        return null;
++    }
+ 
+-    // ================= 首页 =================
++    // ================= 首页（手机/平板分派） =================
+ 
+     private void home() {
++        if (pad()) padHome(); else phoneHome();
++    }
++
++    private void phoneHome() {
+         generation++; busy = false; back = this::finish;
+         sessionRows.clear();
++        padLayout = false;
++        sessionHint = null;
++        dashboard = null;
+         buildShell("服务管理", null, null);
+         run("正在验证管理员身份…", () -> {
+             JSONObject me = api.me(bearer);
+@@ -544,6 +675,1168 @@ public final class AdminPanelActivity extends Activity {
+         card.addView(child, lp);
+     }
+ 
++    // ================= 平板主壳 / 仪表盘 =================
++
++    private void attachPadFrame() {
++        if (frame == null) frame = PadShell.attach(this, PadShell.ROUTE_ADMIN, this::openRoute);
++        frame.setActiveRoute(PadShell.ROUTE_ADMIN);
++        frame.setCrumb(str(R.string.pad_admin_title));
++        applyPadTopActions(this::home);
++    }
++
++    /**
++     * 顶栏动作：横屏 = 刷新 / 测试服务 / 退出登录；竖屏只留刷新（设计 §3.2 竖屏动作）。
++     * PadShell 对监听为 null 的动作不渲染，因此竖屏传 null 即隐藏。
++     */
++    private void applyPadTopActions(Runnable refresh) {
++        if (frame == null) return;
++        boolean wide = PadShell.isWide(this);
++        frame.setTopActions(wide,
++                refresh == null ? null : v -> refresh.run(),
++                wide ? v -> padTestService() : null,
++                wide ? v -> padLogout() : null);
++    }
++
++    private void openRoute(int route) {
++        if (route == PadShell.ROUTE_ADMIN) return;
++        if (route == PadShell.ROUTE_SETTINGS) {
++            startActivity(PocaStreamSettingsActivity.intent(this));
++            return;
++        }
++        // 设备 / 账号同属 AccountActivity 的本地路由：显式带 EXTRA_ROUTE，否则默认落设备页。
++        int accountRoute = route == PadShell.ROUTE_ACCOUNT ? PadShell.ROUTE_ACCOUNT : PadShell.ROUTE_DEVICES;
++        startActivity(new Intent(this, AccountActivity.class)
++                .putExtra(PadShell.EXTRA_ROUTE, accountRoute));
++    }
++
++    /** 测试服务：对现有匿名健康接口（/api/healthz）做一次读请求，用状态行短词 + toast 反馈。 */
++    private void padTestService() {
++        if (busy) return;
++        run(str(R.string.pad_admin_testing), () -> api.healthVersion(), version -> {
++            String online = str(R.string.pad_admin_service_online);
++            if (frame != null) frame.setServiceTag(online, PocaTokens.TONE_OK);
++            showStatus(online + " · v" + version, PocaTokens.TONE_OK);
++            Toast.makeText(this, online, Toast.LENGTH_SHORT).show();
++        }, () -> {
++            if (frame != null) frame.setServiceTag(null, PocaTokens.TONE_IDLE);
++        });
++    }
++
++    /** 退出登录：与 AccountActivity.logout 同语义（清 bearer + 已保存密码，尽力通知服务端），回登录页。 */
++    private void padLogout() {
++        if (busy) return;
++        final String session = account.getString("bearer", "");
++        final String target = service;
++        account.edit().remove("bearer").apply();
++        PocaLoginVault.forget(this);
++        if (!session.isEmpty()) {
++            // 独立线程：本 Activity 马上 finish，不能依赖会被 shutdownNow 的 worker。
++            Thread thread = new Thread(() -> {
++                try { new PocaClient(target).logout(session); }
++                catch (IOException ignored) { /* expires server-side */ }
++            }, "poca-admin-logout");
++            thread.setDaemon(true);
++            thread.start();
++        }
++        Intent intent = new Intent(this, AccountActivity.class);
++        intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK | Intent.FLAG_ACTIVITY_NEW_TASK);
++        startActivity(intent);
++        finish();
++    }
++
++    private void padHome() {
++        generation++; busy = false; back = this::finish;
++        sessionRows.clear();
++        padLayout = true;
++        sessionHint = null;
++        dashMe = null; dashMeta = null; dashDevices = null;
++        usersTable = null; devicesTable = null; capsTable = null; sessionsTable = null;
++        deviceSeg = null; capsSeg = null; capsSubjectTag = null; capsHeadCount = null;
++        sessionsHeadCount = null; auditHeadCount = null;
++        attachPadFrame();
++        frame.setServiceTag(null, PocaTokens.TONE_IDLE);
++        buildPadSkeleton();
++        loadDashboard();
++    }
++
++    private void buildPadSkeleton() {
++        if (frame == null) return;
++        dashboard = PadShell.bento(this);
++        dashboard.setTag("admin-bento");
++        frame.content.removeAllViews();
++        frame.content.addView(PadShell.scroll(dashboard));
++        skeletonHints.clear();
++
++        LinearLayout headCard = PocaUi.card(this);
++        headCard.setTag("admin-card-head");
++        LinearLayout id = PocaUi.row(this);
++        id.addView(padAvatar("—"), new LinearLayout.LayoutParams(dp(30), dp(30)));
++        LinearLayout who = PocaUi.column(this);
++        TextView name = PocaUi.text(this, "—", PocaTokens.TYPE_HEADING, PocaTokens.TEXT_PRIMARY, true);
++        who.addView(name, new LinearLayout.LayoutParams(MP, WC));
++        TextView role = PocaUi.text(this, str(R.string.pad_admin_admin), PocaTokens.TYPE_CAPTION, PocaTokens.TEXT_SECONDARY, false);
++        LinearLayout.LayoutParams roleLp = new LinearLayout.LayoutParams(MP, WC);
++        roleLp.topMargin = dp(2);
++        who.addView(role, roleLp);
++        LinearLayout.LayoutParams whoLp = new LinearLayout.LayoutParams(0, WC, 1f);
++        whoLp.leftMargin = dp(10);
++        id.addView(who, whoLp);
++        id.addView(smallButton(str(R.string.pad_admin_refresh), PocaTokens.QUIET, v -> home()),
++                new LinearLayout.LayoutParams(WC, WC));
++        headCard.addView(id, new LinearLayout.LayoutParams(MP, WC));
++        status = new TextView(this);
++        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
++        PocaTokens.status(status);
++        status.setTextSize(PocaTokens.TYPE_CAPTION);
++        status.setText(str(R.string.pad_admin_loading));
++        LinearLayout.LayoutParams statusLp = new LinearLayout.LayoutParams(MP, WC);
++        statusLp.topMargin = dp(PocaTokens.SPACE_2);
++        headCard.addView(status, statusLp);
++
++        boolean wide = PadShell.isWide(this);
++        addBentoRow(headCard);
++        if (wide) {
++            LinearLayout row2 = PadShell.row(this); row2.setTag("admin-bento-row");
++            PadShell.span(row2, skeletonCard(R.string.pad_admin_users, "admin-card-users"), 6);
++            PadShell.span(row2, skeletonCard(R.string.pad_admin_devices, "admin-card-devices"), 6);
++            dashboard.addView(row2, new LinearLayout.LayoutParams(MP, WC));
++            LinearLayout row3 = PadShell.row(this); row3.setTag("admin-bento-row");
++            PadShell.span(row3, skeletonCard(R.string.pad_admin_caps, "admin-card-caps"), 7);
++            PadShell.span(row3, skeletonCard(R.string.pad_admin_sessions, "admin-card-sessions"), 5);
++            dashboard.addView(row3, new LinearLayout.LayoutParams(MP, WC));
++        } else {
++            addBentoRow(skeletonCard(R.string.pad_admin_users, "admin-card-users"));
++            addBentoRow(skeletonCard(R.string.pad_admin_devices, "admin-card-devices"));
++            addBentoRow(skeletonCard(R.string.pad_admin_caps, "admin-card-caps"));
++            addBentoRow(skeletonCard(R.string.pad_admin_sessions, "admin-card-sessions"));
++        }
++    }
++
++    private void addBentoRow(View card) {
++        LinearLayout row = PadShell.row(this);
++        row.setTag("admin-bento-row");
++        PadShell.span(row, card, 12);
++        dashboard.addView(row, new LinearLayout.LayoutParams(MP, WC));
++    }
++
++    private LinearLayout skeletonCard(int titleRes, String tag) {
++        LinearLayout card = PocaUi.card(this);
++        card.setTag(tag);
++        card.addView(cardHeading(titleRes, null), new LinearLayout.LayoutParams(MP, WC));
++        TextView hint = PocaUi.text(this, str(R.string.pad_admin_loading),
++                PocaTokens.TYPE_CAPTION, PocaTokens.TEXT_MUTED, false);
++        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(MP, WC);
++        lp.topMargin = dp(PocaTokens.SPACE_2);
++        card.addView(hint, lp);
++        skeletonHints.add(hint);
++        return card;
++    }
++
++    private void onDashboardFailed() {
++        for (TextView hint : skeletonHints) hint.setText(str(R.string.pad_admin_empty));
++        if (frame != null) frame.setServiceTag(null, PocaTokens.TONE_IDLE);
++    }
++
++    private void loadDashboard() {
++        run(str(R.string.pad_admin_loading), () -> {
++            DashboardData d = new DashboardData();
++            d.me = api.me(bearer);
++            if (!"admin".equals(d.me.optString("role"))) throw new PocaClient.ApiError(403, "需要管理员权限");
++            try { d.meta = getObject("meta"); }
++            catch (Exception e) { if (isAuthError(e)) throw e; d.metaError = failureText(e); }
++            try { d.users = getList("users"); }
++            catch (Exception e) { if (isAuthError(e)) throw e; d.usersError = failureText(e); }
++            try { d.devices = getList("devices"); }
++            catch (Exception e) { if (isAuthError(e)) throw e; d.devicesError = failureText(e); }
++            try { d.sessions = getList("sessions/active"); }
++            catch (Exception e) { if (isAuthError(e)) throw e; d.sessionsError = failureText(e); }
++            try { d.audit = getList("audit?limit=100"); }
++            catch (Exception e) { if (isAuthError(e)) throw e; d.auditError = failureText(e); }
++            d.capKind = "user";
++            d.capId = d.me.optLong("id");
++            d.capName = d.me.optString("name", "");
++            try { d.caps = getObject("capabilities?kind=user&id=" + d.capId).getJSONArray("entries"); }
++            catch (Exception e) { if (isAuthError(e)) throw e; d.capsError = failureText(e); }
++            return d;
++        }, this::renderDashboard, this::onDashboardFailed);
++    }
++
++    private String firstError(DashboardData d) {
++        if (d.metaError != null) return d.metaError;
++        if (d.usersError != null) return d.usersError;
++        if (d.devicesError != null) return d.devicesError;
++        if (d.sessionsError != null) return d.sessionsError;
++        if (d.auditError != null) return d.auditError;
++        if (d.capsError != null) return d.capsError;
++        return null;
++    }
++
++    private void renderDashboard(DashboardData d) {
++        if (dashboard == null) buildPadSkeleton();
++        dashMe = d.me;
++        dashMeta = d.meta;
++        dashDevices = d.devices;
++        padCapKind = capKindIndex(d.capKind);
++        padCapId = d.capId;
++        padCapName = d.capName == null ? "" : d.capName;
++
++        dashboard.removeAllViews();
++        addBentoRow(dashboardHeaderCard(d));
++        LinearLayout usersCard = usersCard(d);
++        LinearLayout devicesCard = devicesCard(d);
++        LinearLayout capsCard = capsCard(d);
++        LinearLayout sessionsCard = sessionsCard(d);
++        boolean wide = PadShell.isWide(this);
++        if (wide) {
++            LinearLayout row2 = PadShell.row(this); row2.setTag("admin-bento-row");
++            PadShell.span(row2, usersCard, 6);
++            PadShell.span(row2, devicesCard, 6);
++            dashboard.addView(row2, new LinearLayout.LayoutParams(MP, WC));
++            LinearLayout row3 = PadShell.row(this); row3.setTag("admin-bento-row");
++            PadShell.span(row3, capsCard, 7);
++            PadShell.span(row3, sessionsCard, 5);
++            dashboard.addView(row3, new LinearLayout.LayoutParams(MP, WC));
++        } else {
++            addBentoRow(usersCard);
++            addBentoRow(devicesCard);
++            addBentoRow(capsCard);
++            addBentoRow(sessionsCard);
++        }
++
++        if (frame != null) {
++            if (d.meta != null && d.metaError == null) {
++                frame.setServiceTag(str(R.string.pad_admin_service_online), PocaTokens.TONE_OK);
++            } else {
++                frame.setServiceTag(null, PocaTokens.TONE_IDLE);
++            }
++            String meName = d.me == null ? "" : d.me.optString("name", "");
++            JSONArray devices = d.devices == null ? new JSONArray() : d.devices;
++            int online = 0;
++            for (int i = 0; i < devices.length(); i++) {
++                JSONObject dev = devices.optJSONObject(i);
++                if (dev != null && dev.optBoolean("online")) online++;
++            }
++            String summary = str(R.string.pad_admin_admin) + " · " + online + " / " + devices.length()
++                    + " " + str(R.string.pad_admin_state_online);
++            frame.setUser(meName.isEmpty() ? "—" : meName, summary,
++                    online > 0 ? PocaTokens.TONE_OK : PocaTokens.TONE_IDLE);
++        }
++
++        String error = firstError(d);
++        if (error != null) showStatus(error, PocaTokens.TONE_DANGER);
++        else status.setVisibility(View.GONE);
++
++        JSONArray sessions = d.sessions == null ? new JSONArray() : d.sessions;
++        if (!sessionRows.isEmpty()) {
++            long[] expiries = new long[sessions.length()];
++            for (int i = 0; i < sessions.length(); i++) {
++                JSONObject row = sessions.optJSONObject(i);
++                expiries[i] = row == null ? 0 : row.optLong("expires_at");
++            }
++            tick(generation, expiries, 0);
++        }
++    }
++
++    // ---- 仪表盘卡片 ----
++
++    private FrameLayout padAvatar(String name) {
++        FrameLayout box = new FrameLayout(this);
++        box.setBackground(PocaTokens.fill(this, PocaTokens.SIGNAL_INFO_BG, 9));
++        ImageView icon = PocaUi.iconView(this, "user", 16, PocaTokens.ACCENT);
++        icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
++        box.addView(icon, new FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER));
++        box.setContentDescription(name);
++        box.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
++        return box;
++    }
++
++    private LinearLayout dashboardHeaderCard(DashboardData d) {
++        LinearLayout card = PocaUi.card(this);
++        card.setTag("admin-card-head");
++        boolean wide = PadShell.isWide(this);
++        String name = d.me == null ? "—" : d.me.optString("name", "—");
++        JSONObject meta = d.meta;
++        JSONArray devices = d.devices == null ? new JSONArray() : d.devices;
++        int online = 0;
++        for (int i = 0; i < devices.length(); i++) {
++            JSONObject dev = devices.optJSONObject(i);
++            if (dev != null && dev.optBoolean("online")) online++;
++        }
++        // 无数据时统一「—」，不把"0 台"伪装成真实值：meta 有 online_devices 用它，否则仅在设备列表真的加载成功时用聚合值。
++        String onlineText;
++        if (meta != null && meta.has("online_devices")) onlineText = String.valueOf(meta.optInt("online_devices"));
++        else if (d.devices != null) onlineText = String.valueOf(online);
++        else onlineText = str(R.string.pad_admin_empty);
++        JSONObject turn = meta == null ? null : meta.optJSONObject("turn");
++        String turnText;
++        if (meta == null) turnText = str(R.string.pad_admin_empty);
++        else turnText = turn != null && turn.optBoolean("enabled")
++                ? str(R.string.pad_admin_turn_on) : str(R.string.pad_admin_turn_off);
++
++        LinearLayout main = wide ? PocaUi.row(this) : PocaUi.column(this);
++
++        LinearLayout id = PocaUi.row(this);
++        id.addView(padAvatar(name), new LinearLayout.LayoutParams(dp(30), dp(30)));
++        LinearLayout who = PocaUi.column(this);
++        TextView nameView = PocaUi.text(this, name, PocaTokens.TYPE_HEADING, PocaTokens.TEXT_PRIMARY, true);
++        nameView.setSingleLine(true);
++        nameView.setEllipsize(TextUtils.TruncateAt.END);
++        who.addView(nameView, new LinearLayout.LayoutParams(MP, WC));
++        TextView role = PocaUi.text(this, str(R.string.pad_admin_admin),
++                PocaTokens.TYPE_CAPTION, PocaTokens.TEXT_SECONDARY, false);
++        LinearLayout.LayoutParams roleLp = new LinearLayout.LayoutParams(MP, WC);
++        roleLp.topMargin = dp(2);
++        who.addView(role, roleLp);
++        LinearLayout.LayoutParams whoLp = new LinearLayout.LayoutParams(wide ? WC : 0, WC, wide ? 0f : 1f);
++        whoLp.leftMargin = dp(10);
++        id.addView(who, whoLp);
++        if (wide) {
++            main.addView(id, new LinearLayout.LayoutParams(WC, WC));
++            main.addView(PocaUi.spacer(this));
++        } else {
++            id.addView(smallButton(str(R.string.pad_admin_refresh), PocaTokens.QUIET, v -> home()),
++                    new LinearLayout.LayoutParams(WC, WC));
++            main.addView(id, new LinearLayout.LayoutParams(MP, WC));
++        }
++
++        LinearLayout kvs = PocaUi.row(this);
++        if (!wide) kvs.setOrientation(LinearLayout.VERTICAL);
++        LinearLayout kvLine = wide ? kvs : PocaUi.row(this);
++        LinearLayout kvLine2 = wide ? null : PocaUi.row(this);
++        LinearLayout[] items = {
++                kvView(str(R.string.pad_admin_service), hostOf(service), true),
++                kvView(str(R.string.pad_admin_online_devices), onlineText, false),
++                kvView(str(R.string.pad_admin_turn), turnText, false),
++                kvView(str(R.string.pad_admin_token_expiry), str(R.string.pad_admin_empty), true)
++        };
++        if (wide) {
++            for (int i = 0; i < items.length; i++) {
++                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(WC, WC);
++                if (i > 0) lp.leftMargin = dp(14);
++                kvs.addView(items[i], lp);
++            }
++            LinearLayout.LayoutParams kvLp = new LinearLayout.LayoutParams(0, WC, 1f);
++            kvLp.leftMargin = dp(14);
++            main.addView(kvs, kvLp);
++            main.addView(smallButton(str(R.string.pad_admin_refresh), PocaTokens.QUIET, v -> home()),
++                    new LinearLayout.LayoutParams(WC, WC));
++        } else {
++            for (int i = 0; i < items.length; i++) {
++                LinearLayout target = i < 2 ? kvLine : kvLine2;
++                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, WC, 1f);
++                if (i % 2 == 1) lp.leftMargin = dp(14);
++                target.addView(items[i], lp);
++            }
++            LinearLayout.LayoutParams lineLp = new LinearLayout.LayoutParams(MP, WC);
++            lineLp.topMargin = dp(PocaTokens.SPACE_2);
++            main.addView(kvLine, lineLp);
++            LinearLayout.LayoutParams line2Lp = new LinearLayout.LayoutParams(MP, WC);
++            line2Lp.topMargin = dp(PocaTokens.SPACE_2);
++            main.addView(kvLine2, line2Lp);
++        }
++        card.addView(main, new LinearLayout.LayoutParams(MP, WC));
++
++        status = new TextView(this);
++        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
++        PocaTokens.status(status);
++        status.setTextSize(PocaTokens.TYPE_CAPTION);
++        status.setVisibility(View.GONE);
++        LinearLayout.LayoutParams statusLp = new LinearLayout.LayoutParams(MP, WC);
++        statusLp.topMargin = dp(PocaTokens.SPACE_2);
++        card.addView(status, statusLp);
++        return card;
++    }
++
++    private static String hostOf(String url) {
++        if (url == null || url.isEmpty()) return "—";
++        String value = url.trim();
++        int scheme = value.indexOf("://");
++        if (scheme >= 0) value = value.substring(scheme + 3);
++        int slash = value.indexOf('/');
++        if (slash >= 0) value = value.substring(0, slash);
++        return value.isEmpty() ? "—" : value;
++    }
++
++    private LinearLayout kvView(String label, String value, boolean mono) {
++        LinearLayout line = PocaUi.row(this);
++        TextView k = PocaUi.text(this, label, PocaTokens.TYPE_CAPTION, PocaTokens.TEXT_MUTED, false);
++        k.setSingleLine(true);
++        line.addView(k, new LinearLayout.LayoutParams(WC, WC));
++        TextView v = mono ? PocaUi.mono(this, value, PocaTokens.TYPE_BODY, PocaTokens.TEXT_PRIMARY)
++                : PocaUi.text(this, value, PocaTokens.TYPE_BODY, PocaTokens.TEXT_PRIMARY, true);
++        PocaTokens.tabular(v);
++        v.setSingleLine(true);
++        v.setEllipsize(TextUtils.TruncateAt.END);
++        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, WC, 1f);
++        lp.leftMargin = dp(6);
++        line.addView(v, lp);
++        return line;
++    }
++
++    private LinearLayout cardHeading(int titleRes, String count) {
++        LinearLayout head = PocaUi.row(this);
++        TextView t = PocaUi.text(this, str(titleRes), PocaTokens.TYPE_CAPTION, PocaTokens.TEXT_SECONDARY, true);
++        t.setLetterSpacing(0.02f);
++        head.addView(t, new LinearLayout.LayoutParams(WC, WC));
++        TextView c = PocaUi.text(this, count == null ? "" : count,
++                PocaTokens.TYPE_TINY, PocaTokens.TEXT_MUTED, false);
++        PocaTokens.tabular(c);
++        LinearLayout.LayoutParams countLp = new LinearLayout.LayoutParams(WC, WC);
++        countLp.leftMargin = dp(6);
++        head.addView(c, countLp);
++        head.addView(PocaUi.spacer(this));
++        return head;
++    }
++
++    private void addHeadButton(LinearLayout head, CharSequence text, int variant, Runnable action) {
++        Button b = smallButton(text, variant, v -> action.run());
++        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(WC, WC);
++        lp.leftMargin = dp(PocaTokens.SPACE_2);
++        head.addView(b, lp);
++    }
++
++    private Button smallButton(CharSequence text, int variant, View.OnClickListener listener) {
++        Button b = PocaUi.btn(this, text, variant);
++        b.setTextSize(PocaTokens.TYPE_CAPTION);
++        // `.btn.sm` = 36dp（pad 触控档），表格行内操作按钮同样 36dp。
++        b.setMinHeight(dp(36));
++        b.setMinimumHeight(dp(36));
++        b.setPadding(dp(10), 0, dp(10), 0);
++        if (listener != null) b.setOnClickListener(v -> { if (!busy) listener.onClick(v); });
++        return b;
++    }
++
++    private LinearLayout usersCard(DashboardData d) {
++        LinearLayout card = PocaUi.card(this);
++        card.setTag("admin-card-users");
++        JSONArray users = d.users == null ? new JSONArray() : d.users;
++        boolean failed = d.usersError != null;
++        String count = failed ? str(R.string.pad_admin_empty) : String.valueOf(users.length());
++        LinearLayout head = cardHeading(R.string.pad_admin_users, count);
++        addHeadButton(head, str(R.string.pad_admin_all), PocaTokens.QUIET, this::users);
++        addHeadButton(head, str(R.string.pad_admin_create_user), PocaTokens.PRIMARY, () -> newUser(this::home));
++        card.addView(head, new LinearLayout.LayoutParams(MP, WC));
++        if (failed) {
++            card.addView(emptyWord(), contentTopMargin());
++            return card;
++        }
++        String[] headers = {
++                str(R.string.pad_admin_col_account), str(R.string.pad_admin_col_role),
++                str(R.string.pad_admin_col_devices), str(R.string.pad_admin_col_online),
++                str(R.string.pad_admin_col_action)
++        };
++        float[] weights = {2.2f, 1.3f, 0.9f, 0.9f, 1.5f};
++        Table table = table(headers, weights);
++        usersTable = table;
++        card.addView(table.container, contentTopMargin());
++        int shown = Math.min(users.length(), 5);
++        for (int i = 0; i < shown; i++) {
++            final JSONObject user = users.optJSONObject(i);
++            if (user == null) continue;
++            int[] stats = ownerStats(dashDevices, user.optLong("id"));
++            boolean admin = "admin".equals(user.optString("role"));
++            int rowTone = user.optBoolean("disabled") ? PocaTokens.TONE_DANGER : PocaTokens.TONE_OK;
++            View account = leadCell(rowTone, user.optString("name", "—"));
++            View role = admin
++                    ? PocaUi.tag(this, str(R.string.pad_admin_admin), PocaTokens.TONE_INFO)
++                    : PocaUi.text(this, str(R.string.pad_admin_member), PocaTokens.TYPE_BODY, PocaTokens.TEXT_SECONDARY, false);
++            View deviceCount = numCell(String.valueOf(stats[0]), PocaTokens.TEXT_BODY);
++            View onlineCount = numCell(String.valueOf(stats[1]),
++                    stats[1] > 0 ? PocaTokens.SIGNAL_OK : PocaTokens.TEXT_SECONDARY);
++            Button change = smallButton(str(R.string.pad_admin_change_password), PocaTokens.QUIET,
++                    v -> userActions(user, this::home));
++            View row = tableRow(table, rowTone, null, account, role, deviceCount, onlineCount, change);
++            row.setContentDescription(user.optString("name", "—") + "，"
++                    + (admin ? str(R.string.pad_admin_admin) : str(R.string.pad_admin_member)));
++        }
++        if (users.length() == 0) table.body.addView(emptyLineRow());
++        return card;
++    }
++
++    private LinearLayout devicesCard(DashboardData d) {
++        LinearLayout card = PocaUi.card(this);
++        card.setTag("admin-card-devices");
++        JSONArray devices = d.devices == null ? new JSONArray() : d.devices;
++        boolean failed = d.devicesError != null;
++        String count = failed ? str(R.string.pad_admin_empty) : String.valueOf(devices.length());
++        LinearLayout head = cardHeading(R.string.pad_admin_devices, count);
++        addHeadButton(head, str(R.string.pad_admin_all), PocaTokens.QUIET, this::devices);
++        deviceSeg = compactSeg(new String[]{str(R.string.pad_admin_all), str(R.string.pad_admin_pending)},
++                padDeviceFilter, index -> {
++                    if (busy || padDeviceFilter == index) return;
++                    padDeviceFilter = index;
++                    segSelect(deviceSeg, index);
++                    renderDeviceRows();
++                });
++        LinearLayout.LayoutParams segLp = new LinearLayout.LayoutParams(WC, WC);
++        segLp.leftMargin = dp(PocaTokens.SPACE_2);
++        head.addView(deviceSeg, segLp);
++        card.addView(head, new LinearLayout.LayoutParams(MP, WC));
++        if (failed) {
++            card.addView(emptyWord(), contentTopMargin());
++            return card;
++        }
++        String[] headers = {
++                str(R.string.pad_admin_devices), str(R.string.pad_admin_col_owner),
++                str(R.string.pad_admin_col_state), str(R.string.pad_admin_col_registered),
++                str(R.string.pad_admin_col_action)
++        };
++        float[] weights = {2.0f, 1.1f, 1.0f, 1.3f, 2.1f};
++        Table table = table(headers, weights);
++        devicesTable = table;
++        card.addView(table.container, contentTopMargin());
++        renderDeviceRows();
++        return card;
++    }
++
++    private void renderDeviceRows() {
++        if (devicesTable == null) return;
++        devicesTable.body.removeAllViews();
++        JSONArray devices = dashDevices == null ? new JSONArray() : dashDevices;
++        int shown = 0;
++        for (int i = 0; i < devices.length() && shown < 5; i++) {
++            JSONObject device = devices.optJSONObject(i);
++            if (device == null) continue;
++            // 「待审批」= 未授权且没有显式撤销标记；请求语义不变，只是本地筛选。
++            if (padDeviceFilter == 1 && !devicePending(device)) continue;
++            deviceRow(device);
++            shown++;
++        }
++        if (shown == 0) devicesTable.body.addView(emptyLineRow());
++    }
++
++    /** 未授权且无显式 revoked 标记 → 待审批（server 现状只有 approved bool）。 */
++    private static boolean devicePending(JSONObject device) {
++        return !device.optBoolean("approved") && !deviceExplicitlyRevoked(device);
++    }
++
++    /** 有显式撤销字段（revoked / revoked_at）才算「已撤销」；当前 server 不返回该字段。 */
++    private static boolean deviceExplicitlyRevoked(JSONObject device) {
++        return device.optBoolean("revoked") || (device.has("revoked_at") && !device.isNull("revoked_at"));
++    }
++
++    private int deviceTone(JSONObject device) {
++        if (devicePending(device)) return PocaTokens.TONE_WARN;
++        if (deviceExplicitlyRevoked(device)) return PocaTokens.TONE_DANGER;
++        return device.optBoolean("online") ? PocaTokens.TONE_OK : PocaTokens.TONE_IDLE;
++    }
++
++    private String deviceStateText(JSONObject device) {
++        if (devicePending(device)) return str(R.string.pad_admin_state_pending);
++        if (deviceExplicitlyRevoked(device)) return str(R.string.pad_admin_state_revoked);
++        return device.optBoolean("online") ? str(R.string.pad_admin_state_online)
++                : str(R.string.pad_admin_state_offline);
++    }
++
++    /** 状态短词的文字色：idle 灰 #73848C 在白底只有 3.88:1，文字改用 TEXT_SECONDARY（5.7:1）。 */
++    private static int stateInk(int tone) {
++        return tone == PocaTokens.TONE_IDLE ? PocaTokens.TEXT_SECONDARY : PocaTokens.toneColor(tone);
++    }
++
++    private View deviceRow(JSONObject device) {
++        boolean approved = device.optBoolean("approved");
++        int tone = deviceTone(device);
++        String stateText = deviceStateText(device);
++        View name = leadCell(tone, device.optString("name", "—"));
++        View owner = PocaUi.text(this, device.optString("owner_name", "—"),
++                PocaTokens.TYPE_BODY, PocaTokens.TEXT_SECONDARY, false);
++        View state = PocaUi.text(this, stateText, PocaTokens.TYPE_BODY, stateInk(tone), true);
++        View registered = PocaUi.mono(this, stamp(device.optLong("created_at")),
++                PocaTokens.TYPE_CAPTION, PocaTokens.TEXT_SECONDARY);
++        LinearLayout ops = PocaUi.row(this);
++        if (!approved) {
++            ops.addView(smallButton(str(R.string.pad_admin_approve), PocaTokens.PRIMARY,
++                    v -> deviceApprove(device, this::home)));
++        } else {
++            ops.addView(smallButton(str(R.string.pad_admin_revoke), PocaTokens.QUIET,
++                    v -> deviceRevoke(device, this::home)));
++        }
++        Button remove = smallButton(str(R.string.pad_admin_remove), PocaTokens.QUIET,
++                v -> deviceRemove(device, this::home));
++        LinearLayout.LayoutParams removeLp = new LinearLayout.LayoutParams(WC, WC);
++        removeLp.leftMargin = dp(6);
++        ops.addView(remove, removeLp);
++        View row = tableRow(devicesTable, tone, null, name, owner, state, registered, ops);
++        row.setContentDescription(device.optString("name", "—") + "，" + stateText);
++        return row;
++    }
++
++    private LinearLayout capsCard(DashboardData d) {
++        LinearLayout card = PocaUi.card(this);
++        card.setTag("admin-card-caps");
++        JSONArray entries = d.caps;
++        boolean failed = d.capsError != null;
++        String count = failed ? str(R.string.pad_admin_empty) : String.valueOf(entries == null ? 0 : entries.length());
++        LinearLayout head = cardHeading(R.string.pad_admin_caps, count);
++        capsHeadCount = headCountView(head);
++        capsSeg = compactSeg(new String[]{
++                str(R.string.pad_admin_user), str(R.string.pad_admin_group), str(R.string.pad_admin_device)
++        }, padCapKind, index -> selectCapKind(index));
++        LinearLayout.LayoutParams segLp = new LinearLayout.LayoutParams(WC, WC);
++        segLp.leftMargin = dp(PocaTokens.SPACE_2);
++        head.addView(capsSeg, segLp);
++        capsSubjectTag = PocaUi.tag(this, padCapName.isEmpty() ? str(R.string.pad_admin_empty) : padCapName,
++                PocaTokens.TONE_INFO);
++        LinearLayout.LayoutParams tagLp = new LinearLayout.LayoutParams(WC, WC);
++        tagLp.leftMargin = dp(PocaTokens.SPACE_2);
++        head.addView(capsSubjectTag, tagLp);
++        addHeadButton(head, str(R.string.pad_admin_all), PocaTokens.QUIET, this::capabilities);
++        card.addView(head, new LinearLayout.LayoutParams(MP, WC));
++        String[] headers = {
++                str(R.string.pad_admin_col_cap), str(R.string.pad_admin_col_category),
++                str(R.string.pad_admin_col_override), str(R.string.pad_admin_col_source),
++                str(R.string.pad_admin_col_effective)
++        };
++        float[] weights = {2.2f, 0.9f, 3.2f, 1.6f, 1.0f};
++        Table table = table(headers, weights);
++        capsTable = table;
++        card.addView(table.container, contentTopMargin());
++        if (failed) table.body.addView(emptyWord());
++        else renderCapsRows(entries);
++        return card;
++    }
++
++    private TextView headCountView(LinearLayout head) {
++        for (int i = 0; i < head.getChildCount(); i++) {
++            View child = head.getChildAt(i);
++            if (child instanceof TextView && i == 1) return (TextView) child;
++        }
++        return null;
++    }
++
++    private void renderCapsRows(JSONArray entries) {
++        if (capsTable == null) return;
++        capsTable.body.removeAllViews();
++        if (entries == null) {
++            capsTable.body.addView(emptyLineRow());
++            return;
++        }
++        int shown = Math.min(entries.length(), 5);
++        for (int i = 0; i < shown; i++) {
++            JSONObject entry = entries.optJSONObject(i);
++            if (entry == null) continue;
++            capRow(entry);
++        }
++        if (entries.length() == 0) capsTable.body.addView(emptyLineRow());
++        if (capsHeadCount != null) capsHeadCount.setText(String.valueOf(entries.length()));
++    }
++
++    private View capRow(JSONObject entry) {
++        String key = entry.optString("key", "—");
++        boolean effective = entry.optBoolean("effective");
++        View keyCell = PocaUi.mono(this, key, 12.5f, PocaTokens.TEXT_PRIMARY);
++        View category = PocaUi.text(this, categoryLabel(entry.optString("category")),
++                PocaTokens.TYPE_BODY, PocaTokens.TEXT_BODY, false);
++        View tri = triSwitch(key, capStateIndex(entry.optString("state", "default")));
++        View source = PocaUi.text(this, sourceLabel(entry.optString("source")),
++                PocaTokens.TYPE_BODY, PocaTokens.TEXT_SECONDARY, false);
++        View effectiveView = PocaUi.text(this,
++                effective ? str(R.string.pad_admin_allow) : str(R.string.pad_admin_deny),
++                PocaTokens.TYPE_BODY,
++                PocaTokens.toneColor(effective ? PocaTokens.TONE_OK : PocaTokens.TONE_DANGER), true);
++        View row = tableRow(capsTable, -1, null, keyCell, category, tri, source, effectiveView);
++        row.setContentDescription(key + "，" + (effective
++                ? str(R.string.pad_admin_allow) : str(R.string.pad_admin_deny)));
++        return row;
++    }
++
++    private LinearLayout triSwitch(String key, int selected) {
++        final String capKey = key;
++        LinearLayout tri = PocaUi.row(this);
++        tri.setBackground(PocaTokens.fill(this, PocaTokens.SURFACE_SUNKEN, 8));
++        tri.setPadding(dp(2), dp(2), dp(2), dp(2));
++        String[] labels = {
++                str(R.string.pad_admin_deny), str(R.string.pad_admin_inherit), str(R.string.pad_admin_allow)
++        };
++        String[] tags = {"tri-deny", "tri-inherit", "tri-allow"};
++        for (int i = 0; i < labels.length; i++) {
++            final int index = i;
++            Button option = new Button(this);
++            option.setText(labels[i]);
++            option.setAllCaps(false);
++            option.setTextSize(PocaTokens.TYPE_CAPTION);
++            option.setMinWidth(0);
++            option.setMinimumWidth(0);
++            option.setMinHeight(dp(32));
++            option.setMinimumHeight(dp(32));
++            option.setPadding(dp(9), 0, dp(9), 0);
++            if (android.os.Build.VERSION.SDK_INT >= 21) option.setStateListAnimator(null);
++            option.setTag(tags[i]);
++            option.setContentDescription(str(R.string.pad_admin_col_override) + " " + capKey + " " + labels[i]);
++            option.setOnClickListener(v -> writeCapOverride(capKey, index));
++            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(WC, dp(32));
++            if (i > 0) lp.leftMargin = dp(2);
++            tri.addView(option, lp);
++        }
++        paintTri(tri, selected);
++        return tri;
++    }
++
++    private void paintTri(LinearLayout tri, int selected) {
++        int[] colors = {PocaTokens.SIGNAL_DANGER, PocaTokens.WATER_6, PocaTokens.SIGNAL_OK};
++        int index = 0;
++        for (int i = 0; i < tri.getChildCount(); i++) {
++            View child = tri.getChildAt(i);
++            if (!(child instanceof Button)) continue;
++            Button option = (Button) child;
++            boolean on = index == selected;
++            option.setSelected(on);
++            option.setTextColor(on ? colors[index] : PocaTokens.TEXT_MUTED);
++            PocaTokens.type(option, PocaTokens.TYPE_CAPTION,
++                    on ? PocaTokens.FONT_SANS_MEDIUM : PocaTokens.FONT_SANS);
++            if (on) {
++                option.setBackground(PocaTokens.fill(this, PocaTokens.SURFACE_CARD, 6));
++            } else {
++                GradientDrawable clear = new GradientDrawable();
++                clear.setColor(0x00000000);
++                clear.setCornerRadius(dp(6));
++                option.setBackground(PocaTokens.ripple(this, clear, rippleColor()));
++            }
++            index++;
++        }
++    }
++
++    private void writeCapOverride(String key, int index) {
++        if (busy) return;
++        if (!key.matches("[a-z0-9_]+")) return;
++        Object allowValue = index == 0 ? Boolean.FALSE : index == 1 ? JSONObject.NULL : Boolean.TRUE;
++        write("PUT", "capabilities/" + capKindName(padCapKind) + "/" + padCapId + "/" + key,
++                this::reloadCaps, "allow", allowValue);
++    }
++
++    private void reloadCaps() {
++        loadCaps(capKindName(padCapKind), padCapId, padCapName);
++    }
++
++    private void selectCapKind(int kind) {
++        if (busy) return;
++        if (kind == padCapKind) {
++            if (capsSeg != null) segSelect(capsSeg, kind);
++            return;
++        }
++        padCapKind = kind;
++        if (capsSeg != null) segSelect(capsSeg, kind);
++        JSONObject me = dashMe;
++        if (kind == 0) {
++            loadCaps("user", me == null ? 0 : me.optLong("id"), me == null ? "" : me.optString("name", ""));
++        } else if (kind == 1) {
++            if (me != null && me.optLong("group_id") > 0) {
++                loadCaps("group", me.optLong("group_id"), me.optString("group_name", ""));
++                return;
++            }
++            run(str(R.string.pad_admin_loading), () -> getList("groups"), groups -> {
++                JSONObject first = firstObject(groups);
++                loadCaps("group", first == null ? 0 : first.optLong("id"),
++                        first == null ? "" : first.optString("name", ""));
++            }, () -> loadCaps("group", 0, ""));
++        } else {
++            JSONObject first = firstObject(dashDevices);
++            if (first != null) {
++                loadCaps("device", first.optLong("id"), first.optString("name", ""));
++                return;
++            }
++            run(str(R.string.pad_admin_loading), () -> getList("devices"), values -> {
++                JSONObject device = firstObject(values);
++                loadCaps("device", device == null ? 0 : device.optLong("id"),
++                        device == null ? "" : device.optString("name", ""));
++            }, () -> loadCaps("device", 0, ""));
++        }
++    }
++
++    private void loadCaps(String kind, long id, String name) {
++        padCapKind = capKindIndex(kind);
++        padCapId = id;
++        padCapName = name == null ? "" : name;
++        if (capsSubjectTag != null) {
++            capsSubjectTag.setText(padCapName.isEmpty() ? str(R.string.pad_admin_empty) : padCapName);
++        }
++        if (id <= 0) {
++            if (capsTable != null) {
++                capsTable.body.removeAllViews();
++                capsTable.body.addView(emptyLineRow());
++            }
++            return;
++        }
++        if (capsTable != null) {
++            capsTable.body.removeAllViews();
++            capsTable.body.addView(loadingRow());
++        }
++        run(str(R.string.pad_admin_loading),
++                () -> getObject("capabilities?kind=" + kind + "&id=" + id).getJSONArray("entries"),
++                entries -> {
++                    renderCapsRows(entries);
++                    status.setVisibility(View.GONE);
++                },
++                () -> {
++                    if (capsTable != null) {
++                        capsTable.body.removeAllViews();
++                        capsTable.body.addView(emptyLineRow());
++                    }
++                });
++    }
++
++    private LinearLayout sessionsCard(DashboardData d) {
++        LinearLayout card = PocaUi.card(this);
++        card.setTag("admin-card-sessions");
++        JSONArray sessions = d.sessions == null ? new JSONArray() : d.sessions;
++        JSONArray auditRows = d.audit == null ? new JSONArray() : d.audit;
++        boolean sessionsFailed = d.sessionsError != null;
++        String count = sessionsFailed ? str(R.string.pad_admin_empty) : String.valueOf(sessions.length());
++        LinearLayout head = cardHeading(R.string.pad_admin_sessions, count);
++        sessionsHeadCount = headCountView(head);
++        sessionHint = PocaUi.mono(this, "", PocaTokens.TYPE_CAPTION, PocaTokens.SIGNAL_WARN);
++        sessionHint.setTag("session-nearest");
++        sessionHint.setSingleLine(true);
++        sessionHint.setEllipsize(TextUtils.TruncateAt.END);
++        LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(0, WC, 1f);
++        hintLp.leftMargin = dp(PocaTokens.SPACE_2);
++        head.addView(sessionHint, hintLp);
++        addHeadButton(head, str(R.string.pad_admin_all), PocaTokens.QUIET, this::sessions);
++        card.addView(head, new LinearLayout.LayoutParams(MP, WC));
++
++        String[] headers = {
++                str(R.string.pad_admin_col_session), str(R.string.pad_admin_col_controller),
++                str(R.string.pad_admin_col_path), str(R.string.pad_admin_col_ticket),
++                str(R.string.pad_admin_col_action)
++        };
++        float[] weights = {0.9f, 1.7f, 0.9f, 1.2f, 0.7f};
++        Table table = table(headers, weights);
++        sessionsTable = table;
++        card.addView(table.container, contentTopMargin());
++        if (sessionsFailed) {
++            table.body.addView(emptyWord());
++        } else {
++            for (int i = 0; i < sessions.length(); i++) {
++                JSONObject row = sessions.optJSONObject(i);
++                if (row == null) continue;
++                sessionRow(row);
++            }
++            if (sessions.length() == 0) table.body.addView(emptyLineRow());
++        }
++
++        LinearLayout auditHead = cardHeading(R.string.pad_admin_audit,
++                d.auditError != null ? str(R.string.pad_admin_empty) : String.valueOf(auditRows.length()));
++        auditHeadCount = headCountView(auditHead);
++        addHeadButton(auditHead, str(R.string.pad_admin_all), PocaTokens.QUIET, this::audit);
++        LinearLayout.LayoutParams auditHeadLp = new LinearLayout.LayoutParams(MP, WC);
++        auditHeadLp.topMargin = dp(PocaTokens.SPACE_3);
++        card.addView(auditHead, auditHeadLp);
++
++        LinearLayout auditBox = PocaUi.column(this);
++        auditBox.setTag("admin-audit-rows");
++        if (d.auditError != null) {
++            auditBox.addView(emptyWord(), contentTopMargin());
++        } else {
++            int shown = Math.min(auditRows.length(), 4);
++            for (int i = 0; i < shown; i++) {
++                JSONObject row = auditRows.optJSONObject(i);
++                if (row == null) continue;
++                auditBox.addView(auditRowView(row));
++            }
++            if (auditRows.length() == 0) auditBox.addView(emptyLineRow());
++        }
++        LinearLayout.LayoutParams auditBoxLp = new LinearLayout.LayoutParams(MP, WC);
++        auditBoxLp.topMargin = dp(4);
++        card.addView(auditBox, auditBoxLp);
++        return card;
++    }
++
++    private View sessionRow(JSONObject row) {
++        SessionRow holder = new SessionRow();
++        holder.expiresAt = row.optLong("expires_at");
++        holder.createdAt = row.optLong("created_at");
++        View dot = PocaUi.dot(this, PocaTokens.TONE_INFO, false);
++        holder.dot = dot;
++        LinearLayout idCell = PocaUi.row(this);
++        idCell.addView(dot, new LinearLayout.LayoutParams(dp(6), dp(6)));
++        TextView id = PocaUi.mono(this, "#" + row.optLong("id"), PocaTokens.TYPE_BODY, PocaTokens.TEXT_PRIMARY);
++        LinearLayout.LayoutParams idLp = new LinearLayout.LayoutParams(WC, WC);
++        idLp.leftMargin = dp(6);
++        idCell.addView(id, idLp);
++        View controller = PocaUi.text(this, row.optString("user_name", "—"),
++                PocaTokens.TYPE_BODY, PocaTokens.TEXT_BODY, false);
++        View path = PocaUi.text(this, str(R.string.pad_admin_empty),
++                PocaTokens.TYPE_BODY, PocaTokens.TEXT_MUTED, false);
++        holder.countdown = PocaUi.mono(this, remaining(holder.expiresAt),
++                PocaTokens.TYPE_CAPTION, PocaTokens.TEXT_PRIMARY);
++        holder.countdown.setTag("session-countdown");
++        View op = PocaUi.text(this, str(R.string.pad_admin_empty),
++                PocaTokens.TYPE_BODY, PocaTokens.TEXT_MUTED, false);
++        View wrapper = tableRow(sessionsTable, PocaTokens.TONE_INFO, null,
++                idCell, controller, path, holder.countdown, op);
++        sessionRows.add(holder);
++        return wrapper;
++    }
++
++    private LinearLayout auditRowView(JSONObject row) {
++        LinearLayout line = PocaUi.row(this);
++        line.setMinimumHeight(dp(40));
++        line.setPadding(dp(10), 0, dp(10), 0);
++        TextView time = PocaUi.mono(this, clock(row.optLong("ts")), PocaTokens.TYPE_TINY, PocaTokens.TEXT_MUTED);
++        line.addView(time, new LinearLayout.LayoutParams(dp(64), WC));
++        View dot = PocaUi.dot(this, auditTone(row.optString("action", "")), false);
++        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(6), dp(6));
++        dotLp.leftMargin = dp(10);
++        line.addView(dot, dotLp);
++        String action = row.optString("action", "—");
++        String target = row.optString("target", "");
++        TextView text = PocaUi.mono(this, target.isEmpty() ? action : action + " · " + target,
++                11.5f, PocaTokens.TEXT_BODY);
++        text.setMaxLines(1);
++        text.setEllipsize(TextUtils.TruncateAt.END);
++        LinearLayout.LayoutParams textLp = new LinearLayout.LayoutParams(0, WC, 1f);
++        textLp.leftMargin = dp(10);
++        line.addView(text, textLp);
++        return line;
++    }
++
++    private static int auditTone(String action) {
++        if (action == null || action.isEmpty()) return PocaTokens.TONE_IDLE;
++        String value = action.toLowerCase(Locale.ROOT);
++        if (value.contains("revoke") || value.contains("delete") || value.contains("fail") || value.contains("deny")) {
++            return PocaTokens.TONE_DANGER;
++        }
++        if (value.contains("enroll") || value.contains("create")) return PocaTokens.TONE_WARN;
++        if (value.contains("start") || value.contains("approve") || value.contains("set")
++                || value.contains("patch") || value.contains("clear") || value.contains("login")) {
++            return PocaTokens.TONE_OK;
++        }
++        return PocaTokens.TONE_IDLE;
++    }
++
++    // ================= 平板子页面（宽表/双列卡片骨架） =================
++
++    private void buildPadPage(String title, Runnable parent, Runnable refresh) {
++        padLayout = true;
++        attachPadFrame();
++        frame.setCrumb(title);
++        applyPadTopActions(refresh);
++        frame.setServiceTag(dashMeta == null ? null : str(R.string.pad_admin_service_online), PocaTokens.TONE_OK);
++        frame.content.removeAllViews();
++
++        LinearLayout page = PocaUi.column(this);
++        LinearLayout head = PocaUi.row(this);
++        if (parent != null) {
++            Button backButton = smallButton(str(R.string.pad_admin_back), PocaTokens.QUIET, v -> parent.run());
++            head.addView(backButton, new LinearLayout.LayoutParams(WC, WC));
++        }
++        head.addView(PocaUi.spacer(this));
++        if (refresh != null) {
++            head.addView(smallButton(str(R.string.pad_admin_refresh), PocaTokens.QUIET, v -> refresh.run()),
++                    new LinearLayout.LayoutParams(WC, WC));
++        }
++        page.addView(head, new LinearLayout.LayoutParams(MP, WC));
++
++        status = new TextView(this);
++        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
++        PocaTokens.status(status);
++        status.setTextSize(PocaTokens.TYPE_CAPTION);
++        status.setVisibility(View.GONE);
++        LinearLayout.LayoutParams statusLp = new LinearLayout.LayoutParams(MP, WC);
++        statusLp.topMargin = dp(PocaTokens.SPACE_2);
++        page.addView(status, statusLp);
++
++        actions = PocaUi.row(this);
++        actions.setVisibility(View.GONE);
++        LinearLayout.LayoutParams actionsLp = new LinearLayout.LayoutParams(MP, WC);
++        actionsLp.topMargin = dp(PocaTokens.SPACE_2);
++        page.addView(actions, actionsLp);
++
++        content = PocaUi.column(this);
++        LinearLayout.LayoutParams contentLp = new LinearLayout.LayoutParams(MP, WC);
++        contentLp.topMargin = dp(PocaTokens.SPACE_3);
++        page.addView(content, contentLp);
++        frame.content.addView(PadShell.scroll(page));
++    }
++
++    // ================= 表格 / 单元格私有控件 =================
++
++    private Table table(String[] headers, float[] weights) {
++        LinearLayout container = PocaUi.column(this);
++        container.setTag("admin-table");
++        LinearLayout head = PocaUi.row(this);
++        head.setPadding(dp(10), dp(2), dp(8), dp(6));
++        for (int i = 0; i < headers.length; i++) {
++            TextView header = PocaUi.text(this, headers[i], PocaTokens.TYPE_CAPTION, PocaTokens.TEXT_MUTED, false);
++            header.setGravity(i == headers.length - 1 ? Gravity.END : Gravity.START);
++            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, WC, weights[i]);
++            if (i > 0) lp.leftMargin = dp(10);
++            head.addView(header, lp);
++        }
++        container.addView(head, new LinearLayout.LayoutParams(MP, WC));
++        LinearLayout body = PocaUi.column(this);
++        body.setTag("admin-table-body");
++        container.addView(body, new LinearLayout.LayoutParams(MP, WC));
++        return new Table(container, body, weights);
++    }
++
++    private View tableRow(Table table, int tone, Runnable onClick, View... cells) {
++        LinearLayout wrap = PocaUi.column(this);
++        wrap.setTag("admin-row");
++        View hairline = new View(this);
++        hairline.setBackgroundColor(PocaTokens.LINE_HAIRLINE);
++        wrap.addView(hairline, new LinearLayout.LayoutParams(MP, Math.max(1, dp(1))));
++        LinearLayout row = PocaUi.row(this);
++        row.setMinimumHeight(dp(48));
++        row.setPadding(0, dp(2), dp(8), dp(2));
++        Drawable content = tone < 0 ? clearDrawable()
++                : new LeadBarDrawable(PocaTokens.toneColor(tone), dp(3));
++        row.setBackground(PocaTokens.ripple(this, content, rippleColor()));
++        if (onClick != null) {
++            row.setClickable(true);
++            row.setFocusable(true);
++            row.setOnClickListener(v -> { if (!busy) onClick.run(); });
++        }
++        for (int i = 0; i < cells.length && i < table.weights.length; i++) {
++            LinearLayout cell = PocaUi.row(this);
++            cell.setGravity(i == cells.length - 1 ? Gravity.END : Gravity.START);
++            cell.addView(cells[i], new LinearLayout.LayoutParams(WC, WC));
++            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, WC, table.weights[i]);
++            lp.leftMargin = dp(10);
++            row.addView(cell, lp);
++        }
++        wrap.addView(row, new LinearLayout.LayoutParams(MP, WC));
++        table.body.addView(wrap, new LinearLayout.LayoutParams(MP, WC));
++        return wrap;
++    }
++
++    private Drawable clearDrawable() {
++        GradientDrawable clear = new GradientDrawable();
++        clear.setColor(0x00000000);
++        return clear;
++    }
++
++    private View leadCell(int tone, String text) {
++        LinearLayout cell = PocaUi.row(this);
++        cell.addView(PocaUi.dot(this, tone, false), new LinearLayout.LayoutParams(dp(6), dp(6)));
++        TextView name = PocaUi.text(this, text, PocaTokens.TYPE_BODY, PocaTokens.TEXT_PRIMARY, true);
++        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, WC, 1f);
++        lp.leftMargin = dp(8);
++        cell.addView(name, lp);
++        return cell;
++    }
++
++    private View numCell(String text, int color) {
++        TextView v = PocaUi.text(this, text, PocaTokens.TYPE_BODY, color, false);
++        PocaTokens.tabular(v);
++        return v;
++    }
++
++    private TextView emptyWord() {
++        TextView v = PocaUi.text(this, str(R.string.pad_admin_empty),
++                PocaTokens.TYPE_CAPTION, PocaTokens.TEXT_MUTED, false);
++        return v;
++    }
++
++    private LinearLayout loadingRow() {
++        LinearLayout row = PocaUi.row(this);
++        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(MP, WC);
++        lp.topMargin = dp(PocaTokens.SPACE_2);
++        row.addView(PocaUi.text(this, str(R.string.pad_admin_loading),
++                PocaTokens.TYPE_CAPTION, PocaTokens.TEXT_MUTED, false), lp);
++        return row;
++    }
++
++    private View emptyLineRow() {
++        View line = PocaUi.emptyLine(this);
++        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(MP, Math.max(1, dp(1)));
++        lp.topMargin = dp(PocaTokens.SPACE_3);
++        lp.bottomMargin = dp(PocaTokens.SPACE_3);
++        line.setLayoutParams(lp);
++        return line;
++    }
++
++    private LinearLayout.LayoutParams contentTopMargin() {
++        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(MP, WC);
++        lp.topMargin = dp(PocaTokens.SPACE_2);
++        return lp;
++    }
++
++    /**
++     * 卡头紧凑分段：形态比 {@link PocaUi#segmented} 更小（用于卡片头，不占满行），
++     * 但几何对齐 `.seg` / `.touch` 档（选项 36dp、13sp、选中白底 + WATER_6 + 500 字重）。
++     */
++    private LinearLayout compactSeg(String[] labels, int selected, PocaUi.OnIndex listener) {
++        LinearLayout track = PocaUi.row(this);
++        track.setBackground(PocaTokens.fill(this, PocaTokens.SURFACE_SUNKEN, PocaTokens.RADIUS_CONTROL));
++        track.setPadding(dp(3), dp(3), dp(3), dp(3));
++        for (int i = 0; i < labels.length; i++) {
++            final int index = i;
++            Button option = new Button(this);
++            option.setText(labels[i]);
++            option.setAllCaps(false);
++            option.setTextSize(PocaTokens.TYPE_BODY);
++            option.setMinWidth(0);
++            option.setMinimumWidth(0);
++            option.setMinHeight(dp(36));
++            option.setMinimumHeight(dp(36));
++            option.setPadding(dp(PocaTokens.SPACE_3), 0, dp(PocaTokens.SPACE_3), 0);
++            if (android.os.Build.VERSION.SDK_INT >= 21) option.setStateListAnimator(null);
++            option.setTag("seg-option");
++            option.setOnClickListener(v -> {
++                if (listener != null) listener.onIndex(index);
++            });
++            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(WC, dp(36));
++            if (i > 0) lp.leftMargin = dp(2);
++            track.addView(option, lp);
++        }
++        segSelect(track, selected);
++        return track;
++    }
++
++    private void segSelect(LinearLayout track, int selected) {
++        if (track == null) return;
++        int index = 0;
++        for (int i = 0; i < track.getChildCount(); i++) {
++            View child = track.getChildAt(i);
++            if (!(child instanceof Button) || !"seg-option".equals(child.getTag())) continue;
++            Button option = (Button) child;
++            boolean on = index == selected;
++            option.setSelected(on);
++            option.setContentDescription(option.getText() + (on ? "，已选中" : ""));
++            option.setTextColor(on ? PocaTokens.WATER_6 : PocaTokens.TEXT_SECONDARY);
++            PocaTokens.type(option, PocaTokens.TYPE_CAPTION,
++                    on ? PocaTokens.FONT_SANS_MEDIUM : PocaTokens.FONT_SANS);
++            option.setBackground(on
++                    ? PocaTokens.fill(this, PocaTokens.SURFACE_CARD, 7)
++                    : PocaTokens.ripple(this, clearDrawable(), rippleColor()));
++            index++;
++        }
++    }
++
++    /** 用户拥有的设备数 / 在线设备数（来自 /api/devices 的 owner_user_id）。 */
++    private static int[] ownerStats(JSONArray devices, long userId) {
++        int total = 0, online = 0;
++        if (devices != null) {
++            for (int i = 0; i < devices.length(); i++) {
++                JSONObject device = devices.optJSONObject(i);
++                if (device == null || device.optLong("owner_user_id") != userId) continue;
++                total++;
++                if (device.optBoolean("online")) online++;
++            }
++        }
++        return new int[]{total, online};
++    }
++
++    /** 表格行首 3dp 状态条（整行高，与 PocaUi 的卡片 EdgeBar 同语义）。 */
++    private static final class LeadBarDrawable extends Drawable {
++        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
++        private final int width;
++
++        LeadBarDrawable(int color, int width) {
++            this.width = width;
++            paint.setColor(color);
++        }
++
++        @Override public void draw(Canvas canvas) {
++            canvas.drawRect(0, 0, width, getBounds().bottom, paint);
++        }
++
++        @Override public void setAlpha(int alpha) { paint.setAlpha(alpha); }
++        @Override public void setColorFilter(ColorFilter filter) { paint.setColorFilter(filter); }
++        @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
++    }
++
+     // ================= 用户 =================
+ 
+     private void users() {
+@@ -557,7 +1850,8 @@ public final class AdminPanelActivity extends Activity {
+                 u -> u.optBoolean("disabled") ? PocaTokens.TONE_DANGER : PocaTokens.TONE_OK,
+                 "管理", PocaTokens.SECONDARY));
+     }
+-    private void newUser() {
++    private void newUser() { newUser(this::users); }
++    private void newUser(Runnable reload) {
+         LinearLayout f=form(); EditText name=field(f,"用户名",false), pass=field(f,"初始密码",true);
+         Spinner role=new Spinner(this); role.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"普通成员","管理员"}));
+         LinearLayout.LayoutParams roleLp=new LinearLayout.LayoutParams(MP,WC);
+@@ -566,26 +1860,28 @@ public final class AdminPanelActivity extends Activity {
+         AlertDialog d=new AlertDialog.Builder(this).setTitle("创建用户").setView(f).setNegativeButton("取消",null).setPositiveButton("创建",null).create();
+         d.setOnShowListener(event -> d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+             String n=name.getText().toString().trim(),p=pass.getText().toString(); if(n.isEmpty()){name.setError("请输入用户名");return;}if(p.isEmpty()){pass.setError("请输入密码");return;}
+-            boolean admin=role.getSelectedItemPosition()==1;pass.setText("");d.dismiss();Runnable save=() -> write("POST","users",this::users,"name",n,"password",p,"role",admin?"admin":"member");
++            boolean admin=role.getSelectedItemPosition()==1;pass.setText("");d.dismiss();Runnable save=() -> write("POST","users",reload,"name",n,"password",p,"role",admin?"admin":"member");
+             if(admin)confirm("创建管理员？",n+" 将能够管理整个服务。",save);else save.run();
+         })); d.show();
+     }
+-    private void userActions(JSONObject u) {
++    private void userActions(JSONObject u) { userActions(u, this::users); }
++    private void userActions(JSONObject u, Runnable reload) {
+         String path="users/"+u.optLong("id"),name=u.optString("name");boolean disabled=u.optBoolean("disabled");
+         new AlertDialog.Builder(this).setTitle(name).setItems(new String[]{"分配用户组","重置密码",disabled?"启用账号":"禁用账号"},(d,i) -> {
+-            if(i==0)selectGroup(path);else if(i==1){
++            if(i==0)selectGroup(path, reload);else if(i==1){
+                 LinearLayout f=form();EditText p=field(f,"新密码",true);
+                 new AlertDialog.Builder(this).setTitle("重置 "+name+" 的密码").setView(f).setNegativeButton("取消",null).setPositiveButton("重置",(dlg,w)->{
+-                    String value=p.getText().toString();p.setText("");if(!value.isEmpty())write("PATCH",path,this::users,"password",value);
++                    String value=p.getText().toString();p.setText("");if(!value.isEmpty())write("PATCH",path,reload,"password",value);
+                 }).show();
+-            }else confirm(disabled?"启用账号？":"禁用账号？",name,()->write("PATCH",path,this::users,"disabled",!disabled));
++            }else confirm(disabled?"启用账号？":"禁用账号？",name,()->write("PATCH",path,reload,"disabled",!disabled));
+         }).show();
+     }
+-    private void selectGroup(String userPath) {
++    private void selectGroup(String userPath) { selectGroup(userPath, this::users); }
++    private void selectGroup(String userPath, Runnable reload) {
+         run("正在读取用户组…",()->getList("groups"),gs->{
+             ArrayList<String> names=new ArrayList<>();ArrayList<Long> ids=new ArrayList<>();names.add("无组");ids.add(0L);
+             for(int i=0;i<gs.length();i++){JSONObject g=gs.optJSONObject(i);if(g!=null&&g.optLong("id")>0){names.add(g.optString("name"));ids.add(g.optLong("id"));}}
+-            new AlertDialog.Builder(this).setTitle("分配用户组").setItems(names.toArray(new String[0]),(d,i)->write("PATCH",userPath,this::users,"group_id",ids.get(i))).show();});
++            new AlertDialog.Builder(this).setTitle("分配用户组").setItems(names.toArray(new String[0]),(d,i)->write("PATCH",userPath,reload,"group_id",ids.get(i))).show();});
+     }
+ 
+     // ================= 用户组 =================
+@@ -619,13 +1915,25 @@ public final class AdminPanelActivity extends Activity {
+                         : d.optBoolean("online") ? PocaTokens.TONE_OK : PocaTokens.TONE_IDLE,
+                 "管理", PocaTokens.SECONDARY));
+     }
+-    private void deviceActions(JSONObject d) {
++    private void deviceActions(JSONObject d) { deviceActions(d, this::devices); }
++    private void deviceActions(JSONObject d, Runnable reload) {
+         String path="devices/"+d.optLong("id"),name=d.optString("name");boolean approved=d.optBoolean("approved");
+         new AlertDialog.Builder(this).setTitle(name).setItems(new String[]{approved?"撤销授权":"恢复授权","移除设备"},(dlg,i)->{
+-            String action=i==1?"移除设备":approved?"撤销授权":"恢复授权";
+-            confirm(action+"？",name,()->{if(i==1)write("DELETE",path,this::devices);else write("POST",path+(approved?"/revoke":"/approve"),this::devices);});
++            if(i==1)deviceRemove(d,reload);else if(approved)deviceRevoke(d,reload);else deviceApprove(d,reload);
+         }).show();
+     }
++    private void deviceApprove(JSONObject d, Runnable reload) {
++        confirm("恢复授权？", d.optString("name"),
++                () -> write("POST", "devices/" + d.optLong("id") + "/approve", reload));
++    }
++    private void deviceRevoke(JSONObject d, Runnable reload) {
++        confirm("撤销授权？", d.optString("name"),
++                () -> write("POST", "devices/" + d.optLong("id") + "/revoke", reload));
++    }
++    private void deviceRemove(JSONObject d, Runnable reload) {
++        confirm("移除设备？", d.optString("name"),
++                () -> write("DELETE", "devices/" + d.optLong("id"), reload));
++    }
+ 
+     // ================= 能力权限 =================
+ 
+@@ -764,12 +2072,14 @@ public final class AdminPanelActivity extends Activity {
+         if(row==null)return;
+         long left=row.expiresAt-System.currentTimeMillis()/1000L;
+         int tone=left<60?PocaTokens.TONE_DANGER:left<120?PocaTokens.TONE_WARN:PocaTokens.TONE_INFO;
+-        row.countdown.setText(remaining(row.expiresAt));
+-        row.countdown.setTextColor(PocaTokens.toneColor(tone));
+-        paintDot(row.dot,tone);
++        if(row.countdown!=null){
++            row.countdown.setText(remaining(row.expiresAt));
++            row.countdown.setTextColor(PocaTokens.toneColor(tone));
++        }
++        if(row.dot!=null)paintDot(row.dot,tone);
+         long total=row.expiresAt-row.createdAt;
+         int percent=total>0?(int)Math.max(0,Math.min(100,left*100/total)):0;
+-        PocaUi.progress(row.track,percent,PocaTokens.toneColor(tone));
++        if(row.track!=null)PocaUi.progress(row.track,percent,PocaTokens.toneColor(tone));
+     }
+     private static void paintDot(View dot,int tone) {
+         GradientDrawable shape=new GradientDrawable();
+@@ -783,8 +2093,12 @@ public final class AdminPanelActivity extends Activity {
+         for (long value : expiries) if (value > 0 && value < nearest) nearest = value;
+         if (nearest != Long.MAX_VALUE) {
+             for(SessionRow row:sessionRows)updateSessionRow(row);
+-            if (attempt % 5 == 0) {
+-                status.setText("最近到期 " + remaining(nearest));
++            String nearestText = "最近到期 " + remaining(nearest);
++            if (sessionHint != null) {
++                // 平板仪表盘：最近到期写会话卡头，避免状态区被每秒刷成倒计时。
++                sessionHint.setText(nearestText);
++            } else if (attempt % 5 == 0) {
++                status.setText(nearestText);
+                 status.setVisibility(View.VISIBLE);
+                 PocaTokens.statusTone(status, PocaTokens.TONE_INFO);
+             }
+@@ -831,4 +2145,51 @@ public final class AdminPanelActivity extends Activity {
+         card.addView(line,new LinearLayout.LayoutParams(MP,WC));
+         return card;
+     }
++
++    // ================= Robolectric 测试接缝（package-private） =================
++
++    /** 手机回归：直接渲染首页数据，避免网络。 */
++    void renderPhoneHomeForTest(JSONObject me, JSONObject meta) {
++        generation++; busy = false; back = this::finish;
++        sessionRows.clear();
++        padLayout = false;
++        sessionHint = null;
++        dashboard = null;
++        buildShell("服务管理", null, null);
++        HomeData data = new HomeData();
++        data.me = me;
++        data.meta = meta;
++        renderHome(data);
++    }
++
++    /** 平板：构建主壳与占位仪表盘（不发请求）。 */
++    void buildPadHomeForTest() {
++        generation++; busy = false; back = this::finish;
++        sessionRows.clear();
++        padLayout = true;
++        sessionHint = null;
++        attachPadFrame();
++        buildPadSkeleton();
++    }
++
++    /** 平板：用假数据渲染仪表盘。 */
++    void renderDashboardForTest(JSONObject me, JSONObject meta, JSONArray users, JSONArray devices,
++                                JSONArray sessions, JSONArray audit, JSONArray caps) {
++        if (dashboard == null || frame == null) buildPadHomeForTest();
++        DashboardData data = new DashboardData();
++        data.me = me;
++        data.meta = meta;
++        data.users = users;
++        data.devices = devices;
++        data.sessions = sessions;
++        data.audit = audit;
++        data.caps = caps;
++        data.capKind = "user";
++        data.capId = me == null ? 0 : me.optLong("id");
++        data.capName = me == null ? "" : me.optString("name", "");
++        renderDashboard(data);
++    }
++
++    PadShell.Frame frameForTest() { return frame; }
++    LinearLayout dashboardForTest() { return dashboard; }
+ }
+diff --git a/app/src/main/res/values/strings_pad_admin.xml b/app/src/main/res/values/strings_pad_admin.xml
+new file mode 100644
+index 0000000..e3ac2a7
+--- /dev/null
++++ b/app/src/main/res/values/strings_pad_admin.xml
+@@ -0,0 +1,69 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- 平板「管理」路由（bento 仪表盘 + 宽表格）文案。手机路径沿用既有硬编码文案，不受本文件影响。 -->
++<resources>
++    <string name="pad_admin_title">管理</string>
++    <string name="pad_admin_refresh">刷新</string>
++    <string name="pad_admin_back">返回</string>
++    <string name="pad_admin_all">全部</string>
++    <string name="pad_admin_loading">加载中…</string>
++    <string name="pad_admin_empty">—</string>
++    <string name="pad_admin_admin">管理员</string>
++    <string name="pad_admin_member">成员</string>
++    <string name="pad_admin_service">服务</string>
++    <string name="pad_admin_online_devices">在线设备</string>
++    <string name="pad_admin_turn">TURN</string>
++    <string name="pad_admin_token_expiry">令牌到期</string>
++    <string name="pad_admin_turn_on">开</string>
++    <string name="pad_admin_turn_off">关</string>
++    <string name="pad_admin_service_online">服务在线</string>
++    <string name="pad_admin_testing">正在测试服务…</string>
++
++    <string name="pad_admin_users">用户</string>
++    <string name="pad_admin_create_user">创建用户</string>
++    <string name="pad_admin_devices">设备</string>
++    <string name="pad_admin_pending">待审批</string>
++    <string name="pad_admin_caps">能力权限</string>
++    <string name="pad_admin_user">用户</string>
++    <string name="pad_admin_group">用户组</string>
++    <string name="pad_admin_device">设备</string>
++    <string name="pad_admin_sessions">活跃会话</string>
++    <string name="pad_admin_audit">审计</string>
++    <string name="pad_admin_nearest_expiry">最近到期</string>
++
++    <string name="pad_admin_col_account">账号</string>
++    <string name="pad_admin_col_role">角色</string>
++    <string name="pad_admin_col_devices">设备</string>
++    <string name="pad_admin_col_online">在线</string>
++    <string name="pad_admin_col_action">操作</string>
++    <string name="pad_admin_col_owner">归属</string>
++    <string name="pad_admin_col_state">状态</string>
++    <string name="pad_admin_col_registered">登记</string>
++    <string name="pad_admin_col_cap">能力</string>
++    <string name="pad_admin_col_category">分类</string>
++    <string name="pad_admin_col_override">覆盖</string>
++    <string name="pad_admin_col_source">来源</string>
++    <string name="pad_admin_col_effective">生效</string>
++    <string name="pad_admin_col_session">会话</string>
++    <string name="pad_admin_col_controller">主控</string>
++    <string name="pad_admin_col_path">路径</string>
++    <string name="pad_admin_col_ticket">票据</string>
++
++    <string name="pad_admin_deny">拒绝</string>
++    <string name="pad_admin_inherit">继承</string>
++    <string name="pad_admin_allow">允许</string>
++    <string name="pad_admin_change_password">改密</string>
++    <string name="pad_admin_approve">批准</string>
++    <string name="pad_admin_revoke">撤销</string>
++    <string name="pad_admin_remove">移除</string>
++
++    <string name="pad_admin_state_pending">待审批</string>
++    <string name="pad_admin_state_online">在线</string>
++    <string name="pad_admin_state_offline">离线</string>
++    <string name="pad_admin_state_revoked">已撤销</string>
++
++    <string name="pad_admin_category_capture">捕获</string>
++    <string name="pad_admin_category_input">输入</string>
++    <string name="pad_admin_category_data">数据</string>
++    <string name="pad_admin_category_power">电源</string>
++    <string name="pad_admin_category_resource">资源</string>
++</resources>
+diff --git a/app/src/test/java/com/limelight/poca/AdminPanelPadTest.java b/app/src/test/java/com/limelight/poca/AdminPanelPadTest.java
+new file mode 100644
+index 0000000..e0ae1f8
+--- /dev/null
++++ b/app/src/test/java/com/limelight/poca/AdminPanelPadTest.java
+@@ -0,0 +1,390 @@
++package com.limelight.poca;
++
++import android.app.Application;
++import android.content.Context;
++import android.content.Intent;
++import android.content.SharedPreferences;
++import android.view.View;
++import android.view.ViewGroup;
++import android.widget.Button;
++import android.widget.TextView;
++
++import org.json.JSONArray;
++import org.json.JSONException;
++import org.json.JSONObject;
++import org.junit.After;
++import org.junit.Before;
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.Robolectric;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.RuntimeEnvironment;
++import org.robolectric.annotation.Config;
++
++import java.util.ArrayList;
++import java.util.List;
++
++import static org.robolectric.Shadows.shadowOf;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertNotNull;
++import static org.junit.Assert.assertNull;
++import static org.junit.Assert.assertTrue;
++
++/**
++ * 平板「管理」路由（bento 仪表盘 + 宽表格）与手机首页回归。
++ * 网络请求被包内可见的测试接缝（{@code buildPadHomeForTest} / {@code renderDashboardForTest} /
++ * {@code renderPhoneHomeForTest}）替换为假 JSON，视图构造、表格/三态按钮与状态机都是真实代码。
++ */
++@RunWith(RobolectricTestRunner.class)
++@Config(sdk = 28, application = Application.class)
++public class AdminPanelPadTest {
++    private Context context;
++    private AdminPanelActivity activity;
++
++    @Before public void setUp() {
++        context = RuntimeEnvironment.getApplication();
++        prefs().edit().clear().commit();
++        prefs().edit()
++                .putString("server", "https://poca.example.org")
++                .putString("user", "pomix")
++                .putString("bearer", "test-token")
++                .commit();
++    }
++
++    @After public void tearDown() {
++        if (activity != null) {
++            activity.finish();
++            activity = null;
++        }
++        prefs().edit().clear().commit();
++    }
++
++    private SharedPreferences prefs() {
++        return context.getSharedPreferences("poca_account", Context.MODE_PRIVATE);
++    }
++
++    private AdminPanelActivity create() {
++        activity = Robolectric.buildActivity(AdminPanelActivity.class).create().get();
++        return activity;
++    }
++
++    // ---------------- 平板横屏：rail + 5 卡 + 表格数据 ----------------
++
++    @Test
++    @Config(qualifiers = "sw600dp-w1280dp-h800dp")
++    public void padWide_showsRailAndDashboardCards() throws Exception {
++        create();
++        activity.buildPadHomeForTest();
++        activity.renderDashboardForTest(me(), meta(), users(), devices(), sessions(), audit(), caps());
++
++        PadShell.Frame frame = activity.frameForTest();
++        assertNotNull("平板必须渲染 rail", frame.rail());
++        assertNotNull("rail 必须有管理项", frame.navItem(PadShell.ROUTE_ADMIN));
++        assertTrue("rail 激活项应为「管理」", frame.navItem(PadShell.ROUTE_ADMIN).isSelected());
++        assertFalse("rail 中设备项不应该是激活态", frame.navItem(PadShell.ROUTE_DEVICES).isSelected());
++
++        View content = frame.content;
++        assertNotNull(content);
++        assertNotNull("仪表盘容器缺失", findTag(content, "admin-bento"));
++        for (String tag : new String[]{"admin-card-head", "admin-card-users", "admin-card-devices",
++                "admin-card-caps", "admin-card-sessions"}) {
++            assertNotNull("缺少卡片 " + tag, findTag(content, tag));
++        }
++
++        View head = findTag(content, "admin-card-head");
++        assertNotNull(findText(head, "pomix"));
++        assertNotNull(findText(head, "管理员"));
++        assertNotNull(findText(head, "服务"));
++        assertNotNull(findText(head, "poca.example.org"));
++        assertNotNull(findText(head, "在线设备"));
++        assertNotNull(findText(head, "TURN"));
++        assertNotNull(findText(head, "令牌到期"));
++
++        View usersCard = findTag(content, "admin-card-users");
++        assertEquals("用户表行数应等于假数据", 3, countTag(usersCard, "admin-row"));
++        assertNotNull(findText(usersCard, "pomix"));
++        assertNotNull(findTag(usersCard, "admin-table"));
++
++        View devicesCard = findTag(content, "admin-card-devices");
++        assertEquals("设备表行数应等于假数据", 4, countTag(devicesCard, "admin-row"));
++        List<View> deviceRows = findAllTag(devicesCard, "admin-row");
++        assertNotNull(findText(deviceRows.get(0), "STUDIO-RTX"));
++        TextView pending = findText(deviceRows.get(0), "待审批");
++        assertNotNull("未授权设备应显示「待审批」", pending);
++        assertEquals("待审批用 warn 语义色", PocaTokens.SIGNAL_WARN, pending.getCurrentTextColor());
++        TextView revoked = findText(deviceRows.get(3), "已撤销");
++        assertNotNull("显式撤销设备应显示「已撤销」", revoked);
++        assertEquals("已撤销用 danger 语义色", PocaTokens.SIGNAL_DANGER, revoked.getCurrentTextColor());
++        assertNotNull(findText(deviceRows.get(1), "在线"));
++        TextView offline = findText(deviceRows.get(2), "离线");
++        assertNotNull(offline);
++        assertEquals("离线文字改用 TEXT_SECONDARY 保证 4.5:1 对比度",
++                PocaTokens.TEXT_SECONDARY, offline.getCurrentTextColor());
++
++        View capsCard = findTag(content, "admin-card-caps");
++        assertNotNull(findTag(capsCard, "admin-table"));
++        assertNotNull(findText(capsCard, "pomix"));
++        List<View> capRows = findAllTag(capsCard, "admin-row");
++        assertEquals(3, capRows.size());
++        assertTrue("allow 行的「允许」应选中", triSelected(capRows.get(0), "tri-allow"));
++        assertTrue("default 行的「继承」应选中", triSelected(capRows.get(1), "tri-inherit"));
++        assertTrue("deny 行的「拒绝」应选中", triSelected(capRows.get(2), "tri-deny"));
++        assertFalse("未选中的拒绝按钮不应为选中态", triSelected(capRows.get(0), "tri-deny"));
++
++        // 触控/字号几何：表头 12sp、行内操作按钮 36dp、tri 32dp、分段 36dp。
++        TextView tableHeader = findText(usersCard, "账号");
++        assertNotNull(tableHeader);
++        assertEquals("表头字号 TYPE_CAPTION", PocaTokens.TYPE_CAPTION, tableHeader.getTextSize(), 0.01f);
++        TextView changePassword = findText(usersCard, "改密");
++        assertNotNull(changePassword);
++        assertEquals("行内操作按钮 .sm=36dp", 36, changePassword.getMinHeight());
++        Button triAllow = (Button) findTag(capRows.get(0), "tri-allow");
++        assertNotNull(triAllow);
++        assertEquals("tri 按钮 32dp", 32, triAllow.getMinHeight());
++        List<View> segOptions = findAllTag(devicesCard, "seg-option");
++        assertEquals("紧凑分段 36dp", 36, segOptions.get(0).getMinimumHeight());
++
++        View sessionsCard = findTag(content, "admin-card-sessions");
++        assertEquals("两张活跃会话应有两条票据", 2, countTag(sessionsCard, "session-countdown"));
++        assertEquals("审计只展示最近 4 条", 4, auditRowCount(sessionsCard));
++        View nearest = findTag(sessionsCard, "session-nearest");
++        assertNotNull(nearest);
++        assertTrue("最近到期提示应带倒计时", ((TextView) nearest).getText().toString().startsWith("最近到期"));
++    }
++
++    @Test
++    @Config(qualifiers = "sw600dp-w1280dp-h800dp")
++    public void padWide_pendingFilterIsLocal() throws Exception {
++        create();
++        activity.buildPadHomeForTest();
++        activity.renderDashboardForTest(me(), meta(), users(), devices(), sessions(), audit(), caps());
++
++        View devicesCard = findTag(activity.frameForTest().content, "admin-card-devices");
++        assertEquals(4, countTag(devicesCard, "admin-row"));
++        List<View> options = findAllTag(devicesCard, "seg-option");
++        assertEquals(2, options.size());
++        options.get(1).performClick();
++        assertEquals("「待审批」只保留未授权且未撤销的设备且不改变请求语义", 1, countTag(devicesCard, "admin-row"));
++        assertTrue(options.get(1).isSelected());
++        options.get(0).performClick();
++        assertEquals(4, countTag(devicesCard, "admin-row"));
++    }
++
++    @Test
++    @Config(qualifiers = "sw600dp-w1280dp-h800dp")
++    public void padWide_topActionsAndAccountRouteExtras() throws Exception {
++        create();
++        activity.buildPadHomeForTest();
++        activity.renderDashboardForTest(me(), meta(), users(), devices(), sessions(), audit(), caps());
++
++        PadShell.Frame frame = activity.frameForTest();
++        View topbar = frame.topbar();
++        assertNotNull(topbar);
++        assertEquals("横屏顶栏应有「测试服务」", View.VISIBLE, findText(topbar, "测试服务").getVisibility());
++        assertEquals("横屏顶栏应有「退出登录」图标按钮", View.VISIBLE, findDescription(topbar, "退出登录").getVisibility());
++        assertNotNull("横屏顶栏应有「刷新」", findText(topbar, "刷新"));
++
++        // M4：DEVICES / ACCOUNT 都落 AccountActivity，但必须用 EXTRA_ROUTE 区分目标路由。
++        frame.navItem(PadShell.ROUTE_ACCOUNT).performClick();
++        Intent toAccount = shadowOf(activity).getNextStartedActivity();
++        assertNotNull(toAccount);
++        assertNotNull(toAccount.getComponent());
++        assertEquals(AccountActivity.class.getName(), toAccount.getComponent().getClassName());
++        assertEquals(PadShell.ROUTE_ACCOUNT, toAccount.getIntExtra(PadShell.EXTRA_ROUTE, -1));
++
++        frame.navItem(PadShell.ROUTE_DEVICES).performClick();
++        Intent toDevices = shadowOf(activity).getNextStartedActivity();
++        assertNotNull(toDevices);
++        assertNotNull(toDevices.getComponent());
++        assertEquals(AccountActivity.class.getName(), toDevices.getComponent().getClassName());
++        assertEquals(PadShell.ROUTE_DEVICES, toDevices.getIntExtra(PadShell.EXTRA_ROUTE, -1));
++    }
++
++    // ---------------- 平板竖屏：卡片单列通栏 ----------------
++
++    @Test
++    @Config(qualifiers = "sw600dp-w800dp-h1280dp")
++    public void padPortrait_stacksCardsInOneColumn() throws Exception {
++        create();
++        activity.buildPadHomeForTest();
++        activity.renderDashboardForTest(me(), meta(), users(), devices(), sessions(), audit(), caps());
++
++        View bento = findTag(activity.frameForTest().content, "admin-bento");
++        assertNotNull(bento);
++        List<View> rows = findAllTag(bento, "admin-bento-row");
++        assertEquals("竖屏 5 张卡各占一行", 5, rows.size());
++        for (View row : rows) {
++            assertEquals("竖屏每行只放一张卡", 1, ((ViewGroup) row).getChildCount());
++        }
++        // 竖屏顶栏只留刷新（测试服务/退出登录由 PadShell 对 null 监听隐藏为 GONE）。
++        View topbar = activity.frameForTest().topbar();
++        assertNotNull(topbar);
++        assertNotNull(findText(topbar, "刷新"));
++        assertEquals("竖屏测试服务应隐藏", View.GONE, findText(topbar, "测试服务").getVisibility());
++        assertEquals("竖屏退出登录应隐藏", View.GONE, findDescription(topbar, "退出登录").getVisibility());
++    }
++
++    // ---------------- 手机回归：页头 + 六入口 ----------------
++
++    @Test
++    public void phone_homeKeepsHeaderAndSixEntries() throws Exception {
++        create();
++        assertNull("手机不应渲染平板 rail", activity.frameForTest());
++        activity.renderPhoneHomeForTest(me(), meta());
++
++        View decor = activity.getWindow().getDecorView();
++        assertNotNull("手机页头标题仍在", findText(decor, "服务管理"));
++        for (String entry : new String[]{"用户", "用户组", "被控设备", "能力权限", "活跃会话", "审计记录"}) {
++            assertNotNull("手机入口卡缺失：" + entry, findText(decor, entry));
++        }
++    }
++
++    // ---------------- 假数据 ----------------
++
++    private static JSONObject me() throws JSONException {
++        return new JSONObject("{\"id\":1,\"name\":\"pomix\",\"role\":\"admin\","
++                + "\"group_id\":2,\"group_name\":\"办公\"}");
++    }
++
++    private static JSONObject meta() throws JSONException {
++        return new JSONObject("{\"version\":\"1.0.0\",\"online_devices\":2,"
++                + "\"turn\":{\"enabled\":false},\"cap_keys\":[{\"key\":\"capture_desktop\"}]}");
++    }
++
++    private static JSONArray users() throws JSONException {
++        JSONArray values = new JSONArray();
++        values.put(new JSONObject("{\"id\":1,\"name\":\"pomix\",\"role\":\"admin\",\"group_name\":\"办公\"}"));
++        values.put(new JSONObject("{\"id\":2,\"name\":\"studio\",\"role\":\"member\"}"));
++        values.put(new JSONObject("{\"id\":3,\"name\":\"guest\",\"role\":\"member\",\"disabled\":true}"));
++        return values;
++    }
++
++    private static JSONArray devices() throws JSONException {
++        long now = System.currentTimeMillis() / 1000L;
++        JSONArray values = new JSONArray();
++        values.put(new JSONObject("{\"id\":11,\"name\":\"STUDIO-RTX\",\"owner_user_id\":2,"
++                + "\"owner_name\":\"studio\",\"platform\":\"windows\",\"approved\":false,\"online\":false,"
++                + "\"created_at\":" + (now - 900) + "}"));
++        values.put(new JSONObject("{\"id\":12,\"name\":\"DESKTOP-EXAMPLE\",\"owner_user_id\":1,"
++                + "\"owner_name\":\"pomix\",\"platform\":\"windows\",\"approved\":true,\"online\":true,"
++                + "\"created_at\":" + (now - 8000) + "}"));
++        values.put(new JSONObject("{\"id\":13,\"name\":\"OFFICE-PC\",\"owner_user_id\":1,"
++                + "\"owner_name\":\"pomix\",\"platform\":\"linux\",\"approved\":true,\"online\":false,"
++                + "\"created_at\":" + (now - 700) + "}"));
++        values.put(new JSONObject("{\"id\":14,\"name\":\"OLD-LAPTOP\",\"owner_user_id\":3,"
++                + "\"owner_name\":\"guest\",\"platform\":\"windows\",\"approved\":false,\"revoked\":true,"
++                + "\"online\":false,\"created_at\":" + (now - 6000) + "}"));
++        return values;
++    }
++
++    private static JSONArray sessions() throws JSONException {
++        long now = System.currentTimeMillis() / 1000L;
++        JSONArray values = new JSONArray();
++        values.put(new JSONObject("{\"id\":86,\"user_name\":\"Galaxy Tab S9\",\"host_device_id\":12,"
++                + "\"expires_at\":" + (now + 300) + ",\"created_at\":" + (now - 60) + "}"));
++        values.put(new JSONObject("{\"id\":85,\"user_name\":\"Pixel 8 Pro\",\"host_device_id\":13,"
++                + "\"expires_at\":" + (now + 900) + ",\"created_at\":" + (now - 60) + "}"));
++        return values;
++    }
++
++    private static JSONArray audit() throws JSONException {
++        long now = System.currentTimeMillis() / 1000L;
++        JSONArray values = new JSONArray();
++        values.put(new JSONObject("{\"id\":4,\"ts\":" + (now - 60)
++                + ",\"action\":\"session.start\",\"target\":\"DESKTOP-EXAMPLE\",\"actor_name\":\"pomix\"}"));
++        values.put(new JSONObject("{\"id\":3,\"ts\":" + (now - 120)
++                + ",\"action\":\"device.enroll\",\"target\":\"STUDIO-RTX\",\"actor_name\":\"studio\"}"));
++        values.put(new JSONObject("{\"id\":2,\"ts\":" + (now - 180)
++                + ",\"action\":\"cap.set\",\"target\":\"user=1 input_pen\",\"actor_name\":\"pomix\"}"));
++        values.put(new JSONObject("{\"id\":1,\"ts\":" + (now - 240)
++                + ",\"action\":\"device.revoke\",\"target\":\"OLD-LAPTOP\",\"actor_name\":\"pomix\"}"));
++        return values;
++    }
++
++    private static JSONArray caps() throws JSONException {
++        JSONArray values = new JSONArray();
++        values.put(new JSONObject("{\"key\":\"capture_desktop\",\"category\":\"capture\","
++                + "\"desc\":\"捕获整桌面\",\"state\":\"allow\",\"source\":\"user\",\"effective\":true}"));
++        values.put(new JSONObject("{\"key\":\"input_keyboard\",\"category\":\"input\","
++                + "\"desc\":\"键盘注入\",\"state\":\"default\",\"source\":\"\",\"effective\":true}"));
++        values.put(new JSONObject("{\"key\":\"input_pen\",\"category\":\"input\","
++                + "\"desc\":\"触控笔注入\",\"state\":\"deny\",\"source\":\"group\",\"effective\":false}"));
++        return values;
++    }
++
++    // ---------------- DOM 辅助 ----------------
++
++    private static View findTag(View root, String tag) {
++        if (root == null) return null;
++        if (tag.equals(root.getTag())) return root;
++        if (root instanceof ViewGroup) {
++            ViewGroup group = (ViewGroup) root;
++            for (int i = 0; i < group.getChildCount(); i++) {
++                View found = findTag(group.getChildAt(i), tag);
++                if (found != null) return found;
++            }
++        }
++        return null;
++    }
++
++    private static List<View> findAllTag(View root, String tag) {
++        List<View> out = new ArrayList<>();
++        collectTag(root, tag, out);
++        return out;
++    }
++
++    private static void collectTag(View root, String tag, List<View> out) {
++        if (root == null) return;
++        if (tag.equals(root.getTag())) out.add(root);
++        if (root instanceof ViewGroup) {
++            ViewGroup group = (ViewGroup) root;
++            for (int i = 0; i < group.getChildCount(); i++) collectTag(group.getChildAt(i), tag, out);
++        }
++    }
++
++    private static int countTag(View root, String tag) {
++        return findAllTag(root, tag).size();
++    }
++
++    private static TextView findText(View root, String text) {
++        if (root == null) return null;
++        if (root instanceof TextView) {
++            CharSequence value = ((TextView) root).getText();
++            if (value != null && text.contentEquals(value)) return (TextView) root;
++        }
++        if (root instanceof ViewGroup) {
++            ViewGroup group = (ViewGroup) root;
++            for (int i = 0; i < group.getChildCount(); i++) {
++                TextView found = findText(group.getChildAt(i), text);
++                if (found != null) return found;
++            }
++        }
++        return null;
++    }
++
++    private static View findDescription(View root, String description) {
++        if (root == null) return null;
++        CharSequence value = root.getContentDescription();
++        if (value != null && description.contentEquals(value)) return root;
++        if (root instanceof ViewGroup) {
++            ViewGroup group = (ViewGroup) root;
++            for (int i = 0; i < group.getChildCount(); i++) {
++                View found = findDescription(group.getChildAt(i), description);
++                if (found != null) return found;
++            }
++        }
++        return null;
++    }
++
++    private static boolean triSelected(View row, String tag) {
++        View button = findTag(row, tag);
++        return button != null && (button instanceof Button) && button.isSelected();
++    }
++
++    private static int auditRowCount(View sessionsCard) {
++        View box = findTag(sessionsCard, "admin-audit-rows");
++        return box instanceof ViewGroup ? ((ViewGroup) box).getChildCount() : 0;
++    }
++}

@@ -1,0 +1,1991 @@
+diff --git a/app/build.gradle b/app/build.gradle
+index 7de3e78..82e8924 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -11,8 +11,8 @@ android {
+         minSdk 21
+         targetSdk 36
+ 
+-        versionName "12.2-poca.p2p.22"
+-        versionCode = 348
++        versionName "12.2-poca.p2p.23"
++        versionCode = 349
+ 
+         // Generate native debug symbols to allow Google Play to symbolicate our native crashes
+         ndk.debugSymbolLevel = 'FULL'
+diff --git a/app/src/main/java/com/limelight/poca/PocaIcons.java b/app/src/main/java/com/limelight/poca/PocaIcons.java
+new file mode 100644
+index 0000000..5ac7101
+--- /dev/null
++++ b/app/src/main/java/com/limelight/poca/PocaIcons.java
+@@ -0,0 +1,164 @@
++package com.limelight.poca;
++
++import android.content.Context;
++import android.graphics.PorterDuff;
++import android.graphics.drawable.Drawable;
++import android.view.View;
++import android.widget.ImageView;
++import android.widget.LinearLayout;
++
++import com.limelight.R;
++
++/**
++ * Bento 图标系统的 Android 实现（UI-SPEC §8）：24×24 网格、1.5dp 描边、圆头圆角，运行时按调用方颜色着色。
++ *
++ * 图标资产（res/drawable/ic_poca_&lt;name&gt;.xml）只有白色描边/填充，颜色一律由 {@link #icon} 的 color 参数
++ * tint，调用方不得再引用色值之外的图标颜色。33 个图标取自真实 iconoir 7.12.2（MIT）regular 集，
++ * 7 个 iconoir 无对应语义的图标（devices / hand / keyboard / layers / session / sliders / target）
++ * 退回 design/bento/icons.js 的自有 path；两者都是同一 24 网格矢量格式，视觉一致。
++ *
++ * 用法：{@code PocaUi.iconView(c, PocaIcons.SLIDERS, 16, PocaTokens.OVERLAY_INVERSE)}；
++ * 图标名只写本类常量，未知名字会抛 {@link IllegalArgumentException}，便于单测发现拼写错误。
++ */
++public final class PocaIcons {
++    private PocaIcons() {}
++
++    // ---------- 图标名（34 个 demo sprite id + 6 个工具箱补充：chevL / eyeOff / key / mouseButtonLeft / volumeOff / chart） ----------
++    public static final String BOLT = "bolt";
++    public static final String CAMERA = "camera";
++    public static final String CHART = "chart";
++    public static final String CHECK = "check";
++    public static final String CHEV_D = "chevD";
++    public static final String CHEV_R = "chevR";
++    public static final String CHEV_L = "chevL";
++    public static final String CPU = "cpu";
++    public static final String DEVICES = "devices";
++    public static final String DISPLAY = "display";
++    public static final String EYE = "eye";
++    public static final String EYE_OFF = "eyeOff";
++    public static final String GAMEPAD = "gamepad";
++    public static final String GAUGE = "gauge";
++    public static final String GLOBE = "globe";
++    public static final String GRID = "grid";
++    public static final String HAND = "hand";
++    public static final String KEY = "key";
++    public static final String KEYBOARD = "keyboard";
++    public static final String LAYERS = "layers";
++    public static final String LOGOUT = "logout";
++    public static final String MORE = "more";
++    public static final String MOUSE = "mouse";
++    public static final String MOUSE_BUTTON_LEFT = "mouseButtonLeft";
++    public static final String MOVE = "move";
++    public static final String PLAY = "play";
++    public static final String PLUS = "plus";
++    public static final String PUZZLE = "puzzle";
++    public static final String REFRESH = "refresh";
++    public static final String SERVER = "server";
++    public static final String SESSION = "session";
++    public static final String SHIELD = "shield";
++    public static final String SLIDERS = "sliders";
++    public static final String TARGET = "target";
++    public static final String USER = "user";
++    public static final String VOLUME = "volume";
++    public static final String VOLUME_OFF = "volumeOff";
++    public static final String WAVE = "wave";
++    public static final String WIFI = "wifi";
++    public static final String X = "x";
++
++    /** 全部图标名，顺序稳定；遍历/自检用。 */
++    public static final String[] NAMES = {
++            BOLT, CAMERA, CHART, CHECK, CHEV_D, CHEV_R, CHEV_L, CPU, DEVICES, DISPLAY,
++            EYE, EYE_OFF, GAMEPAD, GAUGE, GLOBE, GRID, HAND, KEY, KEYBOARD, LAYERS,
++            LOGOUT, MORE, MOUSE, MOUSE_BUTTON_LEFT, MOVE, PLAY, PLUS, PUZZLE, REFRESH, SERVER,
++            SESSION, SHIELD, SLIDERS, TARGET, USER, VOLUME, VOLUME_OFF, WAVE, WIFI, X,
++    };
++
++    /**
++     * 取 24dp 固有尺寸的图标 Drawable，并按 color 着色。返回的 Drawable 已 mutate，
++     * 调用方可以安全地再设置 alpha/colorFilter，不会污染资源缓存。
++     *
++     * @throws IllegalArgumentException name 不在 {@link #NAMES} 中
++     */
++    public static Drawable icon(Context c, String name, int color) {
++        Drawable d = c.getResources().getDrawable(drawableRes(name), c.getTheme());
++        if (d == null) {
++            throw new IllegalArgumentException("图标资源缺失: " + name);
++        }
++        d = d.mutate();
++        // 白描边/白填充的矢量图用 SRC_IN 颜色滤镜着色（等价 setTint 的默认模式）。
++        // minSdk 21 起 setColorFilter(int, Mode) 与 setTintList 都可用；这里选滤镜是为了
++        // 让「已着色」在任意 API/Robolectric 下都可验证（Drawable#getColorFilter 非空）。
++        d.setColorFilter(color, PorterDuff.Mode.SRC_IN);
++        return d;
++    }
++
++    /** 新建固定 sizeDp（dp）尺寸、CENTER/FIT_CENTER、纯装饰（不参与无障碍）的图标 ImageView。 */
++    public static ImageView iconView(Context c, String name, int sizeDp, int color) {
++        ImageView v = new ImageView(c);
++        return iconInto(v, name, sizeDp, color);
++    }
++
++    /** 把图标应用到已存在的 ImageView（复用视图、切换图标时用）。 */
++    public static ImageView iconInto(ImageView v, String name, int sizeDp, int color) {
++        Context c = v.getContext();
++        v.setImageDrawable(icon(c, name, color));
++        v.setScaleType(ImageView.ScaleType.FIT_CENTER);
++        v.setAdjustViewBounds(false);
++        v.setPadding(0, 0, 0, 0);
++        int size = PocaTokens.px(c, sizeDp);
++        v.setLayoutParams(new LinearLayout.LayoutParams(size, size));
++        // 图标是装饰性元素：语义由相邻标题/按钮文本承担，读屏不应重复播报。
++        v.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
++        return v;
++    }
++
++    /** name → res/drawable 资源；未知名字立即抛异常，避免静默显示空白。 */
++    private static int drawableRes(String name) {
++        if (name == null) {
++            throw new IllegalArgumentException("图标名不能为 null");
++        }
++        switch (name) {
++            case BOLT: return R.drawable.ic_poca_bolt;
++            case CAMERA: return R.drawable.ic_poca_camera;
++            case CHART: return R.drawable.ic_poca_chart;
++            case CHECK: return R.drawable.ic_poca_check;
++            case CHEV_D: return R.drawable.ic_poca_chev_d;
++            case CHEV_R: return R.drawable.ic_poca_chev_r;
++            case CHEV_L: return R.drawable.ic_poca_chev_l;
++            case CPU: return R.drawable.ic_poca_cpu;
++            case DEVICES: return R.drawable.ic_poca_devices;
++            case DISPLAY: return R.drawable.ic_poca_display;
++            case EYE: return R.drawable.ic_poca_eye;
++            case EYE_OFF: return R.drawable.ic_poca_eye_off;
++            case GAMEPAD: return R.drawable.ic_poca_gamepad;
++            case GAUGE: return R.drawable.ic_poca_gauge;
++            case GLOBE: return R.drawable.ic_poca_globe;
++            case GRID: return R.drawable.ic_poca_grid;
++            case HAND: return R.drawable.ic_poca_hand;
++            case KEY: return R.drawable.ic_poca_key;
++            case KEYBOARD: return R.drawable.ic_poca_keyboard;
++            case LAYERS: return R.drawable.ic_poca_layers;
++            case LOGOUT: return R.drawable.ic_poca_logout;
++            case MORE: return R.drawable.ic_poca_more;
++            case MOUSE: return R.drawable.ic_poca_mouse;
++            case MOUSE_BUTTON_LEFT: return R.drawable.ic_poca_mouse_button_left;
++            case MOVE: return R.drawable.ic_poca_move;
++            case PLAY: return R.drawable.ic_poca_play;
++            case PLUS: return R.drawable.ic_poca_plus;
++            case PUZZLE: return R.drawable.ic_poca_puzzle;
++            case REFRESH: return R.drawable.ic_poca_refresh;
++            case SERVER: return R.drawable.ic_poca_server;
++            case SESSION: return R.drawable.ic_poca_session;
++            case SHIELD: return R.drawable.ic_poca_shield;
++            case SLIDERS: return R.drawable.ic_poca_sliders;
++            case TARGET: return R.drawable.ic_poca_target;
++            case USER: return R.drawable.ic_poca_user;
++            case VOLUME: return R.drawable.ic_poca_volume;
++            case VOLUME_OFF: return R.drawable.ic_poca_volume_off;
++            case WAVE: return R.drawable.ic_poca_wave;
++            case WIFI: return R.drawable.ic_poca_wifi;
++            case X: return R.drawable.ic_poca_x;
++            default: throw new IllegalArgumentException("未知图标名: " + name);
++        }
++    }
++}
+diff --git a/app/src/main/java/com/limelight/poca/PocaTokens.java b/app/src/main/java/com/limelight/poca/PocaTokens.java
+index 6757049..b2ff46c 100644
+--- a/app/src/main/java/com/limelight/poca/PocaTokens.java
++++ b/app/src/main/java/com/limelight/poca/PocaTokens.java
+@@ -129,6 +129,51 @@ public final class PocaTokens {
+     public static final int GLASS_RADIUS_DRAWER = 24, GLASS_RADIUS_DOCK = 22, GLASS_RADIUS_DOCK_ITEM = 16,
+             GLASS_RADIUS_TILE = 15, GLASS_RADIUS_CONTROL = 12, GLASS_RADIUS_CHIP = 10;
+ 
++    // ---------- glass 组件层（仅 Android 串流工具箱；非 Bento 面板令牌，不进 tokens.json） ----------
++    // 状态色：只用于玻璃深底上的状态点/状态短词。设计 demo 的 .gstat.ok/.warn 取自 tokens.css
++    // （#8FE3CB / #F2C878），这里镜像同一组值并补齐 danger/info/idle；不进 tokens.json。
++    public static final int GLASS_TONE_OK = 0xFF8FE3CB;
++    public static final int GLASS_TONE_WARN = 0xFFF2C878;
++    public static final int GLASS_TONE_DANGER = 0xFFFFB3AB;
++    public static final int GLASS_TONE_INFO = 0xFFB9E4EC;
++    /** idle 用 80% 白：52% 的 GLASS_TEXT_DIM 在深色视频上读不出状态。 */
++    public static final int GLASS_TONE_IDLE = 0xCCFFFFFF;
++    /** 玻璃内文字 1dp 暗投影（纯白画面可读配方的一部分，勿用于面板）。 */
++    public static final int GLASS_TEXT_SHADOW = 0x61060E12;
++
++    /**
++     * 玻璃内小卡（gcard）三层底：先 15% 暗衬再 14% 白填充 + 36% 白描边。
++     * 只盖白填充时深色视频上卡片与抽屉底几乎同灰；补暗衬后深色视频上略亮、纯白画面略暗，
++     * 两种背景都能靠「底 + 衬 + 描边」把卡片与抽屉底分开，同时不改变抽屉本体的玻璃配方。
++     */
++    public static final int GLASS_CARD_SHADE = 0x26060E12;   // 暗衬 15%
++    public static final int GLASS_CARD_FILL = 0x24FFFFFF;    // 白填充 14%
++    public static final int GLASS_CARD_BORDER = 0x5CFFFFFF;  // 白描边 36%
++    /** 开关行开态：行底 8% 白微提亮 + 名称 92% 白 + 图标底片上的纯白 glyph。 */
++    public static final int GLASS_ROW_ON_FILL = 0x14FFFFFF;
++    public static final int GLASS_LABEL_ON = 0xEBFFFFFF;
++    public static final int GLASS_GLYPH_ON = 0xFFFFFFFF;
++    /** 玻璃开关：关 = 18% 白轨道 + 22% 白描边 + 80% 白滑块；开 = WATER_4 轨道 + 纯白滑块。 */
++    public static final int GLASS_SWITCH_TRACK_OFF = 0x2EFFFFFF;
++    public static final int GLASS_SWITCH_TRACK_BORDER = 0x38FFFFFF;
++    public static final int GLASS_SWITCH_THUMB_OFF = 0xCCFFFFFF;
++    public static final int GLASS_SWITCH_THUMB_ON = 0xFFFFFFFF;
++    /** 玻璃内不可用/状态短词标签底（14% 白）。 */
++    public static final int GLASS_TAG_FILL = 0x24FFFFFF;
++    /**
++     * 状态条（.gstat）：在 gcard 内再压 10% 暗衬，浅色语义文字在深色 / 纯白两种视频上都立住；
++     * 点外 1dp 20% 白光圈勾边。
++     */
++    public static final int GLASS_STAT_FILL = 0x1A060E12;
++    public static final int GLASS_STAT_DOT_RING = 0x33FFFFFF;
++    /**
++     * 玻璃内线性滑块：槽 18% 白、已填充段 WATER_2（C0DCE2）、拇指纯白。
++     * 旧实现用 GLASS_ACTIVE_ACCENT（深青）做进展色，深色视频上几乎看不见。
++     */
++    public static final int GLASS_SLIDER_TRACK = 0x2EFFFFFF;
++    public static final int GLASS_SLIDER_PROGRESS = WATER_2;
++    public static final int GLASS_SLIDER_THUMB = 0xFFFFFFFF;
++
+     // ---------- radius（dp） ----------
+     public static final int RADIUS_CHIP = 6, RADIUS_CONTROL = 10, RADIUS_CARD = 14, RADIUS_PANEL = 18;
+ 
+@@ -149,6 +194,26 @@ public final class PocaTokens {
+     public static final int TOUCH_MIN = 44; // dp
+     public static final int CONTROL_H = 44; // dp（面板按钮/输入/分段最小高）
+     public static final int ROW_H = 48;     // dp
++    /** 控件按压涟漪：accent @ 12.5%。所有按压缩放/波纹反馈都取这一枚令牌，禁止页面内再写字面量。 */
++    public static final int RIPPLE_ACCENT = 0x203E6D84;
++
++    // ---------- pad：平板外壳 / 网格 / 液态玻璃尺寸（UI-SPEC §4.5、§6.1，单位 dp） ----------
++    // 断点按 resources.configuration 判断：widthDp（或 smallestScreenWidthDp）< 600 为手机；
++    // 600–899 为竖屏平板（保留 rail + 6 列）；≥ 900 为横屏平板（rail + 12 列、设置页三栏）。
++    public static final int BREAKPOINT_PAD = 600;
++    public static final int BREAKPOINT_PAD_WIDE = 900;
++
++    /** 平板外壳沿用 §4.2：侧栏 208、顶栏 52、内容区左右内边距 24。 */
++    public static final int PAD_RAIL_W = 208, PAD_TOP_H = 52, PAD_CONTENT_PAD = 24;
++    /** Bento 网格：12 列、间距 16；竖屏平板按 §4.3 重排为 6 列；登录页右栏固定 440。 */
++    public static final int PAD_GAP = 16, PAD_FORM_W = 440, PAD_GRID_COLS = 12, PAD_GRID_ROWS_PORTRAIT = 6;
++    /** 平板玻璃尺寸（§6.1）：收起圆钮 44、抽屉 400 / 圆角 26、Dock 高 70（条目 56 + 上下 padding 7×2）、条目 72×56。 */
++    public static final int PAD_GLASS_HANDLE = 44, PAD_GLASS_DRAWER_W = 400, PAD_GLASS_RADIUS = 26,
++            PAD_GLASS_DOCK_ITEM_W = 72, PAD_GLASS_DOCK_ITEM_H = 56, PAD_GLASS_DOCK_H = 70;
++    /** 平板 Dock 圆角（§6.1 视觉稿：Dock 24、Dock 条目 17；抽屉 26 见 {@link #PAD_GLASS_RADIUS}）。 */
++    public static final int PAD_GLASS_RADIUS_DOCK = 24, PAD_GLASS_RADIUS_DOCK_ITEM = 17;
++    // 触控档 .touch（§4.5）：开关行/选择行/输入 44（TOUCH_MIN、CONTROL_H）、表格行 48（ROW_H）已在既有令牌内；
++    // 分段选项 36、图标按钮 40 是 Web 的视觉尺寸，Android 触控目标仍按 TOUCH_MIN（44）实现，不新增令牌。
+ 
+     public static int px(Context c, float dp) {
+         return Math.round(dp * c.getResources().getDisplayMetrics().density);
+@@ -249,7 +314,7 @@ public final class PocaTokens {
+         if (stroke != 0) {
+             shape.setStroke(px(c, 1), stroke);
+         }
+-        b.setBackground(ripple(c, shape, 0x203E6D84));
++        b.setBackground(ripple(c, shape, RIPPLE_ACCENT));
+         b.setTextColor(text);
+     }
+ 
+@@ -294,7 +359,7 @@ public final class PocaTokens {
+             b.setStateListAnimator(null);
+         }
+         GradientDrawable shape = outlined(c, SURFACE_CARD, LINE_STRONG, RADIUS_CONTROL, 1);
+-        b.setBackground(ripple(c, shape, 0x203E6D84));
++        b.setBackground(ripple(c, shape, RIPPLE_ACCENT));
+         b.setTextColor(TEXT_PRIMARY);
+         return b;
+     }
+diff --git a/app/src/main/java/com/limelight/poca/PocaUi.java b/app/src/main/java/com/limelight/poca/PocaUi.java
+index b221bbb..ee9c664 100644
+--- a/app/src/main/java/com/limelight/poca/PocaUi.java
++++ b/app/src/main/java/com/limelight/poca/PocaUi.java
+@@ -19,6 +19,7 @@ import android.view.accessibility.AccessibilityNodeInfo;
+ import android.view.animation.DecelerateInterpolator;
+ import android.widget.Button;
+ import android.widget.FrameLayout;
++import android.widget.ImageView;
+ import android.widget.LinearLayout;
+ import android.widget.Space;
+ import android.widget.TextView;
+@@ -149,6 +150,23 @@ public final class PocaUi {
+         return v;
+     }
+ 
++    // ================= 图标 =================
++
++    /** 24dp 固有尺寸、按 color 着色的图标 Drawable；name 取 {@link PocaIcons#NAMES}。 */
++    public static Drawable icon(Context c, String name, int color) {
++        return PocaIcons.icon(c, name, color);
++    }
++
++    /** 新建固定 sizeDp 的装饰图标 ImageView（FIT_CENTER、不参与无障碍）；图标名取 {@link PocaIcons} 常量。 */
++    public static ImageView iconView(Context c, String name, int sizeDp, int color) {
++        return PocaIcons.iconView(c, name, sizeDp, color);
++    }
++
++    /** 把图标应用到已存在的 ImageView（复用视图、切换图标时用）。 */
++    public static ImageView iconInto(ImageView v, Context c, String name, int sizeDp, int color) {
++        return PocaIcons.iconInto(v, name, sizeDp, color);
++    }
++
+     // ================= 卡片 =================
+ 
+     /** 卡片：白底、14dp 圆角、20dp 内边距、极轻阴影。返回纵向内容容器。 */
+diff --git a/app/src/main/res/drawable/ic_poca_bolt.xml b/app/src/main/res/drawable/ic_poca_bolt.xml
+new file mode 100644
+index 0000000..fde383a
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_poca_bolt.xml
+@@ -0,0 +1,16 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- iconoir:Flash -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:pathData="M13 10V3L5 14H11V21L19 10H13Z"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_poca_camera.xml b/app/src/main/res/drawable/ic_poca_camera.xml
+new file mode 100644
+index 0000000..8eae257
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_poca_camera.xml
+@@ -0,0 +1,24 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- iconoir:Camera -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:pathData="M2 19V9C2 7.89543 2.89543 7 4 7H4.5C5.12951 7 5.72229 6.70361 6.1 6.2L8.32 3.24C8.43331 3.08892 8.61115 3 8.8 3H15.2C15.3889 3 15.5667 3.08892 15.68 3.24L17.9 6.2C18.2777 6.70361 18.8705 7 19.5 7H20C21.1046 7 22 7.89543 22 9V19C22 20.1046 21.1046 21 20 21H4C2.89543 21 2 20.1046 2 19Z"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M12 17C14.2091 17 16 15.2091 16 13C16 10.7909 14.2091 9 12 9C9.79086 9 8 10.7909 8 13C8 15.2091 9.79086 17 12 17Z"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_poca_chart.xml b/app/src/main/res/drawable/ic_poca_chart.xml
+new file mode 100644
+index 0000000..eaa7527
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_poca_chart.xml
+@@ -0,0 +1,24 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- iconoir:GraphUp -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:pathData="M20 20H4V4"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M4 16.5L12 9L15 12L19.5 7.5"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_poca_check.xml b/app/src/main/res/drawable/ic_poca_check.xml
+new file mode 100644
+index 0000000..80f7cbe
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_poca_check.xml
+@@ -0,0 +1,16 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- iconoir:Check -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:pathData="M5 13L9 17L19 7"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_poca_chev_d.xml b/app/src/main/res/drawable/ic_poca_chev_d.xml
+new file mode 100644
+index 0000000..8a5db3c
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_poca_chev_d.xml
+@@ -0,0 +1,16 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- iconoir:NavArrowDown -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:pathData="M6 9L12 15L18 9"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_poca_chev_l.xml b/app/src/main/res/drawable/ic_poca_chev_l.xml
+new file mode 100644
+index 0000000..dd6725a
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_poca_chev_l.xml
+@@ -0,0 +1,16 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- iconoir:NavArrowLeft -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:pathData="M15 6L9 12L15 18"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_poca_chev_r.xml b/app/src/main/res/drawable/ic_poca_chev_r.xml
+new file mode 100644
+index 0000000..0385b41
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_poca_chev_r.xml
+@@ -0,0 +1,16 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- iconoir:NavArrowRight -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:pathData="M9 6L15 12L9 18"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_poca_cpu.xml b/app/src/main/res/drawable/ic_poca_cpu.xml
+new file mode 100644
+index 0000000..9556540
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_poca_cpu.xml
+@@ -0,0 +1,120 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- iconoir:Cpu -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:pathData="M8 15.4V8.6C8 8.26863 8.26863 8 8.6 8H15.4C15.7314 8 16 8.26863 16 8.6V15.4C16 15.7314 15.7314 16 15.4 16H8.6C8.26863 16 8 15.7314 8 15.4Z"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M20 4.6V19.4C20 19.7314 19.7314 20 19.4 20H4.6C4.26863 20 4 19.7314 4 19.4V4.6C4 4.26863 4.26863 4 4.6 4H19.4C19.7314 4 20 4.26863 20 4.6Z"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M17 4V2"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M12 4V2"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M7 4V2"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M7 20V22"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M12 20V22"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M17 20V22"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M20 17H22"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M20 12H22"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M20 7H22"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M4 17H2"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M4 12H2"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M4 7H2"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_poca_devices.xml b/app/src/main/res/drawable/ic_poca_devices.xml
+new file mode 100644
+index 0000000..bdbbdb9
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_poca_devices.xml
+@@ -0,0 +1,32 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- sprite:devices -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:pathData="M4.5 5H13.5A2 2 0 0 1 15.5 7V13A2 2 0 0 1 13.5 15H4.5A2 2 0 0 1 2.5 13V7A2 2 0 0 1 4.5 5Z"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M17.3 9H19.7A1.8 1.8 0 0 1 21.5 10.8V18.2A1.8 1.8 0 0 1 19.7 20H17.3A1.8 1.8 0 0 1 15.5 18.2V10.8A1.8 1.8 0 0 1 17.3 9Z"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M6 19h6"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_poca_display.xml b/app/src/main/res/drawable/ic_poca_display.xml
+new file mode 100644
+index 0000000..d55a548
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_poca_display.xml
+@@ -0,0 +1,32 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- iconoir:Computer -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:pathData="M2 21L17 21"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M21 21L22 21"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M2 16.4V3.6C2 3.26863 2.26863 3 2.6 3H21.4C21.7314 3 22 3.26863 22 3.6V16.4C22 16.7314 21.7314 17 21.4 17H2.6C2.26863 17 2 16.7314 2 16.4Z"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_poca_eye.xml b/app/src/main/res/drawable/ic_poca_eye.xml
+new file mode 100644
+index 0000000..ab856a3
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_poca_eye.xml
+@@ -0,0 +1,24 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- iconoir:Eye -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:pathData="M3 13C6.6 5 17.4 5 21 13"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M12 17C10.3431 17 9 15.6569 9 14C9 12.3431 10.3431 11 12 11C13.6569 11 15 12.3431 15 14C15 15.6569 13.6569 17 12 17Z"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_poca_eye_off.xml b/app/src/main/res/drawable/ic_poca_eye_off.xml
+new file mode 100644
+index 0000000..a7cc2eb
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_poca_eye_off.xml
+@@ -0,0 +1,40 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- iconoir:EyeClosed -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:pathData="M19.5 16L17.0248 12.6038"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M12 17.5V14"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M4.5 16L6.96895 12.6124"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M3 8C6.6 16 17.4 16 21 8"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_poca_gamepad.xml b/app/src/main/res/drawable/ic_poca_gamepad.xml
+new file mode 100644
+index 0000000..28230f3
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_poca_gamepad.xml
+@@ -0,0 +1,80 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- iconoir:Gamepad -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:pathData="M17.5 17.5C20 21 23.9486 18.4151 23 15C21.5753 9.87113 20.8001 7.01556 20.3969 5.50793C20.1597 4.62136 19.3562 4 18.4384 4L5.56155 4C4.64382 4 3.844 4.62481 3.62085 5.515C2.7815 8.86349 2.0326 11.8016 1.14415 15C0.195501 18.4151 4.14415 21 6.64415 17.5"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M18 8.5L18.0111 8.51"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M16.49 7L16.5011 7.01"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M16.49 10L16.5011 10.01"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M15 8.5L15.0111 8.51"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M7 7V10"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M5.5 8.5H8.5"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M8 16C9.10457 16 10 15.1046 10 14C10 12.8954 9.10457 12 8 12C6.89543 12 6 12.8954 6 14C6 15.1046 6.89543 16 8 16Z"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M16 16C17.1046 16 18 15.1046 18 14C18 12.8954 17.1046 12 16 12C14.8954 12 14 12.8954 14 14C14 15.1046 14.8954 16 16 16Z"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_poca_gauge.xml b/app/src/main/res/drawable/ic_poca_gauge.xml
+new file mode 100644
+index 0000000..31e97bd
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_poca_gauge.xml
+@@ -0,0 +1,72 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- iconoir:DashboardSpeed -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:pathData="M12 4L12 8"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M4 8L6.5 10.5"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M17.5 10.5L20 8"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M3 17H6"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M12 17L13 11"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M18 17H21"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M8.5 20.001H4C2.74418 18.3295 2 16.2516 2 14C2 8.47715 6.47715 4 12 4C17.5228 4 22 8.47715 22 14C22 16.2516 21.2558 18.3295 20 20.001L15.5 20"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M12 23C13.6569 23 15 21.6569 15 20C15 18.3431 13.6569 17 12 17C10.3431 17 9 18.3431 9 20C9 21.6569 10.3431 23 12 23Z"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_poca_globe.xml b/app/src/main/res/drawable/ic_poca_globe.xml
+new file mode 100644
+index 0000000..c95377f
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_poca_globe.xml
+@@ -0,0 +1,48 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- iconoir:Globe -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:pathData="M12 22C17.5228 22 22 17.5228 22 12C22 6.47715 17.5228 2 12 2C6.47715 2 2 6.47715 2 12C2 17.5228 6.47715 22 12 22Z"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M2.5 12.5L8 14.5L7 18L8 21"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M17 20.5L16.5 18L14 17V13.5L17 12.5L21.5 13"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M19 5.5L18.5 7L15 7.5V10.5L17.5 9.5H19.5L21.5 10.5"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M2.5 10.5L5 8.5L7.5 8L9.5 5L8.5 3"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_poca_grid.xml b/app/src/main/res/drawable/ic_poca_grid.xml
+new file mode 100644
+index 0000000..526d4f2
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_poca_grid.xml
+@@ -0,0 +1,40 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- iconoir:ViewGrid -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:pathData="M14 20.4V14.6C14 14.2686 14.2686 14 14.6 14H20.4C20.7314 14 21 14.2686 21 14.6V20.4C21 20.7314 20.7314 21 20.4 21H14.6C14.2686 21 14 20.7314 14 20.4Z"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M3 20.4V14.6C3 14.2686 3.26863 14 3.6 14H9.4C9.73137 14 10 14.2686 10 14.6V20.4C10 20.7314 9.73137 21 9.4 21H3.6C3.26863 21 3 20.7314 3 20.4Z"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M14 9.4V3.6C14 3.26863 14.2686 3 14.6 3H20.4C20.7314 3 21 3.26863 21 3.6V9.4C21 9.73137 20.7314 10 20.4 10H14.6C14.2686 10 14 9.73137 14 9.4Z"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M3 9.4V3.6C3 3.26863 3.26863 3 3.6 3H9.4C9.73137 3 10 3.26863 10 3.6V9.4C10 9.73137 9.73137 10 9.4 10H3.6C3.26863 10 3 9.73137 3 9.4Z"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_poca_hand.xml b/app/src/main/res/drawable/ic_poca_hand.xml
+new file mode 100644
+index 0000000..baee5dc
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_poca_hand.xml
+@@ -0,0 +1,16 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- sprite:hand -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:pathData="M8 12V6.5a1.5 1.5 0 0 1 3 0V11M11 10.5V5a1.5 1.5 0 0 1 3 0v5.5M14 11V6.8a1.5 1.5 0 0 1 3 0V14c0 3.6-2.4 6.5-6 6.5-2.6 0-4.2-1.2-5.5-3.4L4 14.2a1.6 1.6 0 0 1 2.7-1.6L8 14"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_poca_key.xml b/app/src/main/res/drawable/ic_poca_key.xml
+new file mode 100644
+index 0000000..500644b
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_poca_key.xml
+@@ -0,0 +1,24 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- iconoir:Key -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:pathData="M10 12C10 14.2091 8.20914 16 6 16C3.79086 16 2 14.2091 2 12C2 9.79086 3.79086 8 6 8C8.20914 8 10 9.79086 10 12ZM10 12H22V15"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M18 12V15"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_poca_keyboard.xml b/app/src/main/res/drawable/ic_poca_keyboard.xml
+new file mode 100644
+index 0000000..dd1dbb4
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_poca_keyboard.xml
+@@ -0,0 +1,24 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- sprite:keyboard -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:pathData="M5 6H19A2.5 2.5 0 0 1 21.5 8.5V15.5A2.5 2.5 0 0 1 19 18H5A2.5 2.5 0 0 1 2.5 15.5V8.5A2.5 2.5 0 0 1 5 6Z"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M6.5 10h.01M10 10h.01M13.5 10h.01M17 10h.01M6.5 13.5h.01M17 13.5h.01M9 16.5h6"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_poca_layers.xml b/app/src/main/res/drawable/ic_poca_layers.xml
+new file mode 100644
+index 0000000..da8ff71
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_poca_layers.xml
+@@ -0,0 +1,24 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- sprite:layers -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:pathData="M12 3l9 4.5-9 4.5-9-4.5L12 3z"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M3 12l9 4.5 9-4.5M3 16.5L12 21l9-4.5"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_poca_logout.xml b/app/src/main/res/drawable/ic_poca_logout.xml
+new file mode 100644
+index 0000000..7e14a51
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_poca_logout.xml
+@@ -0,0 +1,24 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- iconoir:LogOut -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:pathData="M12 12H19M19 12L16 15M19 12L16 9"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M19 6V5C19 3.89543 18.1046 3 17 3H7C5.89543 3 5 3.89543 5 5V19C5 20.1046 5.89543 21 7 21H17C18.1046 21 19 20.1046 19 19V18"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_poca_more.xml b/app/src/main/res/drawable/ic_poca_more.xml
+new file mode 100644
+index 0000000..bffbe2d
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_poca_more.xml
+@@ -0,0 +1,32 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- iconoir:MoreHoriz -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:pathData="M20 12.5C20.2761 12.5 20.5 12.2761 20.5 12C20.5 11.7239 20.2761 11.5 20 11.5C19.7239 11.5 19.5 11.7239 19.5 12C19.5 12.2761 19.7239 12.5 20 12.5Z"
++        android:fillColor="#FFFFFFFF"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M12 12.5C12.2761 12.5 12.5 12.2761 12.5 12C12.5 11.7239 12.2761 11.5 12 11.5C11.7239 11.5 11.5 11.7239 11.5 12C11.5 12.2761 11.7239 12.5 12 12.5Z"
++        android:fillColor="#FFFFFFFF"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M4 12.5C4.27614 12.5 4.5 12.2761 4.5 12C4.5 11.7239 4.27614 11.5 4 11.5C3.72386 11.5 3.5 11.7239 3.5 12C3.5 12.2761 3.72386 12.5 4 12.5Z"
++        android:fillColor="#FFFFFFFF"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_poca_mouse.xml b/app/src/main/res/drawable/ic_poca_mouse.xml
+new file mode 100644
+index 0000000..6b65c15
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_poca_mouse.xml
+@@ -0,0 +1,16 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- iconoir:PcMouse -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:pathData="M12 2V2C16.4183 2 20 5.58172 20 10V14C20 18.4183 16.4183 22 12 22V22C7.58172 22 4 18.4183 4 14V10C4 5.58172 7.58172 2 12 2V2ZM12 2V9"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_poca_mouse_button_left.xml b/app/src/main/res/drawable/ic_poca_mouse_button_left.xml
+new file mode 100644
+index 0000000..4ffdf83
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_poca_mouse_button_left.xml
+@@ -0,0 +1,24 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- iconoir:MouseButtonLeft -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:pathData="M20 10V14C20 18.4183 16.4183 22 12 22C7.58172 22 4 18.4183 4 14V9C4 5.13401 7.13401 2 11 2H12C16.4183 2 20 5.58172 20 10Z"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M12 2V8.4C12 8.73137 11.7314 9 11.4 9H4"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_poca_move.xml b/app/src/main/res/drawable/ic_poca_move.xml
+new file mode 100644
+index 0000000..719d37f
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_poca_move.xml
+@@ -0,0 +1,40 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- iconoir:Drag -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:pathData="M12 12L4 4M4 4V8M4 4H8"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M12 12L20 4M20 4V8M20 4H16"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M12 12L4 20M4 20V16M4 20H8"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M12 12L20 20M20 20V16M20 20H16"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_poca_play.xml b/app/src/main/res/drawable/ic_poca_play.xml
+new file mode 100644
+index 0000000..8f2a7df
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_poca_play.xml
+@@ -0,0 +1,16 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- iconoir:Play -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:pathData="M6.90588 4.53682C6.50592 4.2998 6 4.58808 6 5.05299V18.947C6 19.4119 6.50592 19.7002 6.90588 19.4632L18.629 12.5162C19.0211 12.2838 19.0211 11.7162 18.629 11.4838L6.90588 4.53682Z"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_poca_plus.xml b/app/src/main/res/drawable/ic_poca_plus.xml
+new file mode 100644
+index 0000000..077b438
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_poca_plus.xml
+@@ -0,0 +1,16 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- iconoir:Plus -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:pathData="M6 12H12M18 12H12M12 12V6M12 12V18"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_poca_puzzle.xml b/app/src/main/res/drawable/ic_poca_puzzle.xml
+new file mode 100644
+index 0000000..d4542a8
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_poca_puzzle.xml
+@@ -0,0 +1,72 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- iconoir:Puzzle -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:pathData="M4 14V18.4C4 18.7314 4.26863 19 4.6 19H10"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M19 14V18.4C19 18.7314 18.7314 19 18.4 19H14"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M14 5H18.4C18.7314 5 19 5.26863 19 5.6V10"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M4 10V5.6C4 5.26863 4.26863 5 4.6 5H10"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M14 19V20C14 21.1046 13.1046 22 12 22C10.8954 22 10 21.1046 10 20V19"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M4 10H5C6.10457 10 7 10.8954 7 12C7 13.1046 6.10457 14 5 14H4"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M19 10H20C21.1046 10 22 10.8954 22 12C22 13.1046 21.1046 14 20 14H19"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M14 5V4C14 2.89543 13.1046 2 12 2C10.8954 2 10 2.89543 10 4V5"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_poca_refresh.xml b/app/src/main/res/drawable/ic_poca_refresh.xml
+new file mode 100644
+index 0000000..33f3e19
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_poca_refresh.xml
+@@ -0,0 +1,24 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- iconoir:Refresh -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:pathData="M21.8883 13.5C21.1645 18.3113 17.013 22 12 22C6.47715 22 2 17.5228 2 12C2 6.47715 6.47715 2 12 2C16.1006 2 19.6248 4.46819 21.1679 8"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M17 8H21.4C21.7314 8 22 7.73137 22 7.4V3"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_poca_server.xml b/app/src/main/res/drawable/ic_poca_server.xml
+new file mode 100644
+index 0000000..b875326
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_poca_server.xml
+@@ -0,0 +1,40 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- iconoir:Server -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:pathData="M6 18.01L6.01 17.9989"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M6 6.01L6.01 5.99889"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M2 9.4V2.6C2 2.26863 2.26863 2 2.6 2H21.4C21.7314 2 22 2.26863 22 2.6V9.4C22 9.73137 21.7314 10 21.4 10H2.6C2.26863 10 2 9.73137 2 9.4Z"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M2 21.4V14.6C2 14.2686 2.26863 14 2.6 14H21.4C21.7314 14 22 14.2686 22 14.6V21.4C22 21.7314 21.7314 22 21.4 22H2.6C2.26863 22 2 21.7314 2 21.4Z"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_poca_session.xml b/app/src/main/res/drawable/ic_poca_session.xml
+new file mode 100644
+index 0000000..6c24df8
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_poca_session.xml
+@@ -0,0 +1,28 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- sprite:session -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:pathData="M5 4H19A2.5 2.5 0 0 1 21.5 6.5V14.5A2.5 2.5 0 0 1 19 17H5A2.5 2.5 0 0 1 2.5 14.5V6.5A2.5 2.5 0 0 1 5 4Z"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M8 21h8M12 17v4"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M9.5 10.5v-2l4 2.5-4 2.5v-3z"
++        android:fillColor="#FFFFFFFF"
++        />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_poca_shield.xml b/app/src/main/res/drawable/ic_poca_shield.xml
+new file mode 100644
+index 0000000..8b4e4fc
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_poca_shield.xml
+@@ -0,0 +1,24 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- iconoir:ShieldCheck -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:pathData="M8.5 11.5L11.5 14.5L16.5 9.5"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M5 18L3.13036 4.91253C3.05646 4.39524 3.39389 3.91247 3.90398 3.79912L11.5661 2.09641C11.8519 2.03291 12.1481 2.03291 12.4339 2.09641L20.096 3.79912C20.6061 3.91247 20.9435 4.39524 20.8696 4.91252L19 18C18.9293 18.495 18.5 21.5 12 21.5C5.5 21.5 5.07071 18.495 5 18Z"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_poca_sliders.xml b/app/src/main/res/drawable/ic_poca_sliders.xml
+new file mode 100644
+index 0000000..041329f
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_poca_sliders.xml
+@@ -0,0 +1,40 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- sprite:sliders -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:pathData="M4 6.5h9M17 6.5h3M4 12h3M11 12h9M4 17.5h11M19 17.5h1"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M13 6.5A2 2 0 1 1 17 6.5A2 2 0 1 1 13 6.5Z"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M7 12A2 2 0 1 1 11 12A2 2 0 1 1 7 12Z"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M15 17.5A2 2 0 1 1 19 17.5A2 2 0 1 1 15 17.5Z"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_poca_target.xml b/app/src/main/res/drawable/ic_poca_target.xml
+new file mode 100644
+index 0000000..1ba828a
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_poca_target.xml
+@@ -0,0 +1,28 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- sprite:target -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:pathData="M3.5 12A8.5 8.5 0 1 1 20.5 12A8.5 8.5 0 1 1 3.5 12Z"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M7.5 12A4.5 4.5 0 1 1 16.5 12A4.5 4.5 0 1 1 7.5 12Z"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M11 12A1 1 0 1 1 13 12A1 1 0 1 1 11 12Z"
++        android:fillColor="#FFFFFFFF"
++        />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_poca_user.xml b/app/src/main/res/drawable/ic_poca_user.xml
+new file mode 100644
+index 0000000..72ac32f
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_poca_user.xml
+@@ -0,0 +1,24 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- iconoir:User -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:pathData="M5 20V19C5 15.134 8.13401 12 12 12V12C15.866 12 19 15.134 19 19V20"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M12 12C14.2091 12 16 10.2091 16 8C16 5.79086 14.2091 4 12 4C9.79086 4 8 5.79086 8 8C8 10.2091 9.79086 12 12 12Z"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_poca_volume.xml b/app/src/main/res/drawable/ic_poca_volume.xml
+new file mode 100644
+index 0000000..86bee60
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_poca_volume.xml
+@@ -0,0 +1,32 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- iconoir:SoundHigh -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:pathData="M1 13.8571V10.1429C1 9.03829 1.89543 8.14286 3 8.14286H5.9C6.09569 8.14286 6.28708 8.08544 6.45046 7.97772L12.4495 4.02228C13.1144 3.5839 14 4.06075 14 4.85714V19.1429C14 19.9392 13.1144 20.4161 12.4495 19.9777L6.45046 16.0223C6.28708 15.9146 6.09569 15.8571 5.9 15.8571H3C1.89543 15.8571 1 14.9617 1 13.8571Z"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M17.5 7.5C17.5 7.5 19 9 19 11.5C19 14 17.5 15.5 17.5 15.5"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M20.5 4.5C20.5 4.5 23 7 23 11.5C23 16 20.5 18.5 20.5 18.5"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_poca_volume_off.xml b/app/src/main/res/drawable/ic_poca_volume_off.xml
+new file mode 100644
+index 0000000..d880626
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_poca_volume_off.xml
+@@ -0,0 +1,24 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- iconoir:SoundOff -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:pathData="M18 14L20.0005 12M22 10L20.0005 12M20.0005 12L18 10M20.0005 12L22 14"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M2 13.8571V10.1429C2 9.03829 2.89543 8.14286 4 8.14286H6.9C7.09569 8.14286 7.28708 8.08544 7.45046 7.97772L13.4495 4.02228C14.1144 3.5839 15 4.06075 15 4.85714V19.1429C15 19.9392 14.1144 20.4161 13.4495 19.9777L7.45046 16.0223C7.28708 15.9146 7.09569 15.8571 6.9 15.8571H4C2.89543 15.8571 2 14.9617 2 13.8571Z"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_poca_wave.xml b/app/src/main/res/drawable/ic_poca_wave.xml
+new file mode 100644
+index 0000000..858b7bf
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_poca_wave.xml
+@@ -0,0 +1,16 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- iconoir:Activity -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:pathData="M3 12H6L9 3L15 21L18 12H21"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_poca_wifi.xml b/app/src/main/res/drawable/ic_poca_wifi.xml
+new file mode 100644
+index 0000000..69151d0
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_poca_wifi.xml
+@@ -0,0 +1,40 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- iconoir:Wifi -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:pathData="M12 19.51L12.01 19.4989"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M2 8C8 3.5 16 3.5 22 8"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M5 12C9 9 15 9 19 12"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M8.5 15.5C10.7504 14.1 13.2498 14.0996 15.5001 15.5"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_poca_x.xml b/app/src/main/res/drawable/ic_poca_x.xml
+new file mode 100644
+index 0000000..0d3dd17
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_poca_x.xml
+@@ -0,0 +1,16 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- iconoir:Xmark -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:pathData="M6.75827 17.2426L12.0009 12M17.2435 6.75736L12.0009 12M12.0009 12L6.75827 6.75736M12.0009 12L17.2435 17.2426"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++</vector>
+diff --git a/app/src/test/java/com/limelight/poca/PocaIconsTest.java b/app/src/test/java/com/limelight/poca/PocaIconsTest.java
+new file mode 100644
+index 0000000..e150c65
+--- /dev/null
++++ b/app/src/test/java/com/limelight/poca/PocaIconsTest.java
+@@ -0,0 +1,143 @@
++package com.limelight.poca;
++
++import android.app.Application;
++import android.content.Context;
++import android.graphics.drawable.Drawable;
++import android.view.View;
++import android.widget.ImageView;
++
++import org.junit.Before;
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.RuntimeEnvironment;
++import org.robolectric.annotation.Config;
++
++import java.lang.reflect.Field;
++import java.lang.reflect.Modifier;
++import java.util.HashSet;
++import java.util.Set;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertNotNull;
++import static org.junit.Assert.assertNotSame;
++import static org.junit.Assert.assertTrue;
++import static org.junit.Assert.fail;
++
++/**
++ * PocaIcons / 平板令牌单测：所有名字可解析成 24dp 矢量图、tint 生效、未知名字抛错、平板令牌值不被误改。
++ * 纯 Robolectric，不依赖 Activity，单测耗时在秒级。
++ */
++@RunWith(RobolectricTestRunner.class)
++@Config(sdk = 28, application = Application.class)
++public class PocaIconsTest {
++    private Context context;
++
++    @Before
++    public void setUp() {
++        context = RuntimeEnvironment.getApplication();
++    }
++
++    /** 40 个名字：唯一、与 public 常量一一对应（新增常量忘了登记 NAMES 会在这里失败）。 */
++    @Test
++    public void namesAreUniqueAndMatchConstants() throws Exception {
++        assertEquals(40, PocaIcons.NAMES.length);
++        Set<String> fromArray = new HashSet<>();
++        for (String name : PocaIcons.NAMES) {
++            assertTrue("重复的图标名: " + name, fromArray.add(name));
++        }
++        Set<String> constants = new HashSet<>();
++        for (Field field : PocaIcons.class.getFields()) {
++            if (field.getType() == String.class && Modifier.isStatic(field.getModifiers())) {
++                constants.add((String) field.get(null));
++            }
++        }
++        assertEquals(constants, fromArray);
++    }
++
++    /** 全部名字都能取到 Drawable，且固有尺寸为 24dp。 */
++    @Test
++    public void everyNameResolvesTo24dpDrawable() {
++        int expected = PocaTokens.px(context, 24);
++        for (String name : PocaIcons.NAMES) {
++            Drawable d = PocaIcons.icon(context, name, PocaTokens.TEXT_PRIMARY);
++            assertNotNull("图标不可解析: " + name, d);
++            assertEquals(name + " 的 intrinsicWidth", expected, d.getIntrinsicWidth());
++            assertEquals(name + " 的 intrinsicHeight", expected, d.getIntrinsicHeight());
++        }
++    }
++
++    /** tint 后 colorFilter 非空；两次调用互相独立（mutate 过，不会把颜色污染给其它图标）。 */
++    @Test
++    public void iconIsTintedAndMutable() {
++        Drawable ok = PocaIcons.icon(context, PocaIcons.BOLT, PocaTokens.SIGNAL_OK);
++        assertNotNull("tint 后 colorFilter 不能为空", ok.getColorFilter());
++        Drawable danger = PocaIcons.icon(context, PocaIcons.BOLT, PocaTokens.SIGNAL_DANGER);
++        assertNotSame(ok, danger);
++    }
++
++    /** 未知名字必须抛 IllegalArgumentException（拼写错误不静默显示空白）。 */
++    @Test
++    public void unknownNameThrows() {
++        try {
++            PocaIcons.icon(context, "no_such_icon", PocaTokens.TEXT_PRIMARY);
++            fail("未知图标名应抛 IllegalArgumentException");
++        } catch (IllegalArgumentException expected) {
++            assertTrue(expected.getMessage().contains("no_such_icon"));
++        }
++        try {
++            PocaIcons.iconView(context, "no_such_icon", 16, PocaTokens.TEXT_PRIMARY);
++            fail("未知图标名的 iconView 也应抛 IllegalArgumentException");
++        } catch (IllegalArgumentException expected) {
++            // 预期
++        }
++    }
++
++    /** ImageView 固定尺寸、FIT_CENTER、纯装饰。 */
++    @Test
++    public void iconViewIsFixedSizeDecoration() {
++        ImageView v = PocaIcons.iconView(context, PocaIcons.KEY, 20, PocaTokens.TEXT_PRIMARY);
++        assertNotNull(v.getDrawable());
++        assertEquals(PocaTokens.px(context, 20), v.getLayoutParams().width);
++        assertEquals(PocaTokens.px(context, 20), v.getLayoutParams().height);
++        assertEquals(ImageView.ScaleType.FIT_CENTER, v.getScaleType());
++        assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO, v.getImportantForAccessibility());
++    }
++
++    /** PocaUi 的 icon/iconView/iconInto 三个便捷方法转发到 PocaIcons。 */
++    @Test
++    public void pocaUiWrapsIconHelpers() {
++        assertNotNull(PocaUi.icon(context, PocaIcons.CHART, PocaTokens.SIGNAL_OK));
++        ImageView created = PocaUi.iconView(context, PocaIcons.CHEV_R, 16, PocaTokens.TEXT_PRIMARY);
++        assertEquals(PocaTokens.px(context, 16), created.getLayoutParams().width);
++        ImageView reused = new ImageView(context);
++        PocaUi.iconInto(reused, context, PocaIcons.WIFI, 24, PocaTokens.TEXT_PRIMARY);
++        assertNotNull(reused.getDrawable());
++        assertEquals(PocaTokens.px(context, 24), reused.getLayoutParams().height);
++    }
++
++    /** 平板令牌是其它实现任务的契约，值不能被误改。 */
++    @Test
++    public void padTokensMatchSpec() {
++        assertEquals(208, PocaTokens.PAD_RAIL_W);
++        assertEquals(52, PocaTokens.PAD_TOP_H);
++        assertEquals(24, PocaTokens.PAD_CONTENT_PAD);
++        assertEquals(16, PocaTokens.PAD_GAP);
++        assertEquals(440, PocaTokens.PAD_FORM_W);
++        assertEquals(12, PocaTokens.PAD_GRID_COLS);
++        assertEquals(6, PocaTokens.PAD_GRID_ROWS_PORTRAIT);
++        assertEquals(600, PocaTokens.BREAKPOINT_PAD);
++        assertEquals(900, PocaTokens.BREAKPOINT_PAD_WIDE);
++        assertEquals(44, PocaTokens.PAD_GLASS_HANDLE);
++        assertEquals(400, PocaTokens.PAD_GLASS_DRAWER_W);
++        assertEquals(26, PocaTokens.PAD_GLASS_RADIUS);
++        assertEquals(72, PocaTokens.PAD_GLASS_DOCK_ITEM_W);
++        assertEquals(56, PocaTokens.PAD_GLASS_DOCK_ITEM_H);
++        // §6.1：Dock 高 = 条目 56 + 上下 padding 7×2 = 70（不是 64）。
++        assertEquals(70, PocaTokens.PAD_GLASS_DOCK_H);
++        assertEquals(24, PocaTokens.PAD_GLASS_RADIUS_DOCK);
++        assertEquals(17, PocaTokens.PAD_GLASS_RADIUS_DOCK_ITEM);
++        // 控件涟漪只有一个来源：accent @ 12.5%。
++        assertEquals(0x203E6D84, PocaTokens.RIPPLE_ACCENT);
++    }
++}

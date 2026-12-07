@@ -112,6 +112,10 @@
 | `#E08A80` | `.term .lv-err` | 终端 err 级别 |
 | `#D3E3E8` | `.switch` 关闭态 | 开关轨道关闭色 |
 | `#FFB3AB` | `.dock-btn.danger` | Dock 危险项文字（玻璃上） |
+| `#142329` | `.preview` | 被控端画面预览窗底色 |
+| `#1D3239` `#122126` `#1B2F37` `#3D6470` `#44707E` | `.preview .scene` | 预览窗场景渐变（演示用，非产品 UI） |
+| `#2B4A55` | 玻璃激活态文字 | 近实心白上的深色文字（与 `#2F6F86` 图标色成对） |
+| `#0B1418` | 会话视频底 | 串流画布底色（仅会话帧） |
 
 ---
 
@@ -208,8 +212,39 @@
 | 被控端控制台 | `host-console.html` | 桌面 1440×900，7 路由 |
 | 主控端登录 + 控制台 | `client-login.html` | 3 个手机 392×852 + 桌面预览 |
 | 串流工具箱 | `stream-toolbox.html` | 横屏手机 852×392，3 态 |
+| 主控端平板 | `pad-client.html` | 横屏平板 1280×800（登录 / 设备 / 会话 / 管理 / 账号）+ 竖屏平板 820×1120 |
+| 串流设置（Bento 统一） | `stream-settings.html` | 横屏平板 1280×800（8 分类）+ 手机 392×852 回退 |
 
 被控端控制台路由：概览 / 会话 / 显示 / 网络 / 日志 / 服务管理 / 设置。
+主控端平板路由：设备 / 串流设置 / 会话 / 管理 / 账号。
+
+### 4.5 平板（pad）
+
+平板沿用 §4.2 的外壳尺寸（侧栏 208px、顶栏 52px、内容区左右内边距 24px），不新造一套外壳。差别只有三处：
+
+1. **触控尺寸档 `.touch`。** 平板与手机帧加 `.touch` 作用域：开关行 / 选择行 / 选项 44px、分段选项 36px、按钮 40px（`.sm` 36px、`.icon` 40×40）、输入 44px、表格行 48px。Web 控制台与桌面预览不加 `.touch`，尺寸不变。
+2. **竖屏重排而非缩放。** 竖屏平板保留侧栏，bento 走 §4.3 的 6 列规则（`c3/c4/c5 → span 3`，`c6`–`c12 → span 6`，`r2/r3` 失效）。demo 帧是定宽容器，用 `.pad.portrait` 作用域显式套同一套规则，不靠视口媒体查询。
+3. **登录页横屏两栏。** 左栏品牌（hero 宽度仍取容器 0.618）+ 直连 / 中继两张凹陷卡；右栏固定 440px 放登录卡、次要动作与状态条。竖屏与手机回到单列。
+
+> **落地边界（Android 主控端，本版确认）：**
+> - 登录页只做到登录卡片：左栏仅品牌 hero，**不实现** demo 的直连 / 中继两张凹陷卡（沿用用户此前对登录页范围的裁决）。竖屏平板为单列居中、手机为原单列。
+> - 平板路由的「会话」不是主壳页面：主壳 rail 只放 设备 / 串流设置 / 管理 / 账号；「会话」由真实视频上的玻璃浮层（`SessionToolbar`，§6）承载。
+> - Android 触控目标统一按 ≥44dp 落地；上表 36/40 的视觉尺寸可保留，但命中区不再低于 44dp（`.touch` 的 Web 视觉值不改变）。
+
+平板断点（落地时的资源限定符）：
+
+| 宽度 | 形态 |
+|---|---|
+| ≥ 900dp 横屏 | rail + 顶栏 + 12 列；设置页为三栏（rail + 分类 subnav + 内容） |
+| 600–899dp（竖屏平板） | rail 保留 + 6 列；设置页 subnav 转为顶部横向 chips |
+| < 600dp（手机） | 单列卡片 + 底部动作条；设置页用横向滚动 chips |
+
+**必要文本不截断。** 平板上拓扑节点、设备名、设置项名称允许换行，不使用 `text-overflow: ellipsis`（`min-height` 而非 `height`）。仅路径、探针原文这类证据型等宽文本保留省略。
+
+### 4.6 设置页三栏
+
+`.settings` = 应用 rail + `.side.sub`（分类 subnav，184px）+ `.pane`（内容区）。subnav 复用 `.nav`，`aria-current="page"` 表达当前分类，右侧 `.badge` 写该分类项数。分类切换只换内容区，不新开页面、不叠层。
+
 
 ---
 
@@ -316,6 +351,35 @@ warn 或 danger 底 + 语义前景 + 一句**操作后果** + 取消 / 确认。
 
 `--sunken` → `--subtle` → `--sunken` 横向 shimmer，1.6s 循环。
 
+### 5.17 选择行 `.opt`
+
+长列表（>5 项）用选择行，不用分段控件：名称（flex:1）+ 当前值（13px `--body`，tabular-nums）+ 进入箭头，整行即动作，最小高 40px（`.touch` 44px）。`aria-expanded` 表达展开态，`aria-disabled` 走不可用态。
+
+### 5.18 选项列表 `.optlist`
+
+选择行展开后的**内联列表**，不弹窗：`repeat(auto-fill, minmax(152px, 1fr))`，选项最小高 40px（`.touch` 44px），`--subtle` 底 + `inset 0 0 0 1px --hairline`。选中态 `--info-bg` + `--water-6` 文字 + `inset 0 0 0 1px --water-3` + 右侧对勾（`.ck`，未选 `opacity: 0`）。列表过长时用 `+N` 按钮折叠披露，不做横向滚动。
+
+### 5.19 滑块行 `.slider-row`
+
+`.head`（名称 + 等宽数值，数值用 `--mono` tabular-nums，单位 13px `--dim`）→ `.slider` → `.scale`（两端极值，11px `--muted`）。轨道 4px、圆角 2px、进展色 `--water-4`、槽 `--sunken`（用 `--p` 变量画渐变）；拇指 16px 白底 + `0 0 0 1px --line2`，hover 描边转 `--water-4`；控件高 32px，`.touch` 下 44px。`aria-label` 写可读值（「视频码率 20 Mbps」），拖动中即时写回。
+
+### 5.20 依赖组 `.dep`
+
+前置项关闭时的子项组：**缩进 12px + 左侧 1px `--hairline` 连接线**表达归属，`data-off="true"` 时整组 0.45 透明度且不可命中。**不写「需先开启 X」这类说明句**——归属由结构表达，规则写进文档。
+
+### 5.21 不可用态 `.is-off`
+
+设备能力不支持（HDR、画中画、USB 驱动）或跨分类前置项未开启（90 / 120 帧需解锁帧数）时，只降透明度与命中，**并配一个状态短词标签**（`不支持` / `未解锁` / `已解锁` / `实验性`），不靠颜色单独表达。分段与选项的禁用项用 `aria-disabled="true"`。
+
+### 5.22 设置页容器
+
+`.settings`（三栏 flex，gap 16px）+ `.side.sub`（184px，sticky）+ `.pane`（flex:1，min-width:0）。分类 subnav 复用 `.nav` / `.nav-group` / `.badge`。
+
+### 5.23 触控端尺寸档 `.touch`
+
+见 §4.5。`.touch` 只放大尺寸，不改颜色、圆角与状态语义。
+
+
 ---
 
 ## 6. 液态玻璃（仅 Android 串流工具箱）
@@ -363,7 +427,13 @@ warn 或 danger 底 + 语义前景 + 一句**操作后果** + 取消 / 确认。
 | Dock | 底部居中玻璃条，图标 + 文字（11px），高 52px，激活态近实心白 |
 | 抽屉 | 右侧 348px 玻璃面板，展开时 Dock 下移淡出让位 |
 
+平板（pad）尺寸档：收起圆钮 44px、Dock 条目 72×56（文字 11.5px、Dock 高 70px）、抽屉 400px、圆角 26px；抽屉展开时收起态圆钮隐藏，关闭后恢复。
+
+收起圆钮默认停靠**左侧**（left 16/20、top 180/300），可拖动并吸附安全区。
+
 Dock 分隔用 1px `rgba(255,255,255,.18)` 竖线。危险项用 `#FFB3AB`，hover 淡红底。
+
+**Dock 项数降级说明（Android 落地）**：设计 demo 的 8 项里「截图」「结束」在基线 `SessionToolbar.Actions` 中没有任何对应会话能力，本轮**不实现、不造假的动作**（demo-only，待补对应能力后再加）；「分隔线」不计为独立项，仅随 Dock 项数/分组出现（当前 6 项不插入）。Android 实现保持 6 项：触控板 / 键鼠直通 / 键盘 / 静音 / 性能 / 更多。
 
 ### 6.2 二级菜单（参数）
 
@@ -377,13 +447,59 @@ Dock 分隔用 1px `rgba(255,255,255,.18)` 竖线。危险项用 `#FFB3AB`，hov
 | 虚拟键位 | 编辑键位 / 方案 + 虚拟键位状态 |
 | 视角移动 | 线性灵敏度滑块 1–100（默认 50）+ 按住鼠标键四选一（无/左/右/中）+ 视角状态；说明行「视角灵敏度同时用于虚拟键位拖动转视角」 |
 
-- 滑块规范：轨道高 4px、随行高 ≥44px；进展色取玻璃内的 `water.4` / 激活色一类，拇指取玻璃文字白；
+- 滑块规范：轨道高 4px、随行高 ≥44px；槽取玻璃轨道 18% 白、已填充段取 `water.2`（深色视频上可见，
+  不再用深青 `water.4/accent`），拇指纯白；
   右侧等宽数值（tabular-nums）实时显示「50%」，拖动中即时写回；`aria-label` 写可读值
   「触控板灵敏度 50%」。
 - 灵敏度是连续值（触控板 0–100、视角 1–100），不再用三档 chip；旧三档（慢 / 标准 / 快）只作为
   迁移来源折算为 20 / 50 / 80，不参与手势计算。
 - 返回：参数页标题左侧「‹ 返回」回到主菜单（标题「会话工具」↔「参数」），不新开第二个 Dialog、
   不叠层；右上「×」始终关闭整个抽屉。
+- **开关不用文字。** 抽屉内所有开关都是「语义图标底片 + 名称 + 玻璃开关」行，开关状态由形状 /
+  颜色 / 动效表达（见 §6.3）；文字只保留名称与不可用短词标签，不写「· 开 / · 关」。读屏状态
+  写进 `contentDescription` / `stateDescription`，不靠可见文字补。
+
+### 6.3 状态表达（工具箱重做，取代 demo 的「开/关」文字）
+
+原则：状态与关系优先用**结构**（分组、层级、顺序）、**颜色**（语义 tone / 水色深浅）、**形状**
+（图标底片、3dp 状态条、近实心白只给单选面）、**动效**（状态过渡与入场）表达；**可见文字里不再
+出现「· 开 / · 关」或独立的开/关状态字**。`stream-toolbox.html` 里 `.gtile .s` 的「开/关」是旧
+表达，已被本节取代（demo 未同步处以本节为准）。
+
+1. **开关行的三级冗余编码**
+   - 图标底片（状态主载体）：关 = `GLASS_TILE` 14% 白底 + 1dp 22% 白描边 + `GLASS_TEXT` 图标；
+     开 = `WATER_5 #4C819A` 实底 + 纯白图标；切换 180ms `ofArgb`。
+   - 行首状态条：开 = 左侧 3dp `WATER_2 #C0DCE2` 圆角竖条，关 = 不显示；开态行底 +8% 白
+     （`0x14FFFFFF`）。
+   - 玻璃开关（affordance / 冗余）：手机 36×20 轨道、14dp 滑块、行程 16dp；平板 44×24、16dp、
+     18dp。关 = 18% 白轨道 + 1dp 22% 白描边 + 80% 白滑块；开 = `WATER_4 #6CA6BC` 轨道 + 纯白
+     滑块；180ms `cubic-bezier(.2,.7,.3,1)`。整行 44/48dp 才是命中目标，开关不单独抢点击。
+   - 名称：开 92% 白 + 500 字重，关 80% 白；开关态不把名称翻成深色（玻璃深底上白字才可读）。
+   - **近实心白（`GLASS_ACTIVE_FILL` 90% 白 + `GLASS_ACTIVE_INK` 深字）只用于单选面**：Dock
+     激活项、互斥分段 / 单选 chip、实心主按钮；**不**用于可同时开启的多个开关，否则多个白块
+     叠成「白墙」，层级消失。
+2. **状态行 = 有效值，不是开关复述（`.gstat`）**
+   - 28dp 高 / 圆角 10 / 玻璃内再压 10% 暗衬（浅色语义文字在深色与纯白两种视频上都立住）；6dp 语义点 + 12sp 同色文字。玻璃深底上的语义前景：
+     OK `#8FE3CB`、WARN `#F2C878`、DANGER `#FFB3AB`、INFO `#B9E4EC`、IDLE 52% 白；
+     点外 1dp 20% 白光圈（纯白画面勾边）。
+   - 只写生效链路 / 有效值：`相对指针`、`默认触控 · 原生触摸`、`默认方案 · 15 键`、
+     `全屏滑动转视角`、`键盘 1 · 鼠标 1`、`拖动锁定`。开关能表达的状态行不重复；关态 / 无信息
+     时整行隐藏（同时清空文字，避免读屏幽灵节点）。
+   - 外部来源文案若带「开/关」字面量，写入前统一改写（已开启→已启用、关闭→停用、
+     ` · 开/关` 去尾、残留单字替换），保证可见文案零开/关字。
+3. **不可用 / 未连接**：整行 alpha 0.36 + 阻断命中 + 行尾短词标签（`不可用` / `未连接` /
+   `未授权`），不只靠颜色；开关停在关位；读屏描述「名称，不可用」。
+4. **动效**：抽屉入场 240ms `translateX(100% + 24dp)` + alpha；Dock 入场 240ms `translateY`
+   + alpha，抽屉打开时下移淡出让位；主菜单 ↔ 参数页 180ms 淡入 + 12dp 横向位移（同一 Dialog，
+   出页立即 GONE）；开关 180ms；图标底片 180ms；按压 scale 0.975–0.985 / 120ms；呼吸 1.6s
+   只给实时数据点（`.dot.live`）。系统动画缩放为 0 时全部直接落终态。
+5. **无障碍补偿**（删掉可见文字状态后必须仍被朗读）：开关行是单个可聚焦节点，
+   `contentDescription =「名称，已开启/已关闭/不可用」`，API 30+ 另写 `stateDescription`，
+   `AccessibilityDelegate` 声明 `className=android.widget.Switch` + `checkable/checked/enabled`
+   （沿用 `PocaUi.PocaSwitch` 模式）；纯图标按钮必须有 `contentDescription`；装饰图标不参与
+   无障碍；只有动作中的短句用 live region，每秒指标刷新不 announce。
+6. **尺寸档**：一份 `Metrics`（`smallestScreenWidthDp ≥ 600`）驱动同一布局代码——手机
+   38 / 52 / 348 / 圆角 24 / 行 44；平板 44 / 70 / 400 / 圆角 26 / 行 48，Dock 条目最小 72×56。
 
 ---
 
@@ -428,6 +544,15 @@ Dock 分隔用 1px `rgba(255,255,255,.18)` 竖线。危险项用 `#FFB3AB`，hov
 
 说明写进文档，不进界面。界面只留状态、来源与生效值（例：能力权限表的 `来源` / `生效` 两列）。
 
+### 9.1 设置项文案
+
+- **标题是名词短语**：`视频分辨率` `帧率` `码率` `摇杆死区` `显示屏幕控制按钮`。动词只出现在动作上（`重置屏幕按钮布局`）。
+- **不保留 Moonlight 的 summary。** 原生 Preference 的 `android:summary` 多为解释型（「高分辨率提升图像清晰度…」「如果启用，则将触控屏作为触控板使用」），统一删除；规则与原因写进本文件，不进界面。
+- **只保留操作后果**，且只在触发动作处：原生分辨率确认条「将以 2560×1600 串流，设备或网络不足时可能卡顿」、重置布局确认条「屏幕按钮将恢复默认大小与位置」、退出登录「退出将清除已保存的密码」。
+- **状态词补充**：`未解锁` `已解锁` `不支持` `实验性` `自动保存` `跟随系统` `已保存凭据`。
+- **数值一律带单位**：`20 Mbps` `7 %` `90 %` `60 fps`；空值写 `—`。
+
+
 ---
 
 ## 10. 无障碍
@@ -442,7 +567,63 @@ Dock 分隔用 1px `rgba(255,255,255,.18)` 竖线。危险项用 `#FFB3AB`，hov
 
 ## 11. 落地注意
 
-- 演示状态切换器（控制台右下「在线 / 启动中 / 离线 / 中继」）与 `index.html` 入口页**不属于产品 UI**，迁移时删除。
+- 演示状态切换器（控制台右下「在线 / 启动中 / 离线 / 中继」）、`pad-client.html` 的「视频画面 / 纯白画面」切换与 `index.html` 入口页**不属于产品 UI**，迁移时删除。
 - 数据为演示数据，未接被控端 daemon 的 `127.0.0.1:47800` API。
 - 现有实现为 React + Tailwind v4 + `iconoir-react`；本 spec 的令牌可直接映射为 Tailwind `@theme` 变量，图标精灵可替换为 `iconoir-react` 同名组件。
 - Android 主控端（`AccountActivity` / `SessionToolbar` / `AdminPanelActivity`）先对齐颜色与状态语义，再逐步替换控件圆角与栅格。
+- **串流设置替换路径。** `stream-settings.html` 对应 `client-android/.../preferences/StreamSettings`（`PreferenceFragment` + `res/xml/preferences.xml`）。落地时保留 `PreferenceConfiguration` 的 key 与全部运行时剔除逻辑（按设备能力删分辨率 / 帧率项、HDR 按显示能力、无触屏隐藏屏幕按钮分类、无震动隐藏震动项、无 USB host 隐藏驱动项），只替换视图层：`PreferenceCategory` → 分类 subnav，`ListPreference` → `.seg`（≤5 项）或 `.opt` + `.optlist`（长列表），`CheckBoxPreference` → `.switch-row`，`SeekBarPreference` → `.slider-row`，`android:dependency` → `.dep`。key ↔ 控件映射见 §12。
+- 平板与手机共用同一套控件与令牌，差异只在容器（§4.5）；不要为平板另写一套组件。
+- 新增组件（`.opt` / `.optlist` / `.slider-row` / `.dep` / `.is-off` / `.touch` / `.settings`）已进 `tokens.css`，与既有组件同源；`client-login.html` 里同名的页面级样式是历史副本，迁移时以 `tokens.css` 为准。
+
+---
+
+## 12. 串流设置信息架构与控件映射
+
+8 分类 41 项，与 `res/xml/preferences.xml` 一一对应。分类顺序按使用频率：画面 / 音频 / 手柄 / 输入 / 屏幕按钮 / 被控端 / 界面 / 高级。
+
+| 分类 | 项 | preference key | 控件 | 依赖 / 备注 |
+|---|---|---|---|---|
+| 画面 | 视频分辨率 | `list_resolution` | `.opt` + `.optlist` | 含运行时追加的原生 / 原生全屏项；选原生项弹确认条 |
+| 画面 | 视频帧数 | `list_fps` | `.seg` | 90 / 120 需 `checkbox_unlock_fps`，未解锁时 `aria-disabled` + `未解锁` 标签 |
+| 画面 | 视频码率 | `seekbar_bitrate_kbps` | `.slider-row` | 0.5–150 Mbps，步进 0.5；改分辨率 / 帧率时按默认码率重置 |
+| 画面 | 视频帧速调节 | `frame_pacing` | `.seg` | 延迟 / 平衡 / 限帧 / 流畅 |
+| 画面 | 将画面拉伸至全屏 | `checkbox_stretch_video` | `.switch-row` | — |
+| 音频 | 环绕声设置 | `list_audio_config` | `.seg` | 立体声 / 5.1 / 7.1 |
+| 音频 | 系统均衡器 | `checkbox_enable_audiofx` | `.switch-row` | — |
+| 手柄 | 摇杆死区 | `seekbar_deadzone` | `.slider-row` | 0–20 % |
+| 手柄 | 自动检测手柄 | `checkbox_multi_controller` | `.switch-row` | — |
+| 手柄 | Xbox 360 / One 手柄驱动 | `checkbox_usb_driver` | `.switch-row` | 无 USB host 时整项移除 |
+| 手柄 | 覆盖安卓手柄支持 | `checkbox_usb_bind_all` | `.switch-row`（`.dep`） | 依赖 `checkbox_usb_driver` |
+| 手柄 | 通过手柄模拟鼠标 | `checkbox_mouse_emulation` | `.switch-row` | — |
+| 手柄 | 使用摇杆控制鼠标移动 | `analog_scrolling` | `.seg`（`.dep`） | 依赖 `checkbox_mouse_emulation`；无 / 左摇杆 / 右摇杆 |
+| 手柄 | 用设备震动模拟游戏震动 | `checkbox_vibrate_fallback` | `.switch-row` | 设备无震动时整项移除 |
+| 手柄 | 模拟震动强度 | `seekbar_vibrate_fallback_strength` | `.slider-row`（`.dep`） | 依赖 `checkbox_vibrate_fallback`；0–200 % |
+| 手柄 | 反转技能键 | `checkbox_flip_face_buttons` | `.switch-row` | — |
+| 手柄 | 始终使用触摸板控制鼠标 | `checkbox_gamepad_touchpad_as_mouse` | `.switch-row` | — |
+| 手柄 | 允许使用手柄的运动传感器 | `checkbox_gamepad_motion_sensors` | `.switch-row` | Android 12 以下移除 |
+| 手柄 | 模拟手柄运动传感器 | `checkbox_gamepad_motion_fallback` | `.switch-row` | 无陀螺 / 加速度计时移除 |
+| 输入 | 将触控屏作为触控板使用 | `checkbox_touchscreen_trackpad` | `.switch-row` | — |
+| 输入 | 启用前进后退鼠标键 | `checkbox_mouse_nav_buttons` | `.switch-row` | — |
+| 输入 | 适合远程桌面的鼠标模式 | `checkbox_absolute_mouse_mode` | `.switch-row` | Android 8 以下与 SHIELD 设备移除 |
+| 屏幕按钮 | 显示屏幕控制按钮 | `checkbox_show_onscreen_controls` | `.switch-row` | 无触屏设备移除整个分类 |
+| 屏幕按钮 | 启用震动 | `checkbox_vibrate_osc` | `.switch-row`（`.dep`） | 依赖 `checkbox_show_onscreen_controls` |
+| 屏幕按钮 | 只显示 L3 和 R3 | `checkbox_only_show_L3R3` | `.switch-row`（`.dep`） | 同上 |
+| 屏幕按钮 | 显示导航键 | `checkbox_show_guide_button` | `.switch-row`（`.dep`） | 同上 |
+| 屏幕按钮 | 透明度 | `seekbar_osc_opacity` | `.slider-row`（`.dep`） | 同上；0–100 % |
+| 屏幕按钮 | 重置屏幕按钮布局 | `ConfirmDeleteOscPreference` | `.opt` + `.confirm.danger` | 只写操作后果 |
+| 被控端 | 优化游戏设置 | `checkbox_enable_sops` | `.switch-row` | — |
+| 被控端 | 在电脑上播放声音 | `checkbox_host_audio` | `.switch-row` | — |
+| 界面 | 画中画观察模式 | `checkbox_enable_pip` | `.switch-row` | Android 8 以下 / 无 PiP 能力 / Fire OS 移除 |
+| 界面 | 语言 | `list_languages` | `.opt` + `.optlist` | 26 项，超出部分用 `+N` 披露；切换语言后重启主控页 |
+| 界面 | 使用小图标 | `checkbox_small_icon_mode` | `.switch-row` | — |
+| 高级 | 解锁所有可用帧数 | `checkbox_unlock_fps` | `.switch-row` | 开启后 90 / 120 帧可选；变更后重载设置页 |
+| 高级 | 允许降低刷新率 | `checkbox_reduce_refresh_rate` | `.switch-row` | — |
+| 高级 | 禁用错误提示 | `checkbox_disable_warnings` | `.switch-row` | — |
+| 高级 | 编解码器 | `video_format` | `.seg` | 自动 / AV1 / HEVC / H.264 |
+| 高级 | 启用 HDR | `checkbox_enable_hdr` | `.switch-row` + `不支持` | 显示不支持 HDR10 或 Android 7 以下时走 `.is-off` |
+| 高级 | 强制完全动态范围 | `checkbox_full_range` | `.switch-row` + `实验性` | — |
+| 高级 | 启用性能信息 | `checkbox_enable_perf_overlay` | `.switch-row` | — |
+| 高级 | 串流完毕显示延迟信息 | `checkbox_enable_post_stream_toast` | `.switch-row` | — |
+
+**分类内卡片分组**（每行 span 之和为 12）：画面 = 分辨率 / 帧率（c7）+ 码率 / 帧速 / 拉伸（c5）；音频 = 环绕声（c6）+ 音效（c6）；手柄 = 摇杆与驱动 / 鼠标模拟 / 震动 / 按键与传感器（各 c6）；输入 = 触控（c6）+ 远程桌面（c6）；屏幕按钮 = 控制按钮（c7）+ 布局（c5）；被控端 = 游戏（c6）+ 声音（c6）；界面 = 语言（c7）+ 显示（c5）；高级 = 帧率与提示（c6）+ 编码（c6）+ 信息（c12）。
+

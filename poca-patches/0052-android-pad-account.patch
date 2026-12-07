@@ -1,0 +1,2384 @@
+diff --git a/app/src/main/java/com/limelight/poca/AccountActivity.java b/app/src/main/java/com/limelight/poca/AccountActivity.java
+index d4a0fda..cc53306 100644
+--- a/app/src/main/java/com/limelight/poca/AccountActivity.java
++++ b/app/src/main/java/com/limelight/poca/AccountActivity.java
+@@ -1,19 +1,33 @@
+ package com.limelight.poca;
+ 
++import com.limelight.BuildConfig;
+ import com.limelight.R;
+-import com.limelight.preferences.StreamSettings;
++import com.limelight.preferences.PreferenceConfiguration;
+ 
+ import android.app.Activity;
+ import android.app.AlertDialog;
+ import android.content.Intent;
+ import android.content.SharedPreferences;
++import android.content.res.Configuration;
++import android.graphics.Canvas;
++import android.graphics.ColorFilter;
++import android.graphics.LinearGradient;
++import android.graphics.Paint;
++import android.graphics.PixelFormat;
++import android.graphics.RectF;
++import android.graphics.Shader;
++import android.graphics.drawable.Drawable;
+ import android.graphics.drawable.GradientDrawable;
++import android.net.Uri;
+ import android.os.Bundle;
++import android.os.Build;
+ import android.os.SystemClock;
+ import android.text.InputType;
+ import android.text.TextUtils;
++import android.util.DisplayMetrics;
+ import android.view.Gravity;
+ import android.view.View;
++import android.view.ViewGroup;
+ import android.widget.Button;
+ import android.widget.EditText;
+ import android.widget.FrameLayout;
+@@ -21,8 +35,10 @@ import android.widget.HorizontalScrollView;
+ import android.widget.ImageView;
+ import android.widget.LinearLayout;
+ import android.widget.ScrollView;
++import android.widget.Space;
+ import android.widget.TextView;
+ 
++import org.json.JSONArray;
+ import org.json.JSONObject;
+ 
+ import java.io.IOException;
+@@ -35,17 +51,51 @@ import java.util.concurrent.Executors;
+ import java.util.concurrent.Future;
+ 
+ /**
+- * 主控端入口，对齐 design/bento/client-login.html 的手机 A（登录）与手机 B（设备列表）。
+- * 未登录 = hero（字标 + 吉祥物）+ 登录卡；已登录 = 账号标题行 + 设备卡 + 管理身份卡 + 动作条。
+- * 网络、会话、管理员角色探测与忙碌锁逻辑保持 v1 行为不变。
++ * 主控端入口。手机（&lt;600dp）保持 client-login.html 的原单列登录 + 设备列表 + 动作条；
++ * 平板（PadShell.isPad）改为 pad-client.html 的结构：横屏登录两栏、rail 208dp + 顶栏 52dp、
++ * 设备/账号两条本地路由 + 12 列 bento（竖屏每卡通栏）。
++ *
++ * <p>网络、会话、管理员角色探测与忙碌锁逻辑保持 v1 行为不变：视图层按 {@link PadShell#isPad}
++ * 分派，登录（{@link #login}）/设备列表（{@link #devices}）接缝、{@link #run} 的 busy+401→
++ * sessionExpired、{@link #checkRole} 的取消与身份一致性判定、openingStream 防重入、
++ * {@link PocaLoginVault} 行为都没有改动。
+  */
+ public class AccountActivity extends Activity {
+     /** design 的 .dev .nm：14px medium ink。 */
+     private static final float DEVICE_NAME_SP = 14f;
+-    /** hero 宽度 = 屏宽 × 0.618（design 的 61.8%）。 */
++    /** hero 宽度 = 容器宽 × 0.618（design 的 61.8%）。 */
+     private static final float HERO_WIDTH_RATIO = 0.618f;
+-    /** 设备卡整体不可用时的透明度（design 的 .dev[data-off="true"]）。 */
++    /** 手机：设备卡整体不可用时的透明度（design 的 .dev[data-off="true"]）。 */
+     private static final float DEVICE_OFF_ALPHA = 0.62f;
++    /** 平板：design .dev[data-off="true"] 的 0.6 透明度。 */
++    private static final float PAD_DEVICE_OFF_ALPHA = 0.6f;
++
++    /** 当前页面：登录页 / 设备主界面（旋转重建与 onStart 判定用；原先没有页面枚举）。 */
++    private static final int SCREEN_LOGIN = 0;
++    private static final int SCREEN_DIRECTORY = 1;
++
++    /** 管理员身份探测状态。 */
++    private static final int ROLE_UNKNOWN = 0;
++    private static final int ROLE_ADMIN = 1;
++    private static final int ROLE_UNCONFIRMED = 2;
++    private static final int ROLE_NONE = 3;
++
++    /** 平板竖屏登录页内容最大宽。 */
++    private static final int PAD_LOGIN_MAX_W = 520;
++    /** 登录主按钮高度（design .btn.primary.block h48，页面级字面量）。 */
++    private static final int PAD_LOGIN_BTN_H = 48;
++    /** 密码显示切换按钮 44×44（触控目标 ≥44dp）。 */
++    private static final int PAD_EYE_BTN = 44;
++    /** 设备行 glyph 42×42、r12（design .dev .glyph）。 */
++    private static final int PAD_GLYPH = 42;
++    /** 账号服务卡渐变方向（design 118°）与中间色标（44%）。 */
++    private static final float PAD_GRAD_ANGLE = 118f;
++    private static final float[] PAD_GRAD_STOPS = {0f, 0.44f, 1f};
++
++    // 测试与调试定位用的标签（AccountPadTest 依赖这些值）。
++    static final String TAG_BENTO_ROW = "bento-row";
++    static final String TAG_DEVICE_ROW = "device-row";
++    static final String TAG_DEVICE_SEG = "device-seg";
+ 
+     private final ExecutorService worker = Executors.newSingleThreadExecutor();
+     // An optional role lookup must not block the directory, refresh, or stream actions.
+@@ -67,12 +117,92 @@ public class AccountActivity extends Activity {
+     private boolean reloginTried;
+     /** 登录页的密码输入框；登录成功/切换页面时清空，避免明文留在视图里。 */
+     private EditText passwordField;
++    /** 登录页的服务地址/账号输入框（旋转重建时保留已填内容）。 */
++    private EditText serverField, userField;
++    /** 登录页两个开关（tag 仍为 remember / auto-login，AccountLoginRememberTest 依赖）。 */
++    private PocaUi.PocaSwitch rememberSwitch, autoSwitch;
++
++    // ================= 页面状态 =================
++
++    private int screen = SCREEN_LOGIN;
++    /** 平板主壳；手机为 null。 */
++    private PadShell.Frame padFrame;
++    /** 平板当前本地路由（设备 / 账号）。 */
++    private int padRoute = PadShell.ROUTE_DEVICES;
++    /** rail badge 与账号卡的设备在线统计（来自最近一次设备列表）。 */
++    private JSONArray lastRows;
++    private int lastOnline, lastTotal;
++    /** 设备卡的本地筛选：0 = 全部，1 = 在线。 */
++    private int deviceFilter;
++    private int roleState = ROLE_UNKNOWN;
++    /** 登录响应里的管理员提示（null = 未知，需要再探测 /api/me）。 */
++    private Boolean adminHint;
++    /** 最近一次「测试服务」耗时（ms）与服务端版本；-1 / null 表示尚未探测。 */
++    private long probeMs = -1;
++    private String probeVersion;
++    /** 状态条内容（重建页面时恢复，不新造解释句）。 */
++    private String lastStatusMessage = "—";
++    private int lastStatusTone = PocaTokens.TONE_IDLE;
++    /** 旋转重建登录页时暂存用户已填内容与开关状态。 */
++    private String draftServer, draftUser, draftPassword;
++    private Boolean draftRemember, draftAuto;
++    /** 上一次布局方向与宽度，用来忽略键盘/字体缩放等非布局配置变化。 */
++    private int lastOrientation = Configuration.ORIENTATION_UNDEFINED;
++    private int lastWidthDp = -1;
+ 
+     @Override public void onCreate(Bundle state) {
+         super.onCreate(state);
+         account = getSharedPreferences("poca_account", MODE_PRIVATE);
+         PocaTokens.applyLightSystemBars(this);
++        Configuration config = getResources().getConfiguration();
++        lastOrientation = config.orientation;
++        lastWidthDp = config.screenWidthDp;
++        // 平板可从管理页等入口带 EXTRA_ROUTE 直接落到账号/设备路由；手机忽略该 extra。
++        if (PadShell.isPad(this) && getIntent() != null) {
++            padRoute = normalizePadRoute(getIntent().getIntExtra(
++                    PadShell.EXTRA_ROUTE, PadShell.ROUTE_DEVICES));
++        }
+     }
++
++    /** 只有「设备 / 账号」是 AccountActivity 内的本地内容路由，其它值回落设备路由。 */
++    private static int normalizePadRoute(int route) {
++        return route == PadShell.ROUTE_ACCOUNT ? PadShell.ROUTE_ACCOUNT : PadShell.ROUTE_DEVICES;
++    }
++
++    @Override protected void onNewIntent(Intent intent) {
++        super.onNewIntent(intent);
++        if (intent == null) return;
++        setIntent(intent);
++        if (!PadShell.isPad(this)) return;
++        padRoute = normalizePadRoute(intent.getIntExtra(PadShell.EXTRA_ROUTE, PadShell.ROUTE_DEVICES));
++        if (padFrame != null) {
++            padFrame.setActiveRoute(padRoute);
++            updatePadCrumb();
++            renderPadRoute();
++        }
++    }
++
++    /**
++     * manifest 的 configChanges 吞掉了旋转/尺寸变化（全仓既有行为），所以平板横竖屏切换不会重建
++     * Activity。这里在真正的布局变化（方向或宽度）时按当前模式重建页面：登录页保留已填内容与
++     * 开关状态，主界面用缓存数据重排而不重新请求网络。键盘/字体缩放等变化忽略，避免打断输入。
++     */
++    @Override public void onConfigurationChanged(Configuration newConfig) {
++        super.onConfigurationChanged(newConfig);
++        if (newConfig == null) return;
++        boolean layoutChanged = newConfig.orientation != lastOrientation
++                || newConfig.screenWidthDp != lastWidthDp;
++        lastOrientation = newConfig.orientation;
++        lastWidthDp = newConfig.screenWidthDp;
++        if (!layoutChanged) return;
++        if (screen == SCREEN_DIRECTORY && account.contains("bearer")) {
++            rebuildDirectory();
++        } else {
++            captureLoginDraft();
++            loginForm();
++        }
++    }
++
+     @Override protected void onStart() {
+         super.onStart();
+         openingStream = false;
+@@ -92,7 +222,9 @@ public class AccountActivity extends Activity {
+ 
+     private int dp(float value) { return PocaTokens.px(this, value); }
+ 
+-    // ================= 页面骨架 =================
++    private boolean pad() { return PadShell.isPad(this); }
++
++    // ================= 页面骨架（手机） =================
+ 
+     /** ScrollView 页面：canvas 底、16dp 左右内边距；切换页面时清空上一页引用并取消角色探测。 */
+     private void page() {
+@@ -152,9 +284,11 @@ public class AccountActivity extends Activity {
+     }
+ 
+     private void setStatus(String message, int tone) {
++        lastStatusMessage = message == null ? "—" : message;
++        lastStatusTone = tone;
+         if (statusText == null || statusLine == null) return;
+         statusLine.setVisibility(View.VISIBLE);
+-        statusText.setText(message == null ? "—" : message);
++        statusText.setText(lastStatusMessage);
+         statusText.setTextColor(statusInk(tone));
+         paintStatusDot(tone);
+     }
+@@ -217,11 +351,89 @@ public class AccountActivity extends Activity {
+         }
+     }
+ 
++    // ---------- 设备状态判定（与 pad-admin 一致） ----------
++
++    /** 未授权且没有显式撤销标记 → 待审批（server 现状只有 approved bool）。 */
++    private static boolean devicePending(JSONObject device) {
++        return !device.optBoolean("approved") && !deviceExplicitlyRevoked(device);
++    }
++
++    /** 有显式撤销字段（revoked / revoked_at）才算「已撤销」；当前 server 不返回该字段。 */
++    private static boolean deviceExplicitlyRevoked(JSONObject device) {
++        return device.optBoolean("revoked") || (device.has("revoked_at") && !device.isNull("revoked_at"));
++    }
++
++    /** 设备状态短词：待审批 / 已撤销 / 在线 / 需更新被控端 / 离线。 */
++    private static String deviceStateText(JSONObject device, boolean online, boolean supported) {
++        if (devicePending(device)) return "待审批";
++        if (deviceExplicitlyRevoked(device)) return "已撤销";
++        if (!online) return "离线";
++        return supported ? "在线" : "需更新被控端";
++    }
++
++    /** 与状态短词同源的语义色：待审批 warn、已撤销 danger，设备行 glyph/状态点同步。 */
++    private static int deviceTone(JSONObject device, boolean online, boolean supported) {
++        if (devicePending(device)) return PocaTokens.TONE_WARN;
++        if (deviceExplicitlyRevoked(device)) return PocaTokens.TONE_DANGER;
++        if (!online) return PocaTokens.TONE_IDLE;
++        return supported ? PocaTokens.TONE_OK : PocaTokens.TONE_WARN;
++    }
++
++    /** 平板小按钮（36dp 高、12sp）：design .btn.sm；可带 16dp 图标。 */
++    private Button smallButton(String label, String iconName, int variant) {
++        Button b = PocaUi.btn(this, label, variant);
++        b.setTextSize(PocaTokens.TYPE_CAPTION);
++        b.setMinHeight(dp(36));
++        b.setMinimumHeight(dp(36));
++        b.setPadding(dp(PocaTokens.SPACE_3), 0, dp(PocaTokens.SPACE_3), 0);
++        if (iconName != null) {
++            int ink = variant == PocaTokens.DANGER ? PocaTokens.SIGNAL_DANGER : PocaTokens.TEXT_PRIMARY;
++            ScaledIcon icon = new ScaledIcon(PocaUi.icon(this, iconName, ink), dp(16));
++            b.setCompoundDrawablesWithIntrinsicBounds(icon, null, null, null);
++            b.setCompoundDrawablePadding(dp(6));
++        }
++        return b;
++    }
++
++    /** 40×40 纯图标按钮（contentDescription 必填）；用于密码显示切换。 */
++    private FrameLayout iconButton(String iconName, String description) {
++        FrameLayout button = new FrameLayout(this);
++        button.setBackground(PocaTokens.ripple(this,
++                PocaTokens.fill(this, 0x00000000, PocaTokens.RADIUS_CONTROL),
++                PocaUi.colorAlpha(PocaTokens.ACCENT, 0.12f)));
++        button.setClickable(true);
++        button.setFocusable(true);
++        button.setContentDescription(description);
++        ImageView icon = PocaUi.iconView(this, iconName, 20, PocaTokens.TEXT_SECONDARY);
++        icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
++        button.addView(icon, new FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER));
++        return button;
++    }
++
+     // ================= 登录页 =================
+ 
+-    private void hero() {
+-        LinearLayout wrap = PocaUi.column(this);
+-        wrap.setGravity(Gravity.CENTER_HORIZONTAL);
++    /** 登录页入口：手机保持原单列布局，平板按宽/竖屏分派。 */
++    private void loginForm() {
++        managing = false;
++        if (pad()) {
++            padLogin();
++        } else {
++            phoneLogin();
++        }
++        setStatus(lastStatusMessage, lastStatusTone);
++    }
++
++    private ImageView artwork(int drawable, String description) {
++        ImageView view = new ImageView(this);
++        view.setImageResource(drawable);
++        view.setAdjustViewBounds(true);
++        view.setScaleType(ImageView.ScaleType.FIT_CENTER);
++        view.setContentDescription(description);
++        return view;
++    }
++
++    /** 品牌图组：字标 + 吉祥物（图片即标题，不写字）。 */
++    private LinearLayout heroArtwork() {
+         LinearLayout art = PocaUi.column(this);
+         art.setGravity(Gravity.CENTER_HORIZONTAL);
+         art.setPadding(0, dp(14), 0, dp(6));
+@@ -234,41 +446,103 @@ public class AccountActivity extends Activity {
+                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+         mascotLp.topMargin = dp(PocaTokens.SPACE_3);
+         art.addView(mascot, mascotLp);
++        return art;
++    }
++
++    /** 手机登录页品牌区：hero 宽 = 屏宽 × 0.618（保持 v1 语义）。 */
++    private void hero() {
++        LinearLayout wrap = PocaUi.column(this);
++        wrap.setGravity(Gravity.CENTER_HORIZONTAL);
+         int width = Math.round(getResources().getDisplayMetrics().widthPixels * HERO_WIDTH_RATIO);
+-        wrap.addView(art, new LinearLayout.LayoutParams(width, LinearLayout.LayoutParams.WRAP_CONTENT));
++        wrap.addView(heroArtwork(), new LinearLayout.LayoutParams(width, LinearLayout.LayoutParams.WRAP_CONTENT));
+         PocaUi.add(box, wrap, 0);
+     }
+ 
+-    private ImageView artwork(int drawable, String description) {
+-        ImageView view = new ImageView(this);
+-        view.setImageResource(drawable);
+-        view.setAdjustViewBounds(true);
+-        view.setScaleType(ImageView.ScaleType.FIT_CENTER);
+-        view.setContentDescription(description);
+-        return view;
++    // ---------- 登录表单公共件 ----------
++
++    private String savedPassword() {
++        // 记住过密码就直接填回来；解不开（换机/清数据）时按没保存处理，不弹错。
++        return PocaLoginVault.rememberSupported() ? PocaLoginVault.password(this) : null;
+     }
+ 
+-    private void loginForm() {
+-        managing = false;
+-        page();
+-        hero();
+-        LinearLayout card = PocaUi.card(this);
++    private EditText loginServiceField(LinearLayout card) {
+         EditText server = field(card, "服务地址",
+-                account.getString("server", PocaClient.DEFAULT_SERVICE),
++                draftServer != null ? draftServer : account.getString("server", PocaClient.DEFAULT_SERVICE),
+                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+         server.setHint("https://…");
+-        EditText user = field(card, "账号", account.getString("user", ""),
++        serverField = server;
++        return server;
++    }
++
++    private EditText loginUserField(LinearLayout card) {
++        EditText user = field(card, "账号",
++                draftUser != null ? draftUser : account.getString("user", ""),
+                 InputType.TYPE_CLASS_TEXT);
+-        // 记住过密码就直接填回来；解不开（换机/清数据）时按没保存处理，不弹错。
+-        String savedPassword = PocaLoginVault.rememberSupported() ? PocaLoginVault.password(this) : null;
+-        EditText password = field(card, "密码", savedPassword == null ? "" : savedPassword,
++        userField = user;
++        return user;
++    }
++
++    private EditText loginPasswordField(LinearLayout card) {
++        String saved = draftPassword != null ? draftPassword : savedPassword();
++        EditText password = field(card, "密码", saved == null ? "" : saved,
+                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+         password.setSaveEnabled(false);
+         passwordField = password;
++        return password;
++    }
++
++    /** 平板密码框：输入 + 右侧 eye/eyeOff 显示切换（40×40，aria 显示密码/隐藏密码）。 */
++    private EditText padPasswordField(LinearLayout card) {
++        LinearLayout group = PocaUi.column(this);
++        TextView caption = PocaUi.caption(this, "密码");
++        group.addView(caption, new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
++        EditText input = new EditText(this);
++        input.setSingleLine(true);
++        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
++        String saved = draftPassword != null ? draftPassword : savedPassword();
++        input.setText(saved == null ? "" : saved);
++        input.setSaveEnabled(false);
++        PocaTokens.input(input);
++        input.setId(View.generateViewId());
++        caption.setLabelFor(input.getId());
++
++        final FrameLayout eye = iconButton(PocaIcons.EYE, getString(R.string.pad_account_show_password));
++        final ImageView eyeIcon = (ImageView) ((ViewGroup) eye).getChildAt(0);
++        final boolean[] hidden = {true};
++        eye.setOnClickListener(v -> {
++            hidden[0] = !hidden[0];
++            input.setInputType(InputType.TYPE_CLASS_TEXT | (hidden[0]
++                    ? InputType.TYPE_TEXT_VARIATION_PASSWORD
++                    : InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD));
++            input.setSelection(input.getText().length());
++            PocaUi.iconInto(eyeIcon, this, hidden[0] ? PocaIcons.EYE : PocaIcons.EYE_OFF,
++                    20, PocaTokens.TEXT_SECONDARY);
++            eye.setContentDescription(getString(hidden[0]
++                    ? R.string.pad_account_show_password : R.string.pad_account_hide_password));
++        });
+ 
++        LinearLayout row = PocaUi.row(this);
++        row.addView(input, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
++        LinearLayout.LayoutParams eyeLp = new LinearLayout.LayoutParams(dp(PAD_EYE_BTN), dp(PAD_EYE_BTN));
++        eyeLp.leftMargin = dp(PocaTokens.SPACE_2);
++        row.addView(eye, eyeLp);
++        LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++        rowLp.topMargin = dp(5);
++        group.addView(row, rowLp);
++        PocaUi.add(card, group, card.getChildCount() == 0 ? 0 : PocaTokens.SPACE_3);
++        passwordField = input;
++        return input;
++    }
++
++    /** 创建 remember/auto 两个开关（tag、初始值处理不可用态）；行由 addLoginSwitchRows 追加。 */
++    private void createLoginSwitches() {
+         final boolean canRemember = PocaLoginVault.rememberSupported();
+-        final PocaUi.PocaSwitch rememberSwitch = new PocaUi.PocaSwitch(this, PocaLoginVault.rememberSelected(this));
+-        final PocaUi.PocaSwitch autoSwitch = new PocaUi.PocaSwitch(this, PocaLoginVault.autoLoginSelected(this));
++        boolean rememberOn = draftRemember != null ? draftRemember : PocaLoginVault.rememberSelected(this);
++        boolean autoOn = draftAuto != null ? draftAuto : PocaLoginVault.autoLoginSelected(this);
++        rememberSwitch = new PocaUi.PocaSwitch(this, rememberOn);
++        autoSwitch = new PocaUi.PocaSwitch(this, autoOn);
+         // 标签只给 UI 自测与无障碍定位用（界面不显示）。
+         rememberSwitch.setTag("remember");
+         autoSwitch.setTag("auto-login");
+@@ -278,36 +552,53 @@ public class AccountActivity extends Activity {
+             rememberSwitch.setAlpha(0.4f);
+             autoSwitch.setAlpha(0.4f);
+         }
++    }
++
++    /**
++     * 记住密码 / 自动登录：自动登录依赖记住密码，关掉一个就连带关掉另一个。
++     * dimRows = true 时把整行降透明（平板登录卡按 spec 整行禁用观感）。
++     */
++    private void addLoginSwitchRows(LinearLayout card, boolean dimRows) {
++        LinearLayout rememberRow = PocaUi.switchRow(this, "记住密码", rememberSwitch, checked -> {
++            PocaLoginVault.setRemember(this, checked);
++            if (!checked) autoSwitch.setChecked(false);
++        });
++        card.addView(rememberRow, new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
++        LinearLayout autoRow = PocaUi.switchRow(this, "自动登录", autoSwitch, checked -> {
++            if (checked) rememberSwitch.setChecked(true);
++            PocaLoginVault.setAutoLogin(this, checked);
++        });
++        PocaUi.add(card, autoRow, PocaTokens.SPACE_1);
++        if (dimRows && !PocaLoginVault.rememberSupported()) {
++            rememberRow.setAlpha(0.4f);
++            autoRow.setAlpha(0.4f);
++        }
++    }
+ 
++    private Button loginButton(final EditText server, final EditText user, final EditText password) {
+         Button login = PocaUi.btn(this, "登录", PocaTokens.PRIMARY);
+-        LinearLayout.LayoutParams loginLp = new LinearLayout.LayoutParams(
+-                LinearLayout.LayoutParams.MATCH_PARENT, dp(46));
+-        loginLp.topMargin = dp(PocaTokens.SPACE_1);
+-        card.addView(login, loginLp);
+         login.setOnClickListener(v -> {
+             if (busy) return;
+             submitLogin(server.getText().toString().trim(), user.getText().toString().trim(),
+                     password.getText().toString(), rememberSwitch.isChecked(), "正在登录…");
+         });
++        return login;
++    }
+ 
+-        // 记住密码 / 自动登录：自动登录依赖记住密码，关掉一个就连带关掉另一个。
+-        card.addView(PocaUi.switchRow(this, "记住密码", rememberSwitch, checked -> {
+-            PocaLoginVault.setRemember(this, checked);
+-            if (!checked) autoSwitch.setChecked(false);
+-        }));
+-        PocaUi.add(card, PocaUi.switchRow(this, "自动登录", autoSwitch, checked -> {
+-            if (checked) rememberSwitch.setChecked(true);
+-            PocaLoginVault.setAutoLogin(this, checked);
+-        }), PocaTokens.SPACE_1);
+-
++    /** 公网 IPv4 / 测试服务 两个次级动作（平板带 globe/bolt 图标，手机保持无图标）。 */
++    private LinearLayout quickActions(final EditText server, final EditText password, boolean withIcons) {
+         LinearLayout quick = PocaUi.row(this);
+         Button ipv4 = secondaryChip("公网 IPv4");
+         Button probe = secondaryChip("测试服务");
+-        quick.addView(ipv4, new LinearLayout.LayoutParams(0, dp(44), 1f));
+-        LinearLayout.LayoutParams probeLp = new LinearLayout.LayoutParams(0, dp(44), 1f);
++        if (withIcons) {
++            padChipIcon(ipv4, PocaIcons.GLOBE);
++            padChipIcon(probe, PocaIcons.BOLT);
++        }
++        quick.addView(ipv4, new LinearLayout.LayoutParams(0, dp(withIcons ? 40 : 44), 1f));
++        LinearLayout.LayoutParams probeLp = new LinearLayout.LayoutParams(0, dp(withIcons ? 40 : 44), 1f);
+         probeLp.leftMargin = dp(PocaTokens.SPACE_2);
+         quick.addView(probe, probeLp);
+-        PocaUi.add(card, quick, PocaTokens.SPACE_3);
+         ipv4.setOnClickListener(v -> {
+             if (busy) return;
+             if (!PocaClient.PUBLIC_IPV4_SERVICE.equals(server.getText().toString().trim())) password.setText("");
+@@ -315,10 +606,159 @@ public class AccountActivity extends Activity {
+             setStatus("公网 IPv4", PocaTokens.TONE_INFO);
+         });
+         probe.setOnClickListener(v -> { if (!busy) testService(server.getText().toString().trim()); });
++        return quick;
++    }
++
++    private void padChipIcon(Button b, String iconName) {
++        ScaledIcon icon = new ScaledIcon(PocaUi.icon(this, iconName, PocaTokens.TEXT_SECONDARY), dp(16));
++        b.setCompoundDrawablesWithIntrinsicBounds(icon, null, null, null);
++        b.setCompoundDrawablePadding(dp(6));
++        b.setPadding(dp(PocaTokens.SPACE_3), 0, dp(PocaTokens.SPACE_3), 0);
++    }
++
++    // ---------- 手机登录页（保持 v1 单列结构） ----------
++
++    private void phoneLogin() {
++        screen = SCREEN_LOGIN;
++        padFrame = null;
++        managing = false;
++        page();
++        hero();
++        LinearLayout card = PocaUi.card(this);
++        EditText server = loginServiceField(card);
++        EditText user = loginUserField(card);
++        EditText password = loginPasswordField(card);
++
++        createLoginSwitches();
++        Button login = loginButton(server, user, password);
++        LinearLayout.LayoutParams loginLp = new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.MATCH_PARENT, dp(46));
++        loginLp.topMargin = dp(PocaTokens.SPACE_1);
++        card.addView(login, loginLp);
++
++        addLoginSwitchRows(card, false);
++
++        LinearLayout quick = quickActions(server, password, false);
++        PocaUi.add(card, quick, PocaTokens.SPACE_3);
+ 
+         PocaUi.add(card, statusRow(), PocaTokens.SPACE_3);
+-        setStatus("—", PocaTokens.TONE_IDLE);
+         PocaUi.add(box, card, PocaTokens.SPACE_3);
++        clearDraft();
++    }
++
++    // ---------- 平板登录页 ----------
++
++    private void padLogin() {
++        screen = SCREEN_LOGIN;
++        padFrame = null;
++        box = null; listBox = null; managementBox = null; headerTag = null;
++        statusLine = null; statusDot = null; statusText = null;
++        serverField = null; userField = null; passwordField = null;
++        rememberSwitch = null; autoSwitch = null;
++
++        LinearLayout card = PocaUi.card(this);
++        EditText server = loginServiceField(card);
++        EditText user = loginUserField(card);
++        padPasswordField(card);
++
++        createLoginSwitches();
++        Button login = loginButton(server, user, passwordField);
++        login.setTextSize(15f);
++        login.setTypeface(android.graphics.Typeface.create(PocaTokens.FONT_SANS_MEDIUM,
++                android.graphics.Typeface.NORMAL));
++        LinearLayout.LayoutParams loginLp = new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.MATCH_PARENT, dp(PAD_LOGIN_BTN_H));
++        loginLp.topMargin = dp(PocaTokens.SPACE_1);
++        card.addView(login, loginLp);
++
++        addLoginSwitchRows(card, true);
++
++        LinearLayout quick = quickActions(server, passwordField, true);
++        LinearLayout statebar = padStatebar();
++        View brand = padBrand();
++
++        ScrollView scroll = new ScrollView(this);
++        scroll.setBackgroundColor(PocaTokens.SURFACE_CANVAS);
++        scroll.setFillViewport(true);
++        if (PadShell.isWide(this)) {
++            // 横屏：左品牌 + 右 440dp 表单（PadShell.loginSplit 提供 24/56/40 内边距与 48 gap）。
++            LinearLayout form = PocaUi.column(this);
++            PocaUi.add(form, card, 0);
++            PocaUi.add(form, quick, PocaTokens.SPACE_2);
++            PocaUi.add(form, statebar, PocaTokens.SPACE_2);
++            scroll.addView(PadShell.loginSplit(this, brand, form), new FrameLayout.LayoutParams(
++                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
++        } else {
++            // 竖屏：单列、内容最大宽 520dp 居中，顺序 hero → 登录卡 → 次要动作 → 状态条。
++            LinearLayout content = PocaUi.column(this);
++            content.setGravity(Gravity.CENTER_HORIZONTAL);
++            content.setPadding(dp(PocaTokens.SPACE_6), dp(PocaTokens.PAD_CONTENT_PAD),
++                    dp(PocaTokens.SPACE_6), dp(PocaTokens.SPACE_10));
++            PocaUi.add(content, brand, 0);
++            PocaUi.add(content, card, PocaTokens.SPACE_4);
++            PocaUi.add(content, quick, PocaTokens.SPACE_2);
++            PocaUi.add(content, statebar, PocaTokens.SPACE_2);
++            LinearLayout center = PocaUi.row(this);
++            center.setGravity(Gravity.CENTER_HORIZONTAL);
++            int width = Math.min(dp(PAD_LOGIN_MAX_W),
++                    getResources().getDisplayMetrics().widthPixels - dp(PocaTokens.SPACE_6));
++            center.addView(content, new LinearLayout.LayoutParams(width, LinearLayout.LayoutParams.WRAP_CONTENT));
++            scroll.addView(center, new FrameLayout.LayoutParams(
++                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
++        }
++        setContentView(scroll);
++        PocaTokens.applySystemBarInsets(scroll);
++        clearDraft();
++    }
++
++    /** 平板品牌区：hero 占容器 61.8%、居中。 */
++    private View padBrand() {
++        LinearLayout col = PocaUi.column(this);
++        col.setGravity(Gravity.CENTER_HORIZONTAL);
++        LinearLayout row = PocaUi.row(this);
++        float side = (1f - HERO_WIDTH_RATIO) / 2f;
++        Space left = new Space(this);
++        Space right = new Space(this);
++        row.addView(left, new LinearLayout.LayoutParams(0, 1, side));
++        row.addView(heroArtwork(), new LinearLayout.LayoutParams(
++                0, LinearLayout.LayoutParams.WRAP_CONTENT, HERO_WIDTH_RATIO));
++        row.addView(right, new LinearLayout.LayoutParams(0, 1, side));
++        col.addView(row, new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
++        return col;
++    }
++
++    /** 登录页状态条：subtle 底 + 状态点 + 等宽文本（保留 setStatus 语义）。 */
++    private LinearLayout padStatebar() {
++        LinearLayout bar = PocaUi.row(this);
++        bar.setBackground(PocaTokens.fill(this, PocaTokens.SURFACE_SUBTLE, PocaTokens.RADIUS_CONTROL));
++        bar.setPadding(dp(PocaTokens.SPACE_3), dp(9), dp(PocaTokens.SPACE_3), dp(9));
++        bar.setMinimumHeight(dp(40));
++        statusLine = bar;
++        statusDot = PocaUi.dot(this, PocaTokens.TONE_IDLE, false);
++        statusDot.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
++        bar.addView(statusDot, new LinearLayout.LayoutParams(dp(6), dp(6)));
++        statusText = PocaUi.mono(this, "—", PocaTokens.TYPE_CAPTION, PocaTokens.TEXT_SECONDARY);
++        statusText.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
++        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
++                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
++        lp.leftMargin = dp(PocaTokens.SPACE_2);
++        bar.addView(statusText, lp);
++        return bar;
++    }
++
++    /** 旋转重建登录页前暂存已填内容与开关状态（不重新走网络）。 */
++    private void captureLoginDraft() {
++        if (serverField != null) draftServer = serverField.getText().toString();
++        if (userField != null) draftUser = userField.getText().toString();
++        if (passwordField != null) draftPassword = passwordField.getText().toString();
++        if (rememberSwitch != null) draftRemember = rememberSwitch.isChecked();
++        if (autoSwitch != null) draftAuto = autoSwitch.isChecked();
++    }
++
++    private void clearDraft() {
++        draftServer = null; draftUser = null; draftPassword = null;
++        draftRemember = null; draftAuto = null;
+     }
+ 
+     /**
+@@ -365,8 +805,23 @@ public class AccountActivity extends Activity {
+ 
+     private void directory() { directory(null); }
+     private void directory(Boolean adminFromLogin) {
++        if (roleLookup != null) { roleLookup.cancel(true); roleLookup = null; }
++        screen = SCREEN_DIRECTORY;
++        if (adminFromLogin != null) adminHint = adminFromLogin;
++        if (Boolean.TRUE.equals(adminHint)) roleState = ROLE_ADMIN;
+         final String service = account.getString("server", "");
+         final String token = account.getString("bearer", "");
++        if (pad()) {
++            padDirectory();
++        } else {
++            phoneDirectory(service, token);
++        }
++        run("正在获取本账号设备…", () -> devices(service, token), rows -> showDevices(rows, true));
++    }
++
++    /** 手机设备页骨架（保持 v1 结构：标题行 + 状态行 + 列表 + 管理身份 + 贴底动作条）。 */
++    private void phoneDirectory(String service, String token) {
++        padFrame = null;
+         page();
+         titleRow(account.getString("user", ""));
+         LinearLayout status = statusRow();
+@@ -380,49 +835,146 @@ public class AccountActivity extends Activity {
+         box.addView(new View(this), new LinearLayout.LayoutParams(
+                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+         dock(service, token);
++    }
+ 
+-        run("正在获取本账号设备…", () -> devices(service, token), rows -> {
+-            if (statusLine != null) statusLine.setVisibility(View.GONE);
+-            if (Boolean.TRUE.equals(adminFromLogin)) adminCard();
+-            int online = 0;
+-            for (int i = 0; i < rows.length(); i++) {
+-                JSONObject d = rows.optJSONObject(i);
+-                if (d == null) continue;
+-                if (d.optBoolean("online") && d.optBoolean("approved")) online++;
+-            }
+-            setOnlineTag(online, rows.length());
+-            if (rows.length() == 0) listBox.addView(PocaUi.emptyLine(this));
+-            for (int i = 0; i < rows.length(); i++) {
+-                JSONObject d = rows.optJSONObject(i);
+-                if (d == null) continue;
+-                boolean isOnline = d.optBoolean("online"), approved = d.optBoolean("approved");
+-                JSONObject cap = d.optJSONObject("capabilities");
+-                boolean supported = "windows".equalsIgnoreCase(d.optString("platform"))
+-                        && cap != null && !cap.optString("server_cert_der").isEmpty();
+-                int tone = !approved ? PocaTokens.TONE_DANGER : !isOnline ? PocaTokens.TONE_IDLE
+-                        : supported ? PocaTokens.TONE_OK : PocaTokens.TONE_WARN;
+-                String state = !approved ? "已撤销" : !isOnline ? "离线" : supported ? "在线" : "需更新被控端";
+-                final String name = d.optString("name");
+-                if (managing) {
+-                    deviceCard(name, state, tone, false, null, () -> new AlertDialog.Builder(this)
+-                            .setTitle("移除此设备？").setMessage(name)
+-                            .setNegativeButton("取消", null)
+-                            .setPositiveButton("移除", (dialog, which) -> run("正在移除…", () -> {
+-                                new PocaClient(service).remove(d.getLong("id"), token);
+-                                return true;
+-                            }, ok -> directory())).show());
+-                    continue;
+-                }
+-                boolean reachable = isOnline && approved && supported;
+-                deviceCard(name, state, tone, reachable, () -> {
+-                    if (openingStream) return;
+-                    openingStream = true;
+-                    startActivity(AccountStreamActivity.open(this, d.optLong("id"), service,
+-                            account.getString("user", ""), name));
+-                }, null);
++    /** 平板设备页外壳：rail + 顶栏 + 内容容器，路由切换只换 content 子视图。 */
++    private void padDirectory() {
++        box = null; listBox = null; managementBox = null; headerTag = null;
++        statusLine = null; statusDot = null; statusText = null;
++        serverField = null; userField = null; passwordField = null;
++        rememberSwitch = null; autoSwitch = null;
++
++        padFrame = PadShell.attach(this, padRoute, this::openPadRoute);
++        boolean wide = PadShell.isWide(this);
++        // 横屏：刷新 + 测试服务 + 退出登录；竖屏（design §3.2）顶栏只有刷新，退出登录收进账号卡。
++        if (wide) {
++            padFrame.setTopActions(true, this::onPadRefresh, this::onPadTest, this::onPadLogout);
++        } else {
++            padFrame.setTopActions(false, this::onPadRefresh, null, null);
++        }
++        padFrame.setActiveRoute(padRoute);
++        updatePadCrumb();
++        if (lastRows != null) {
++            padFrame.setServiceTag(getString(R.string.pad_account_service_online), PocaTokens.TONE_OK);
++        } else {
++            padFrame.setServiceTag(null, PocaTokens.TONE_IDLE);
++        }
++        updatePadUser();
++        renderPadRoute();
++    }
++
++    /** 平板：路由切换只替换 content 子视图，不重建 Activity。 */
++    private void openPadRoute(int route) {
++        if (route == PadShell.ROUTE_SETTINGS) {
++            startActivity(PocaStreamSettingsActivity.intent(this));
++            return;
++        }
++        if (route == PadShell.ROUTE_ADMIN) {
++            if (busy) return;
++            startActivity(new Intent(this, AdminPanelActivity.class));
++            return;
++        }
++        if (route != PadShell.ROUTE_DEVICES && route != PadShell.ROUTE_ACCOUNT) return;
++        padRoute = route;
++        if (padFrame != null) {
++            padFrame.setActiveRoute(route);
++            updatePadCrumb();
++        }
++        renderPadRoute();
++    }
++
++    private void updatePadCrumb() {
++        if (padFrame == null) return;
++        padFrame.setCrumb(getString(padRoute == PadShell.ROUTE_ACCOUNT
++                ? R.string.pad_account_kv_account : R.string.pad_account_devices_title));
++    }
++
++    private void updatePadUser() {
++        if (padFrame == null) return;
++        String summary = onlineCountLabel();
++        if (roleState == ROLE_ADMIN) {
++            summary = getString(R.string.pad_account_admin) + " · " + summary;
++        }
++        padFrame.setUser(account.getString("user", ""), summary,
++                lastRows == null ? PocaTokens.TONE_IDLE : PocaTokens.TONE_OK);
++    }
++
++    /** 平板竖屏：顶栏只留刷新（由 PadShell.setTopActions 用 null listener 隐藏其余按钮）。 */
++    private void renderPadRoute() {
++        if (padFrame == null) return;
++        padFrame.content.removeAllViews();
++        View content = padRoute == PadShell.ROUTE_ACCOUNT ? accountContent() : devicesContent();
++        View scroll = PadShell.scroll(content);
++        if (scroll != null) padFrame.content.addView(scroll);
++    }
++
++    /** 设备列表回来后的统一渲染（手机 / 平板共用；recheckRole=false 时只用缓存，不重发请求）。 */
++    private void showDevices(JSONArray rows, boolean recheckRole) {
++        lastRows = rows;
++        int online = 0, total = 0;
++        for (int i = 0; i < rows.length(); i++) {
++            JSONObject d = rows.optJSONObject(i);
++            if (d == null) continue;
++            total++;
++            if (d.optBoolean("online") && d.optBoolean("approved")) online++;
++        }
++        lastOnline = online;
++        lastTotal = total;
++        if (Boolean.TRUE.equals(adminHint)) roleState = ROLE_ADMIN;
++        final String service = account.getString("server", "");
++        final String token = account.getString("bearer", "");
++        if (padFrame != null) {
++            padFrame.setBadge(PadShell.ROUTE_DEVICES, total);
++            padFrame.setServiceTag(getString(R.string.pad_account_service_online), PocaTokens.TONE_OK);
++            updatePadUser();
++            renderPadRoute();
++            if (recheckRole && adminHint == null) checkRole(service, token);
++            return;
++        }
++        if (statusLine != null) statusLine.setVisibility(View.GONE);
++        setOnlineTag(online, total);
++        renderPhoneDevices();
++        if (recheckRole && adminHint == null) checkRole(service, token);
++    }
++
++    /** 手机设备列表渲染（管理态含「移除」确认；点击行为与 v1 一致）。 */
++    private void renderPhoneDevices() {
++        if (listBox == null) return;
++        listBox.removeAllViews();
++        if (roleState == ROLE_ADMIN) adminCard();
++        else if (roleState == ROLE_UNCONFIRMED) unconfirmedCard();
++        final JSONArray rows = lastRows;
++        if (rows == null) return;
++        final String service = account.getString("server", "");
++        if (rows.length() == 0) listBox.addView(PocaUi.emptyLine(this));
++        for (int i = 0; i < rows.length(); i++) {
++            JSONObject d = rows.optJSONObject(i);
++            if (d == null) continue;
++            boolean isOnline = d.optBoolean("online"), approved = d.optBoolean("approved");
++            JSONObject cap = d.optJSONObject("capabilities");
++            boolean supported = "windows".equalsIgnoreCase(d.optString("platform"))
++                    && cap != null && !cap.optString("server_cert_der").isEmpty();
++            int tone = deviceTone(d, isOnline, supported);
++            String state = deviceStateText(d, isOnline, supported);
++            final String name = d.optString("name");
++            if (managing) {
++                deviceCard(name, state, tone, false, null, () -> new AlertDialog.Builder(this)
++                        .setTitle("移除此设备？").setMessage(name)
++                        .setNegativeButton("取消", null)
++                        .setPositiveButton("移除", (dialog, which) -> run("正在移除…", () -> {
++                            new PocaClient(service).remove(d.getLong("id"), account.getString("bearer", ""));
++                            return true;
++                        }, ok -> directory())).show());
++                continue;
+             }
+-            if (adminFromLogin == null) checkRole(service, token);
+-        });
++            boolean reachable = isOnline && approved && supported;
++            deviceCard(name, state, tone, reachable, () -> {
++                if (openingStream) return;
++                openingStream = true;
++                startActivity(AccountStreamActivity.open(this, d.optLong("id"), service,
++                        account.getString("user", ""), name));
++            }, null);
++        }
+     }
+ 
+     /** 页面标题行：账号名（20sp ink）+ 在线数 tag。 */
+@@ -521,7 +1073,567 @@ public class AccountActivity extends Activity {
+         listBox.addView(card, cardLp);
+     }
+ 
+-    // ================= 管理身份 =================
++    // ================= 平板内容：设备路由 =================
++
++    /** 设备路由内容：横屏 12 列（5+7 / 12），竖屏每卡通栏。 */
++    private View devicesContent() {
++        boolean wide = PadShell.isWide(this);
++        LinearLayout bento = PadShell.bento(this);
++        addBentoRow(bento, wide, new View[]{accountServiceCard(), padDevicesCard()}, new int[]{5, 7});
++        addBentoRow(bento, wide, new View[]{streamSummaryCard()}, new int[]{12});
++        return bento;
++    }
++
++    /** 一行 bento：宽屏按 span 并排；竖屏每张卡单独一行 span 12（单列）。 */
++    private void addBentoRow(LinearLayout bento, boolean wide, View[] cards, int[] spans) {
++        if (wide) {
++            LinearLayout row = PadShell.row(this);
++            row.setTag(TAG_BENTO_ROW);
++            for (int i = 0; i < cards.length; i++) {
++                PadShell.span(row, cards[i], spans[i]);
++            }
++            bento.addView(row);
++            return;
++        }
++        for (View card : cards) {
++            LinearLayout row = PadShell.row(this);
++            row.setTag(TAG_BENTO_ROW);
++            PadShell.span(row, card, PocaTokens.PAD_GRID_COLS);
++            bento.addView(row);
++        }
++    }
++
++    /** 账号服务主卡：唯一渐变主卡（118°、GRAD_LIGHT→GRAD_MID 44%→GRAD_DARK、r14）。 */
++    private View accountServiceCard() {
++        LinearLayout card = PocaUi.column(this);
++        card.setBackground(new PadGradient(PocaTokens.GRAD_LIGHT, PocaTokens.GRAD_MID,
++                PocaTokens.GRAD_DARK, dp(PocaTokens.RADIUS_CARD), PAD_GRAD_ANGLE, PAD_GRAD_STOPS));
++        card.setPadding(dp(PocaTokens.SPACE_4), dp(PocaTokens.SPACE_4),
++                dp(PocaTokens.SPACE_4), dp(PocaTokens.SPACE_3));
++
++        LinearLayout head = PocaUi.row(this);
++        TextView title = PocaUi.text(this, getString(R.string.pad_account_service_title),
++                PocaTokens.TYPE_CAPTION, PocaTokens.TEXT_PRIMARY, true);
++        title.setLetterSpacing(0.02f);
++        head.addView(title, new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
++        TextView detail = PocaUi.mono(this, serviceLine(), PocaTokens.TYPE_CAPTION, PocaTokens.WATER_6);
++        // 服务域名是必要文本：占满剩余宽度、最多两行换行，不省略。
++        detail.setMaxLines(2);
++        detail.setGravity(Gravity.END);
++        LinearLayout.LayoutParams detailLp = new LinearLayout.LayoutParams(0,
++                LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
++        detailLp.leftMargin = dp(PocaTokens.SPACE_2);
++        head.addView(detail, detailLp);
++        card.addView(head, new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
++
++        LinearLayout mid = PocaUi.row(this);
++        mid.setGravity(Gravity.BOTTOM);
++
++        LinearLayout metric = PocaUi.column(this);
++        metric.addView(PocaUi.metricValue(this,
++                probeMs >= 0 ? String.valueOf(probeMs) : getString(R.string.pad_account_unknown),
++                probeMs >= 0 ? "ms" : "", PocaTokens.TEXT_PRIMARY));
++        LinearLayout foot = PocaUi.row(this);
++        foot.addView(PocaUi.dot(this, lastRows == null ? PocaTokens.TONE_IDLE : PocaTokens.TONE_OK, false),
++                new LinearLayout.LayoutParams(dp(6), dp(6)));
++        TextView online = PocaUi.text(this, onlineCountLabel(),
++                PocaTokens.TYPE_CAPTION, PocaTokens.WATER_6, false);
++        LinearLayout.LayoutParams onlineLp = new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++        onlineLp.leftMargin = dp(6);
++        foot.addView(online, onlineLp);
++        LinearLayout.LayoutParams footLp = new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++        footLp.topMargin = dp(PocaTokens.SPACE_1);
++        metric.addView(foot, footLp);
++        mid.addView(metric, new LinearLayout.LayoutParams(0,
++                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
++
++        LinearLayout.LayoutParams topoLp = new LinearLayout.LayoutParams(0,
++                LinearLayout.LayoutParams.WRAP_CONTENT, 1.6f);
++        topoLp.leftMargin = dp(PocaTokens.SPACE_3);
++        mid.addView(padTopology(), topoLp);
++        LinearLayout.LayoutParams midLp = new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++        midLp.topMargin = dp(PocaTokens.SPACE_3);
++        card.addView(mid, midLp);
++
++        LinearLayout bottom = PocaUi.row(this);
++        bottom.addView(PocaUi.text(this, getString(R.string.pad_account_turn),
++                PocaTokens.TYPE_CAPTION, PocaTokens.WATER_6, false));
++        TextView turnTag = PocaUi.tag(this, getString(R.string.pad_account_unknown), PocaTokens.TONE_IDLE);
++        LinearLayout.LayoutParams tagLp = new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++        tagLp.leftMargin = dp(6);
++        bottom.addView(turnTag, tagLp);
++        bottom.addView(PocaUi.spacer(this));
++        Button refresh = smallButton(getString(R.string.pad_account_refresh), PocaIcons.REFRESH,
++                PocaTokens.SECONDARY);
++        refresh.setOnClickListener(v -> onPadRefresh(v));
++        bottom.addView(refresh, new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.WRAP_CONTENT, dp(36)));
++        LinearLayout.LayoutParams bottomLp = new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++        bottomLp.topMargin = dp(PocaTokens.SPACE_3);
++        card.addView(bottom, bottomLp);
++        return card;
++    }
++
++    /** 拓扑：主控（本机机型）— 链路 — 被控（在线台数）；链路状态无真实数据时用「—」。 */
++    private View padTopology() {
++        LinearLayout topo = PocaUi.row(this);
++        topo.setGravity(Gravity.CENTER_VERTICAL);
++        topo.addView(topoNode(getString(R.string.pad_account_master), Build.MODEL),
++                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
++        LinearLayout.LayoutParams linkLp = new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++        linkLp.leftMargin = dp(6);
++        linkLp.rightMargin = dp(6);
++        topo.addView(topoLink(), linkLp);
++        String sub = lastRows == null ? getString(R.string.pad_account_unknown)
++                : getString(R.string.pad_account_device_count, lastOnline);
++        topo.addView(topoNode(getString(R.string.pad_account_controlled), sub),
++                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
++        return topo;
++    }
++
++    private View topoNode(String name, String sub) {
++        LinearLayout col = PocaUi.column(this);
++        col.setGravity(Gravity.CENTER_HORIZONTAL);
++        TextView n = PocaUi.text(this, name, PocaTokens.TYPE_CAPTION, PocaTokens.WATER_6, true);
++        col.addView(n, new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
++        TextView s = PocaUi.text(this, sub == null || sub.isEmpty()
++                        ? getString(R.string.pad_account_unknown) : sub,
++                PocaTokens.TYPE_TINY, PocaTokens.WATER_6, false);
++        // 节点名允许换行，不截断（UI-SPEC：平板必要文本不省略）。
++        s.setMaxLines(2);
++        s.setGravity(Gravity.CENTER_HORIZONTAL);
++        LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++        sLp.topMargin = dp(2);
++        col.addView(s, sLp);
++        return col;
++    }
++
++    private View topoLink() {
++        LinearLayout col = PocaUi.column(this);
++        col.setGravity(Gravity.CENTER_HORIZONTAL);
++        TextView label = PocaUi.text(this, getString(R.string.pad_account_unknown),
++                PocaTokens.TYPE_TINY, PocaTokens.WATER_6, false);
++        col.addView(label, new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
++        View wire = new View(this);
++        wire.setBackgroundColor(PocaUi.colorAlpha(PocaTokens.WATER_6, 0.55f));
++        LinearLayout.LayoutParams wireLp = new LinearLayout.LayoutParams(dp(40), Math.max(1, dp(1)));
++        wireLp.topMargin = dp(2);
++        col.addView(wire, wireLp);
++        return col;
++    }
++
++    /** 设备卡：卡头（设备 + 数量 + 全部/在线分段）+ 设备行（整行可点启动，离线降透明禁点）。 */
++    private View padDevicesCard() {
++        LinearLayout card = PocaUi.card(this);
++        LinearLayout head = PocaUi.cardHead(this, getString(R.string.pad_account_devices_title));
++        TextView count = PocaUi.text(this, String.valueOf(lastTotal),
++                PocaTokens.TYPE_CAPTION, PocaTokens.TEXT_SECONDARY, true);
++        PocaTokens.tabular(count);
++        LinearLayout.LayoutParams countLp = new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++        countLp.leftMargin = dp(PocaTokens.SPACE_2);
++        head.addView(count, countLp);
++        head.addView(PocaUi.spacer(this), new LinearLayout.LayoutParams(0, 1, 1f));
++        LinearLayout seg = PocaUi.segmented(this,
++                new String[]{getString(R.string.pad_account_filter_all), getString(R.string.pad_account_filter_online)},
++                deviceFilter, index -> {
++                    deviceFilter = index;
++                    renderPadRoute();
++                });
++        seg.setTag(TAG_DEVICE_SEG);
++        head.addView(seg, new LinearLayout.LayoutParams(
++                dp(128), LinearLayout.LayoutParams.WRAP_CONTENT));
++        card.addView(head, new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
++
++        LinearLayout rows = PocaUi.column(this);
++        String profile = profileLabel(streamSummary());
++        boolean any = false;
++        if (lastRows != null) {
++            for (int i = 0; i < lastRows.length(); i++) {
++                JSONObject d = lastRows.optJSONObject(i);
++                if (d == null) continue;
++                if (deviceFilter == 1 && !d.optBoolean("online")) continue;
++                View row = padDeviceRow(d, profile);
++                LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
++                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++                if (any) rowLp.topMargin = dp(PocaTokens.SPACE_2);
++                rows.addView(row, rowLp);
++                any = true;
++            }
++        }
++        if (!any) rows.addView(PocaUi.emptyLine(this), new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
++        LinearLayout.LayoutParams rowsLp = new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++        rowsLp.topMargin = dp(PocaTokens.SPACE_3);
++        card.addView(rows, rowsLp);
++        return card;
++    }
++
++    /** 一台设备一行：42×42 glyph + 名称/状态 + 档位 tag + chevR；点击行为与手机 deviceCard 一致。 */
++    private View padDeviceRow(JSONObject d, String profile) {
++        final long id = d.optLong("id");
++        final String name = d.optString("name");
++        boolean isOnline = d.optBoolean("online"), approved = d.optBoolean("approved");
++        JSONObject cap = d.optJSONObject("capabilities");
++        boolean supported = "windows".equalsIgnoreCase(d.optString("platform"))
++                && cap != null && !cap.optString("server_cert_der").isEmpty();
++        int tone = deviceTone(d, isOnline, supported);
++        String state = deviceStateText(d, isOnline, supported);
++        boolean reachable = isOnline && approved && supported;
++
++        LinearLayout row = PocaUi.row(this);
++        row.setTag(TAG_DEVICE_ROW);
++        row.setMinimumHeight(dp(64));
++        row.setPadding(dp(10), dp(10), dp(10), dp(10));
++
++        FrameLayout glyph = new FrameLayout(this);
++        glyph.setBackground(PocaTokens.fill(this, toneBackground(tone), 12));
++        glyph.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
++        ImageView icon = PocaUi.iconView(this, PocaIcons.DISPLAY, 20, PocaTokens.toneColor(tone));
++        icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
++        glyph.addView(icon, new FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER));
++        row.addView(glyph, new LinearLayout.LayoutParams(dp(PAD_GLYPH), dp(PAD_GLYPH)));
++
++        LinearLayout meta = PocaUi.column(this);
++        TextView nm = PocaUi.text(this, name, DEVICE_NAME_SP, PocaTokens.TEXT_PRIMARY, true);
++        // 设备名是必要文本：允许换行，不省略。
++        nm.setMaxLines(2);
++        meta.addView(nm, new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
++        LinearLayout st = PocaUi.row(this);
++        st.addView(PocaUi.dot(this, tone, false), new LinearLayout.LayoutParams(dp(6), dp(6)));
++        TextView stText = PocaUi.text(this, state, PocaTokens.TYPE_CAPTION,
++                tone == PocaTokens.TONE_IDLE ? PocaTokens.TEXT_SECONDARY : PocaTokens.toneColor(tone), false);
++        LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++        stLp.leftMargin = dp(6);
++        st.addView(stText, stLp);
++        LinearLayout.LayoutParams stRowLp = new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++        stRowLp.topMargin = dp(3);
++        meta.addView(st, stRowLp);
++        LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(0,
++                LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
++        metaLp.leftMargin = dp(PocaTokens.SPACE_3);
++        row.addView(meta, metaLp);
++
++        TextView tag = PocaUi.tag(this, profile == null ? getString(R.string.pad_account_unknown) : profile,
++                PocaTokens.TONE_BODY);
++        LinearLayout.LayoutParams tagLp = new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++        tagLp.leftMargin = dp(PocaTokens.SPACE_2);
++        row.addView(tag, tagLp);
++
++        row.setContentDescription(name + "，" + state);
++        if (reachable) {
++            ImageView chev = PocaUi.iconView(this, PocaIcons.CHEV_R, 18, PocaTokens.TEXT_MUTED);
++            LinearLayout.LayoutParams chevLp = new LinearLayout.LayoutParams(dp(18), dp(18));
++            chevLp.leftMargin = dp(PocaTokens.SPACE_2);
++            row.addView(chev, chevLp);
++            row.setBackground(PocaTokens.ripple(this,
++                    PocaTokens.fill(this, 0x00000000, PocaTokens.RADIUS_CARD),
++                    PocaUi.colorAlpha(PocaTokens.ACCENT, 0.10f)));
++            row.setClickable(true);
++            row.setFocusable(true);
++            row.setOnClickListener(v -> {
++                if (openingStream) return;
++                openingStream = true;
++                startActivity(AccountStreamActivity.open(this, id, account.getString("server", ""),
++                        account.getString("user", ""), name));
++            });
++        } else {
++            // design .dev[data-off="true"]：0.6 透明、无箭头、不可点。
++            row.setAlpha(PAD_DEVICE_OFF_ALPHA);
++            row.setClickable(false);
++            row.setFocusable(false);
++        }
++        return row;
++    }
++
++    /** 串流参数摘要卡：只读显示（分辨率/帧率/码率/编码）+ 串流设置入口，不提供写偏好的快捷控件。 */
++    private View streamSummaryCard() {
++        StreamSummary config = streamSummary();
++        LinearLayout card = PocaUi.card(this);
++        LinearLayout head = PocaUi.cardHead(this, getString(R.string.pad_account_stream_title));
++        PocaUi.addHeadTrailing(head, PocaUi.tag(this, profileLabel(config), PocaTokens.TONE_INFO));
++        card.addView(head, new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
++
++        String[] keys = {
++                getString(R.string.pad_account_spec_resolution),
++                getString(R.string.pad_account_spec_fps),
++                getString(R.string.pad_account_spec_bitrate),
++                getString(R.string.pad_account_spec_codec),
++        };
++        String[] values = {
++                config.width + "×" + config.height,
++                config.fps + " fps",
++                Math.round(config.bitrate / 1000f) + " Mbps",
++                codecLabel(config),
++        };
++        LinearLayout grid = PocaUi.column(this);
++        boolean wide = PadShell.isWide(this);
++        if (wide) {
++            grid.addView(specRow(keys, values, 0, 4));
++        } else {
++            grid.addView(specRow(keys, values, 0, 2));
++            LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
++                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++            rowLp.topMargin = dp(PocaTokens.SPACE_3);
++            grid.addView(specRow(keys, values, 2, 4), rowLp);
++        }
++        LinearLayout.LayoutParams gridLp = new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++        gridLp.topMargin = dp(PocaTokens.SPACE_3);
++        card.addView(grid, gridLp);
++
++        LinearLayout foot = PocaUi.row(this);
++        foot.addView(PocaUi.spacer(this));
++        Button settings = smallButton(getString(R.string.pad_account_stream_button),
++                PocaIcons.SLIDERS, PocaTokens.SECONDARY);
++        settings.setOnClickListener(v -> startActivity(PocaStreamSettingsActivity.intent(this)));
++        foot.addView(settings, new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.WRAP_CONTENT, dp(36)));
++        LinearLayout.LayoutParams footLp = new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++        footLp.topMargin = dp(PocaTokens.SPACE_4);
++        card.addView(foot, footLp);
++        return card;
++    }
++
++    /** 规格格一行：k 11sp muted + v 13sp 500 tabular，等宽分列。 */
++    private LinearLayout specRow(String[] keys, String[] values, int from, int to) {
++        LinearLayout row = PocaUi.row(this);
++        for (int i = from; i < to; i++) {
++            LinearLayout cell = PocaUi.column(this);
++            TextView k = PocaUi.text(this, keys[i], PocaTokens.TYPE_TINY, PocaTokens.TEXT_MUTED, false);
++            cell.addView(k, new LinearLayout.LayoutParams(
++                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
++            TextView v = PocaUi.text(this, values[i], PocaTokens.TYPE_BODY, PocaTokens.TEXT_PRIMARY, true);
++            PocaTokens.tabular(v);
++            v.setMaxLines(2);
++            LinearLayout.LayoutParams vLp = new LinearLayout.LayoutParams(
++                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++            vLp.topMargin = dp(2);
++            cell.addView(v, vLp);
++            LinearLayout.LayoutParams cellLp = new LinearLayout.LayoutParams(
++                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
++            if (i > from) cellLp.leftMargin = dp(PocaTokens.SPACE_3);
++            row.addView(cell, cellLp);
++        }
++        return row;
++    }
++
++    // ================= 平板内容：账号路由 =================
++
++    private View accountContent() {
++        boolean wide = PadShell.isWide(this);
++        LinearLayout bento = PadShell.bento(this);
++        addBentoRow(bento, wide, new View[]{accountSummaryCard(), loginAccountCard()}, new int[]{6, 6});
++        addBentoRow(bento, wide, new View[]{localDeviceCard()}, new int[]{12});
++        return bento;
++    }
++
++    /** 账号卡：账号 / 服务（等宽）/ 版本 / 设备在线；无数据行不显示。 */
++    private View accountSummaryCard() {
++        LinearLayout card = PocaUi.card(this);
++        LinearLayout head = PocaUi.cardHead(this, getString(R.string.pad_account_kv_account));
++        if (roleState == ROLE_ADMIN) {
++            PocaUi.addHeadTrailing(head, PocaUi.tag(this, getString(R.string.pad_account_admin),
++                    PocaTokens.TONE_INFO));
++        }
++        card.addView(head, new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
++
++        LinearLayout kvs = PocaUi.column(this);
++        String user = account.getString("user", "");
++        if (!user.isEmpty()) addKvRow(kvs, getString(R.string.pad_account_kv_account), user, false);
++        String host = serviceHost();
++        if (!host.isEmpty()) addKvRow(kvs, getString(R.string.pad_account_kv_service), host, true);
++        String version = BuildConfig.VERSION_NAME;
++        if (version != null && !version.isEmpty()) {
++            addKvRow(kvs, getString(R.string.pad_account_kv_version), version, true);
++        }
++        if (lastRows != null) {
++            addKvRow(kvs, getString(R.string.pad_account_kv_devices), onlineCountLabel(), false);
++        }
++        LinearLayout.LayoutParams kvsLp = new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++        kvsLp.topMargin = dp(PocaTokens.SPACE_2);
++        card.addView(kvs, kvsLp);
++        return card;
++    }
++
++    private void addKvRow(LinearLayout box, String key, String value, boolean mono) {
++        if (box.getChildCount() > 0) {
++            box.addView(PocaUi.divider(this), new LinearLayout.LayoutParams(
++                    LinearLayout.LayoutParams.MATCH_PARENT, Math.max(1, dp(0.6f))));
++        }
++        LinearLayout row = PocaUi.row(this);
++        row.setMinimumHeight(dp(40));
++        TextView k = PocaUi.text(this, key, PocaTokens.TYPE_CAPTION, PocaTokens.TEXT_MUTED, false);
++        row.addView(k, new LinearLayout.LayoutParams(dp(88), LinearLayout.LayoutParams.WRAP_CONTENT));
++        TextView v = mono
++                ? PocaUi.mono(this, value, PocaTokens.TYPE_BODY, PocaTokens.TEXT_PRIMARY)
++                : PocaUi.text(this, value, PocaTokens.TYPE_BODY, PocaTokens.TEXT_PRIMARY, false);
++        v.setMaxLines(2);
++        row.addView(v, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
++        box.addView(row, new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
++    }
++
++    /** 登录卡：已保存凭据 tag + 记住密码/自动登录开关 + 退出登录（danger）。 */
++    private View loginAccountCard() {
++        LinearLayout card = PocaUi.card(this);
++        LinearLayout head = PocaUi.cardHead(this, getString(R.string.pad_account_login_title));
++        boolean saved = PocaLoginVault.passwordSaved(this);
++        PocaUi.addHeadTrailing(head, PocaUi.tag(this,
++                getString(saved ? R.string.pad_account_credentials_saved
++                        : R.string.pad_account_credentials_missing),
++                saved ? PocaTokens.TONE_OK : PocaTokens.TONE_IDLE));
++        card.addView(head, new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
++
++        final boolean canRemember = PocaLoginVault.rememberSupported();
++        final PocaUi.PocaSwitch remember = new PocaUi.PocaSwitch(this, PocaLoginVault.rememberSelected(this));
++        final PocaUi.PocaSwitch auto = new PocaUi.PocaSwitch(this, PocaLoginVault.autoLoginSelected(this));
++        remember.setTag("account-remember");
++        auto.setTag("account-auto-login");
++        if (!canRemember) {
++            remember.setEnabled(false);
++            auto.setEnabled(false);
++            remember.setAlpha(0.4f);
++            auto.setAlpha(0.4f);
++        }
++        LinearLayout rememberRow = PocaUi.switchRow(this, getString(R.string.pad_account_remember),
++                remember, checked -> {
++                    PocaLoginVault.setRemember(this, checked);
++                    if (!checked) auto.setChecked(false);
++                });
++        LinearLayout autoRow = PocaUi.switchRow(this, getString(R.string.pad_account_auto_login),
++                auto, checked -> {
++                    if (checked) remember.setChecked(true);
++                    PocaLoginVault.setAutoLogin(this, checked);
++                });
++        if (!canRemember) {
++            rememberRow.setAlpha(0.4f);
++            autoRow.setAlpha(0.4f);
++        }
++        LinearLayout.LayoutParams rememberLp = new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++        rememberLp.topMargin = dp(PocaTokens.SPACE_2);
++        card.addView(rememberRow, rememberLp);
++        PocaUi.add(card, autoRow, PocaTokens.SPACE_1);
++
++        LinearLayout foot = PocaUi.row(this);
++        TextView note = PocaUi.caption(this, getString(R.string.pad_account_logout_note));
++        note.setMaxLines(2);
++        foot.addView(note, new LinearLayout.LayoutParams(0,
++                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
++        Button logout = smallButton(getString(R.string.pad_account_logout), PocaIcons.LOGOUT,
++                PocaTokens.DANGER);
++        logout.setOnClickListener(v -> { if (!busy) logout(); });
++        LinearLayout.LayoutParams logoutLp = new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.WRAP_CONTENT, dp(36));
++        logoutLp.leftMargin = dp(PocaTokens.SPACE_2);
++        foot.addView(logout, logoutLp);
++        LinearLayout.LayoutParams footLp = new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++        footLp.topMargin = dp(PocaTokens.SPACE_4);
++        card.addView(foot, footLp);
++        return card;
++    }
++
++    /** 本机卡：屏幕 / 系统 / 机型 / 应用版本（只显示真实可取值）。 */
++    private View localDeviceCard() {
++        LinearLayout card = PocaUi.card(this);
++        LinearLayout head = PocaUi.cardHead(this, getString(R.string.pad_account_local_title));
++        card.addView(head, new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
++
++        DisplayMetrics metrics = getResources().getDisplayMetrics();
++        java.util.ArrayList<String> keys = new java.util.ArrayList<>();
++        java.util.ArrayList<String> values = new java.util.ArrayList<>();
++        keys.add(getString(R.string.pad_account_kv_screen));
++        values.add(getString(R.string.pad_account_screen_spec, metrics.widthPixels,
++                metrics.heightPixels, metrics.densityDpi));
++        String system = "Android " + Build.VERSION.RELEASE;
++        keys.add(getString(R.string.pad_account_kv_system));
++        values.add(system);
++        String model = Build.MODEL == null ? "" : Build.MODEL.trim();
++        if (!model.isEmpty()) {
++            keys.add(getString(R.string.pad_account_kv_model));
++            values.add(model);
++        }
++        String version = BuildConfig.VERSION_NAME;
++        if (version != null && !version.isEmpty()) {
++            keys.add(getString(R.string.pad_account_kv_app_version));
++            values.add(version);
++        }
++        String[] keyArray = keys.toArray(new String[0]);
++        String[] valueArray = values.toArray(new String[0]);
++        LinearLayout grid = PocaUi.column(this);
++        if (PadShell.isWide(this)) {
++            grid.addView(specRow(keyArray, valueArray, 0, keyArray.length));
++        } else {
++            for (int i = 0; i < keyArray.length; i += 2) {
++                LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
++                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++                if (i > 0) rowLp.topMargin = dp(PocaTokens.SPACE_3);
++                grid.addView(specRow(keyArray, valueArray, i, Math.min(i + 2, keyArray.length)), rowLp);
++            }
++        }
++        LinearLayout.LayoutParams gridLp = new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++        gridLp.topMargin = dp(PocaTokens.SPACE_3);
++        card.addView(grid, gridLp);
++        return card;
++    }
++
++    // ================= 平板顶栏动作 =================
++
++    private void onPadRefresh(View v) { refreshPad(); }
++    private void onPadTest(View v) { testService(account.getString("server", "")); }
++    private void onPadLogout(View v) { if (!busy) logout(); }
++
++    /** 刷新按钮：重新请求设备列表并局部更新（不重建外壳）。 */
++    private void refreshPad() {
++        if (busy) return;
++        final String service = account.getString("server", "");
++        final String token = account.getString("bearer", "");
++        run("正在获取本账号设备…", () -> devices(service, token), rows -> showDevices(rows, true));
++    }
++
++    /** 旋转/尺寸变化：用缓存数据重排当前页，不重新请求网络。 */
++    private void rebuildDirectory() {
++        if (roleLookup != null) { roleLookup.cancel(true); roleLookup = null; }
++        if (pad()) {
++            padFrame = null;
++            padDirectory();
++        } else {
++            phoneDirectory(account.getString("server", ""), account.getString("bearer", ""));
++        }
++        if (lastRows != null) {
++            showDevices(lastRows, false);
++        } else if (!pad()) {
++            setStatus("正在获取本账号设备…", PocaTokens.TONE_INFO);
++        }
++    }
++
++    // ================= 管理身份（手机） =================
+ 
+     private void adminCard() {
+         if (managementBox == null) return;
+@@ -571,21 +1683,35 @@ public class AccountActivity extends Activity {
+     }
+ 
+     private void checkRole(String service, String token) {
+-        final LinearLayout target = box;
++        final View target = padFrame != null ? padFrame.content : box;
++        if (target == null) return;
+         roleLookup = roles.submit(() -> {
+             Boolean admin = null;
+             try { admin = "admin".equals(new PocaClient(service).me(token).getString("role")); }
+             catch (IOException | org.json.JSONException ignored) { /* No management entry unless confirmed. */ }
+             final Boolean result = admin;
+             runOnUiThread(() -> {
+-                if (isFinishing() || isDestroyed() || box != target || !token.equals(account.getString("bearer", ""))) return;
+-                if (Boolean.TRUE.equals(result)) adminCard();
+-                else if (result == null) unconfirmedCard();
++                if (isFinishing() || isDestroyed() || target != currentDirectoryTarget()
++                        || !token.equals(account.getString("bearer", ""))) return;
++                roleState = Boolean.TRUE.equals(result) ? ROLE_ADMIN
++                        : result == null ? ROLE_UNCONFIRMED : ROLE_NONE;
++                if (padFrame != null) {
++                    updatePadUser();
++                    if (padRoute == PadShell.ROUTE_ACCOUNT) renderPadRoute();
++                } else if (roleState == ROLE_ADMIN) {
++                    adminCard();
++                } else if (roleState == ROLE_UNCONFIRMED) {
++                    unconfirmedCard();
++                }
+             });
+         });
+     }
+ 
+-    // ================= 底部动作条 =================
++    private View currentDirectoryTarget() {
++        return padFrame != null ? padFrame.content : box;
++    }
++
++    // ================= 底部动作条（手机） =================
+ 
+     private void dock(String service, String token) {
+         HorizontalScrollView scroller = new HorizontalScrollView(this);
+@@ -598,23 +1724,39 @@ public class AccountActivity extends Activity {
+                         managing ? PocaTokens.CHIP_ON : PocaTokens.SECONDARY),
+                 () -> { managing = !managing; directory(); });
+         addChip(bar, actionChip("串流设置", PocaTokens.SECONDARY),
+-                () -> startActivity(new Intent(this, StreamSettings.class)));
++                () -> startActivity(PocaStreamSettingsActivity.intent(this)));
+         addChip(bar, actionChip("测试服务", PocaTokens.SECONDARY), () -> testService(service));
+-        addChip(bar, actionChip("退出", PocaTokens.DANGER), () -> {
+-            account.edit().remove("bearer").apply();
+-            // 退出登录连保存的密码一起清掉：共用设备时不该留下还能自动登录的凭据。
+-            PocaLoginVault.forget(this);
+-            autoLoginTried = true;
+-            reloginTried = true;
+-            worker.execute(() -> {
+-                try { new PocaClient(service).logout(token); }
+-                catch (IOException ignored) { /* expires server-side */ }
+-            });
+-            loginForm();
+-        });
++        addChip(bar, actionChip("退出", PocaTokens.DANGER), this::logout);
+         PocaUi.add(box, scroller, PocaTokens.SPACE_3);
+     }
+ 
++    /** 退出登录（手机动作条 / 平板顶栏与账号卡共用）：清令牌、清保存的密码、回登录页。 */
++    private void logout() {
++        final String service = account.getString("server", "");
++        final String token = account.getString("bearer", "");
++        account.edit().remove("bearer").apply();
++        // 退出登录连保存的密码一起清掉：共用设备时不该留下还能自动登录的凭据。
++        PocaLoginVault.forget(this);
++        autoLoginTried = true;
++        reloginTried = true;
++        // 清掉只在登录态有意义的内存状态，避免旋转/刷新把旧数据画回来。
++        roleState = ROLE_UNKNOWN;
++        adminHint = null;
++        lastRows = null;
++        lastOnline = lastTotal = 0;
++        deviceFilter = 0;
++        probeMs = -1;
++        probeVersion = null;
++        padRoute = PadShell.ROUTE_DEVICES;
++        lastStatusMessage = "—";
++        lastStatusTone = PocaTokens.TONE_IDLE;
++        worker.execute(() -> {
++            try { new PocaClient(service).logout(token); }
++            catch (IOException ignored) { /* expires server-side */ }
++        });
++        loginForm();
++    }
++
+     /**
+      * 令牌失效（过期/被顶掉）：开了自动登录且还有保存的密码时静默重登一次，
+      * 否则回到登录页手动登录。重登本身再失败就停在登录页，不再重试。
+@@ -649,20 +1791,206 @@ public class AccountActivity extends Activity {
+                     }
+                     setStatus(ex instanceof org.json.JSONException ? "服务响应格式不正确"
+                             : ex.getMessage() != null ? ex.getMessage() : "请求失败", PocaTokens.TONE_DANGER);
++                    if (padFrame != null) {
++                        padFrame.setServiceTag(getString(R.string.pad_account_service_error),
++                                PocaTokens.TONE_DANGER);
++                    }
+                 });
+             }
+         });
+     }
+ 
++    /** 探测结果：状态条文案 + 平板主卡可用的延迟与版本。 */
++    private static final class Probe {
++        long ms;
++        boolean ok;
++        String text;
++        String version;
++    }
++
+     private void testService(String service) {
+         run("检查账号服务…", () -> {
+             String at = new SimpleDateFormat("HH:mm:ss Z", Locale.ROOT).format(new Date());
+             long start = SystemClock.elapsedRealtime();
+             String result;
+-            try { result = "HTTP 200 · PocaRemote " + new PocaClient(service).healthVersion(); }
+-            catch (IOException e) { result = e.getMessage(); } // Anonymous 401 must not clear a signed-in session.
+-            return at + " · " + (SystemClock.elapsedRealtime() - start) + " ms\n" + result;
+-        }, text -> setStatus(text, text != null && text.contains("HTTP 200")
+-                ? PocaTokens.TONE_OK : PocaTokens.TONE_DANGER));
++            String version = null;
++            try {
++                String reported = new PocaClient(service).healthVersion();
++                result = "HTTP 200 · PocaRemote " + reported;
++                version = reported;
++            } catch (IOException e) {
++                result = e.getMessage(); // Anonymous 401 must not clear a signed-in session.
++            }
++            Probe probe = new Probe();
++            probe.ms = SystemClock.elapsedRealtime() - start;
++            probe.ok = result != null && result.startsWith("HTTP 200");
++            probe.version = version;
++            probe.text = at + " · " + probe.ms + " ms\n" + result;
++            return probe;
++        }, probe -> {
++            probeMs = probe.ms;
++            probeVersion = probe.version;
++            setStatus(probe.text, probe.ok ? PocaTokens.TONE_OK : PocaTokens.TONE_DANGER);
++            if (padFrame != null) {
++                padFrame.setServiceTag(getString(probe.ok
++                                ? R.string.pad_account_service_online : R.string.pad_account_service_error),
++                        probe.ok ? PocaTokens.TONE_OK : PocaTokens.TONE_DANGER);
++                if (padRoute == PadShell.ROUTE_DEVICES) renderPadRoute();
++            }
++        });
++    }
++
++    // ================= 小工具 =================
++
++    /** 在线统计文案：「n / m 在线」；无数据时「—」。 */
++    private String onlineCountLabel() {
++        if (lastRows == null) return getString(R.string.pad_account_unknown);
++        return getString(R.string.pad_account_online_count, lastOnline, lastTotal);
++    }
++
++    /** 服务域名（登录页写的 HTTPS 地址）；无地址时「—」。 */
++    private String serviceHost() {
++        String service = account.getString("server", "");
++        if (service == null || service.isEmpty()) return "";
++        String host = Uri.parse(service).getHost();
++        return host == null ? "" : host;
++    }
++
++    /** 主卡右侧 mono caption：服务域名（探测过的话带服务端版本）。 */
++    private String serviceLine() {
++        String host = serviceHost();
++        if (host.isEmpty()) host = getString(R.string.pad_account_unknown);
++        if (probeVersion == null || probeVersion.isEmpty()) return host;
++        return host + " · v" + probeVersion;
++    }
++
++    /** 当前串流档位短词（如 1080p · 60）；分辨率不在标准档位时用 W×H。 */
++    private String profileLabel(StreamSummary config) {
++        if (config == null) return null;
++        return getString(R.string.pad_account_profile, resolutionLabel(config), config.fps);
++    }
++
++    private String resolutionLabel(StreamSummary config) {
++        switch (config.height) {
++            case 360: return "360p";
++            case 480: return "480p";
++            case 720: return "720p";
++            case 1080: return "1080p";
++            case 1440: return "1440p";
++            case 2160: return "4K";
++            default: return config.width + "×" + config.height;
++        }
++    }
++
++    private String codecLabel(StreamSummary config) {
++        if (config == null) return getString(R.string.pad_account_unknown);
++        switch (config.format) {
++            case "forceav1": return "AV1";
++            case "forceh265": return "HEVC";
++            case "neverh265": return "H.264";
++            default: return "自动";
++        }
++    }
++
++    /**
++     * 串流参数摘要：直接读偏好键（与 PreferenceConfiguration 相同的 key / 默认值），
++     * 不走 {@code PreferenceConfiguration.readPreferences}——后者初始化 MoonBridge 会触发
++     * native 库加载，在 Robolectric 单测里不可用。默认值语义与 PreferenceConfiguration 一致。
++     */
++    private static final class StreamSummary {
++        int width = 1280, height = 720, fps = 60, bitrate;
++        String format = "auto";
++    }
++
++    private StreamSummary streamSummary() {
++        // 键名镜像 com.limelight.preferences.PreferenceConfiguration（对方为包内常量，不可直接引用）。
++        SharedPreferences prefs = android.preference.PreferenceManager.getDefaultSharedPreferences(this);
++        StreamSummary summary = new StreamSummary();
++        String resolution = prefs.getString("list_resolution", "1280x720");
++        if (resolution != null && resolution.contains("x")) {
++            String[] parts = resolution.split("x");
++            try {
++                summary.width = Integer.parseInt(parts[0].trim());
++                summary.height = Integer.parseInt(parts[1].trim());
++            } catch (NumberFormatException ignored) { /* 非法值按默认 720p 显示 */ }
++        }
++        try {
++            summary.fps = Integer.parseInt(prefs.getString("list_fps", "60"));
++        } catch (NumberFormatException ignored) { /* 非法值按默认 60 显示 */ }
++        int legacyKbps = prefs.getInt("seekbar_bitrate", 0) * 1000;
++        summary.bitrate = prefs.getInt("seekbar_bitrate_kbps", legacyKbps);
++        if (summary.bitrate <= 0) {
++            summary.bitrate = PreferenceConfiguration.getDefaultBitrate(
++                    summary.width + "x" + summary.height, String.valueOf(summary.fps));
++        }
++        String format = prefs.getString("video_format", "auto");
++        summary.format = format == null ? "auto" : format;
++        return summary;
++    }
++
++    /** 16dp 图标缩放包装：PocaUi.icon() 固有 24dp，Button 复合图标需要 16dp。 */
++    private static final class ScaledIcon extends Drawable {
++        private final Drawable icon;
++        private final int size;
++
++        ScaledIcon(Drawable icon, int size) {
++            this.icon = icon;
++            this.size = size;
++        }
++
++        @Override public void draw(Canvas canvas) {
++            icon.setBounds(getBounds());
++            icon.draw(canvas);
++        }
++
++        @Override public void setAlpha(int alpha) { icon.setAlpha(alpha); }
++
++        @Override public void setColorFilter(ColorFilter cf) { icon.setColorFilter(cf); }
++
++        @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
++
++        @Override public int getIntrinsicWidth() { return size; }
++
++        @Override public int getIntrinsicHeight() { return size; }
++    }
++
++    /** 账号服务主卡渐变：118°、三个色标（GRAD_LIGHT → 44% GRAD_MID → GRAD_DARK）、圆角卡片。 */
++    private static final class PadGradient extends Drawable {
++        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
++        private final RectF rect = new RectF();
++        private final int start, mid, end, radiusPx;
++        private final float angle;
++        private final float[] stops;
++
++        PadGradient(int start, int mid, int end, int radiusPx, float angle, float[] stops) {
++            this.start = start;
++            this.mid = mid;
++            this.end = end;
++            this.radiusPx = radiusPx;
++            this.angle = angle;
++            this.stops = stops;
++        }
++
++        @Override public void setAlpha(int alpha) { paint.setAlpha(alpha); }
++
++        @Override public void setColorFilter(ColorFilter cf) { paint.setColorFilter(cf); }
++
++        @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
++
++        @Override public void draw(Canvas canvas) {
++            int w = getBounds().width();
++            int h = getBounds().height();
++            if (w <= 0 || h <= 0) return;
++            rect.set(getBounds());
++            double radians = Math.toRadians(angle);
++            float dx = (float) Math.cos(radians);
++            float dy = (float) Math.sin(radians);
++            float half = Math.max(w, h);
++            paint.setShader(new LinearGradient(
++                    w / 2f - dx * half / 2f, h / 2f - dy * half / 2f,
++                    w / 2f + dx * half / 2f, h / 2f + dy * half / 2f,
++                    new int[]{start, mid, end}, stops, Shader.TileMode.CLAMP));
++            canvas.drawRoundRect(rect, radiusPx, radiusPx, paint);
++        }
+     }
+ }
+diff --git a/app/src/main/res/values/strings_pad_account.xml b/app/src/main/res/values/strings_pad_account.xml
+new file mode 100644
+index 0000000..edb74b3
+--- /dev/null
++++ b/app/src/main/res/values/strings_pad_account.xml
+@@ -0,0 +1,49 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- 平板主控端（AccountActivity）文案：账号服务主卡 / 设备卡 / 串流参数 / 账号路由 / 登录卡 / 本机卡。 -->
++<resources>
++    <!-- 设备路由 -->
++    <string name="pad_account_service_title">账号服务</string>
++    <string name="pad_account_devices_title">设备</string>
++    <string name="pad_account_filter_all">全部</string>
++    <string name="pad_account_filter_online">在线</string>
++    <string name="pad_account_stream_title">串流参数</string>
++    <string name="pad_account_stream_button">串流设置</string>
++    <string name="pad_account_refresh">刷新</string>
++    <string name="pad_account_turn">TURN</string>
++    <string name="pad_account_unknown">—</string>
++    <string name="pad_account_master">主控</string>
++    <string name="pad_account_controlled">被控</string>
++    <string name="pad_account_online_count">%1$d / %2$d 在线</string>
++    <string name="pad_account_device_count">%1$d 台</string>
++    <string name="pad_account_service_online">服务在线</string>
++    <string name="pad_account_service_error">服务异常</string>
++    <string name="pad_account_spec_resolution">分辨率</string>
++    <string name="pad_account_spec_fps">帧率</string>
++    <string name="pad_account_spec_bitrate">码率</string>
++    <string name="pad_account_spec_codec">编码</string>
++    <string name="pad_account_profile">%1$s · %2$d</string>
++
++    <!-- 账号路由 -->
++    <string name="pad_account_kv_account">账号</string>
++    <string name="pad_account_kv_service">服务</string>
++    <string name="pad_account_kv_version">版本</string>
++    <string name="pad_account_kv_devices">设备</string>
++    <string name="pad_account_admin">管理员</string>
++    <string name="pad_account_login_title">登录</string>
++    <string name="pad_account_credentials_saved">已保存凭据</string>
++    <string name="pad_account_credentials_missing">未保存</string>
++    <string name="pad_account_remember">记住密码</string>
++    <string name="pad_account_auto_login">自动登录</string>
++    <string name="pad_account_logout_note">退出将清除已保存的密码</string>
++    <string name="pad_account_logout">退出登录</string>
++    <string name="pad_account_local_title">本机</string>
++    <string name="pad_account_kv_screen">屏幕</string>
++    <string name="pad_account_kv_system">系统</string>
++    <string name="pad_account_kv_model">机型</string>
++    <string name="pad_account_kv_app_version">应用版本</string>
++    <string name="pad_account_screen_spec">%1$d×%2$d · %3$d dpi</string>
++
++    <!-- 登录页 -->
++    <string name="pad_account_show_password">显示密码</string>
++    <string name="pad_account_hide_password">隐藏密码</string>
++</resources>
+diff --git a/app/src/test/java/com/limelight/poca/AccountPadTest.java b/app/src/test/java/com/limelight/poca/AccountPadTest.java
+new file mode 100644
+index 0000000..e757d64
+--- /dev/null
++++ b/app/src/test/java/com/limelight/poca/AccountPadTest.java
+@@ -0,0 +1,563 @@
++package com.limelight.poca;
++
++import android.app.Application;
++import android.content.Context;
++import android.content.Intent;
++import android.content.SharedPreferences;
++import android.content.res.Configuration;
++import android.os.Looper;
++import android.view.View;
++import android.view.ViewGroup;
++import android.widget.Button;
++import android.widget.EditText;
++import android.widget.LinearLayout;
++import android.widget.ScrollView;
++
++import org.json.JSONArray;
++import org.junit.After;
++import org.junit.Before;
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.Robolectric;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.RuntimeEnvironment;
++import org.robolectric.annotation.Config;
++
++import java.util.ArrayList;
++import java.util.List;
++import java.util.concurrent.atomic.AtomicInteger;
++import java.util.function.BooleanSupplier;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertNotNull;
++import static org.junit.Assert.assertNull;
++import static org.junit.Assert.assertTrue;
++import static org.junit.Assert.fail;
++import static org.robolectric.Shadows.shadowOf;
++
++/**
++ * 平板主控端（AccountActivity）的布局回归：横屏登录两栏、设备 bento / 本地筛选、竖屏单列、
++ * 账号路由、旋转不重发网络请求，以及手机原布局的关键节点仍在。
++ * 登录/设备列表请求换成不发网络的假实现（与 AccountLoginRememberTest 同一套接缝）。
++ */
++@RunWith(RobolectricTestRunner.class)
++@Config(sdk = 28, application = Application.class)
++public class AccountPadTest {
++    /** 3 台设备：2 在线（Windows + 已登记证书）/ 1 离线。 */
++    private static final String DEVICE_JSON = "["
++            + "{\"id\":1,\"name\":\"DESKTOP-EXAMPLE\",\"platform\":\"windows\",\"approved\":true,"
++            + "\"online\":true,\"capabilities\":{\"server_cert_der\":\"fixture-pin\"}},"
++            + "{\"id\":2,\"name\":\"STUDIO-RTX\",\"platform\":\"windows\",\"approved\":true,"
++            + "\"online\":true,\"capabilities\":{\"server_cert_der\":\"fixture-pin\"}},"
++            + "{\"id\":3,\"name\":\"OFFICE-PC\",\"platform\":\"windows\",\"approved\":true,"
++            + "\"online\":false,\"capabilities\":{\"server_cert_der\":\"fixture-pin\"}}"
++            + "]";
++
++    public static class Fixture extends AccountActivity {
++        static volatile JSONArray rows = new JSONArray();
++        final AtomicInteger deviceCalls = new AtomicInteger();
++
++        @Override PocaClient.Session login(String service, String name, String password) throws Exception {
++            return new PocaClient.Session("fixture-token", Boolean.FALSE);
++        }
++
++        @Override org.json.JSONArray devices(String service, String token) throws Exception {
++            deviceCalls.incrementAndGet();
++            return new JSONArray(rows.toString());
++        }
++    }
++
++    private Context context;
++    private Fixture activity;
++
++    @Before public void setUp() throws Exception {
++        context = RuntimeEnvironment.getApplication();
++        prefs().edit().clear().commit();
++        Fixture.rows = new JSONArray(DEVICE_JSON);
++    }
++
++    @After public void tearDown() {
++        if (activity != null) {
++            activity.finish();
++            activity = null;
++        }
++        prefs().edit().clear().commit();
++        try {
++            Fixture.rows = new JSONArray();
++        } catch (Exception ignored) {
++            Fixture.rows = new JSONArray();
++        }
++    }
++
++    // ================= 工具 =================
++
++    private SharedPreferences prefs() {
++        return context.getSharedPreferences("poca_account", Context.MODE_PRIVATE);
++    }
++
++    private Fixture start() {
++        activity = Robolectric.buildActivity(Fixture.class).create().start().get();
++        shadowOf(Looper.getMainLooper()).idle();
++        return activity;
++    }
++
++    /** 已登录启动：写入服务/账号/令牌，再铺设备页。 */
++    private Fixture startSignedIn() {
++        prefs().edit().putString("server", "https://account.invalid")
++                .putString("user", "member").putString("bearer", "fixture-token").commit();
++        return start();
++    }
++
++    /** 已登录 + 指定初始路由（模拟管理页「账号」入口带 PadShell.EXTRA_ROUTE 启动）。 */
++    private Fixture startSignedInAtRoute(int route) {
++        prefs().edit().putString("server", "https://account.invalid")
++                .putString("user", "member").putString("bearer", "fixture-token").commit();
++        Intent intent = new Intent(context, Fixture.class);
++        intent.putExtra(PadShell.EXTRA_ROUTE, route);
++        activity = Robolectric.buildActivity(Fixture.class, intent).create().start().get();
++        shadowOf(Looper.getMainLooper()).idle();
++        return activity;
++    }
++
++    private View decor() {
++        return activity.getWindow().getDecorView();
++    }
++
++    private void until(BooleanSupplier check) {
++        for (int i = 0; i < 250; i++) {
++            shadowOf(Looper.getMainLooper()).idle();
++            if (check.getAsBoolean()) return;
++            try {
++                Thread.sleep(8);
++            } catch (InterruptedException ignored) {
++                Thread.currentThread().interrupt();
++                break;
++            }
++        }
++        fail("等待条件超时");
++    }
++
++    private void idle() {
++        shadowOf(Looper.getMainLooper()).idle();
++    }
++
++    private static void collectTagged(View root, String tag, List<View> out) {
++        if (root == null) return;
++        if (tag.equals(root.getTag())) out.add(root);
++        if (root instanceof ViewGroup) {
++            ViewGroup group = (ViewGroup) root;
++            for (int i = 0; i < group.getChildCount(); i++) collectTagged(group.getChildAt(i), tag, out);
++        }
++    }
++
++    private static List<View> tagged(View root, String tag) {
++        List<View> out = new ArrayList<>();
++        collectTagged(root, tag, out);
++        return out;
++    }
++
++    private static void collectButtons(View root, List<Button> out) {
++        if (root == null) return;
++        if (root instanceof Button) out.add((Button) root);
++        if (root instanceof ViewGroup) {
++            ViewGroup group = (ViewGroup) root;
++            for (int i = 0; i < group.getChildCount(); i++) collectButtons(group.getChildAt(i), out);
++        }
++    }
++
++    private static Button button(View root, String text) {
++        List<Button> buttons = new ArrayList<>();
++        collectButtons(root, buttons);
++        for (Button b : buttons) {
++            if (text.contentEquals(b.getText())) return b;
++        }
++        return null;
++    }
++
++    /** 带唯一隐藏标题的分段按钮（PocaUi.segmented 给选项打了 tag "seg"）。 */
++    private static Button segment(View root, String text) {
++        List<Button> buttons = new ArrayList<>();
++        collectButtons(root, buttons);
++        for (Button b : buttons) {
++            if ("seg".equals(b.getTag()) && text.contentEquals(b.getText())) return b;
++        }
++        return null;
++    }
++
++    private static void collectEditTexts(View root, List<EditText> out) {
++        if (root == null) return;
++        if (root instanceof EditText) out.add((EditText) root);
++        if (root instanceof ViewGroup) {
++            ViewGroup group = (ViewGroup) root;
++            for (int i = 0; i < group.getChildCount(); i++) collectEditTexts(group.getChildAt(i), out);
++        }
++    }
++
++    private static List<EditText> editTexts(View root) {
++        List<EditText> out = new ArrayList<>();
++        collectEditTexts(root, out);
++        return out;
++    }
++
++    private static boolean containsText(View root, String wanted) {
++        if (root == null) return false;
++        if (root instanceof android.widget.TextView
++                && wanted.contentEquals(((android.widget.TextView) root).getText())) {
++            return true;
++        }
++        if (root instanceof ViewGroup) {
++            ViewGroup group = (ViewGroup) root;
++            for (int i = 0; i < group.getChildCount(); i++) {
++                if (containsText(group.getChildAt(i), wanted)) return true;
++            }
++        }
++        return false;
++    }
++
++    private static View byTag(View root, String tag) {
++        List<View> found = tagged(root, tag);
++        return found.isEmpty() ? null : found.get(0);
++    }
++
++    private static void collectDescriptions(View root, String description, List<View> out) {
++        if (root == null) return;
++        CharSequence actual = root.getContentDescription();
++        if (actual != null && description.contentEquals(actual)) out.add(root);
++        if (root instanceof ViewGroup) {
++            ViewGroup group = (ViewGroup) root;
++            for (int i = 0; i < group.getChildCount(); i++) {
++                collectDescriptions(group.getChildAt(i), description, out);
++            }
++        }
++    }
++
++    private static View byDescription(View root, String description) {
++        List<View> found = new ArrayList<>();
++        collectDescriptions(root, description, found);
++        return found.isEmpty() ? null : found.get(0);
++    }
++
++    private static void collectTexts(View root, String text, List<View> out) {
++        if (root == null) return;
++        if (root instanceof android.widget.TextView
++                && text.contentEquals(((android.widget.TextView) root).getText())) {
++            out.add(root);
++        }
++        if (root instanceof ViewGroup) {
++            ViewGroup group = (ViewGroup) root;
++            for (int i = 0; i < group.getChildCount(); i++) collectTexts(group.getChildAt(i), text, out);
++        }
++    }
++
++    private static View byText(View root, String text) {
++        List<View> found = new ArrayList<>();
++        collectTexts(root, text, found);
++        return found.isEmpty() ? null : found.get(0);
++    }
++
++    /** 从文本节点向上找可点击的行容器（rail 行是可点击 ViewGroup）。 */
++    private static View clickableAncestor(View view) {
++        View current = view;
++        while (current != null) {
++            if (current.isClickable()) return current;
++            if (!(current.getParent() instanceof View)) return null;
++            current = (View) current.getParent();
++        }
++        return null;
++    }
++
++    private static ScrollView scrollView(View root) {
++        if (root instanceof ScrollView) return (ScrollView) root;
++        if (root instanceof ViewGroup) {
++            ViewGroup group = (ViewGroup) root;
++            for (int i = 0; i < group.getChildCount(); i++) {
++                ScrollView found = scrollView(group.getChildAt(i));
++                if (found != null) return found;
++            }
++        }
++        return null;
++    }
++
++    private static int px(int dp) {
++        return PocaTokens.px(RuntimeEnvironment.getApplication(), dp);
++    }
++
++    private static float weight(View view) {
++        ViewGroup.LayoutParams lp = view.getLayoutParams();
++        return lp instanceof LinearLayout.LayoutParams ? ((LinearLayout.LayoutParams) lp).weight : -1f;
++    }
++
++    // ================= 横屏登录 =================
++
++    @Test
++    @Config(qualifiers = "sw600dp-w1280dp-h800dp")
++    public void padWideLoginSplitsBrandAndFormWithoutDemoCards() {
++        start();
++
++        ScrollView scroll = scrollView(decor());
++        assertNotNull(scroll);
++        assertTrue(scroll.getChildAt(0) instanceof LinearLayout);
++        LinearLayout split = (LinearLayout) scroll.getChildAt(0);
++        assertEquals(LinearLayout.HORIZONTAL, split.getOrientation());
++        assertEquals(2, split.getChildCount());
++        assertEquals(1f, ((LinearLayout.LayoutParams) split.getChildAt(0).getLayoutParams()).weight, 0.0001f);
++        LinearLayout form = (LinearLayout) split.getChildAt(1);
++        assertEquals(px(PocaTokens.PAD_FORM_W),
++                form.getLayoutParams().width);
++
++        // 记住密码 / 自动登录仍用原来的 tag，且互相联动。
++        View remember = byTag(decor(), "remember");
++        View auto = byTag(decor(), "auto-login");
++        assertNotNull(remember);
++        assertNotNull(auto);
++        auto.performClick();
++        assertTrue(PocaLoginVault.autoLoginSelected(context));
++        assertTrue(PocaLoginVault.rememberSelected(context));
++        assertTrue(((PocaUi.PocaSwitch) remember).isChecked());
++        remember.performClick();
++        assertFalse(PocaLoginVault.rememberSelected(context));
++        assertFalse(((PocaUi.PocaSwitch) auto).isChecked());
++
++        // 密码显示切换：eye 图标按钮 + 无障碍文案。
++        View eye = byDescription(decor(), "显示密码");
++        assertNotNull(eye);
++        eye.performClick();
++        assertNotNull(byDescription(decor(), "隐藏密码"));
++
++        // 登录页只到登录卡片：不做 demo 的「直连/中继」两张状态卡。
++        // 该省略是 lead 裁决过的既有用户明确要求（「登录页只需要实现到登录卡片，下方的直连/中继状态卡不需要做」），
++        // 不是实现缺失，后续 review 不要按设计稿缺口处理。
++        assertFalse(containsText(decor(), "直连"));
++        assertFalse(containsText(decor(), "中继"));
++        assertEquals(3, editTexts(decor()).size());
++        assertNotNull(button(decor(), "登录"));
++    }
++
++    // ================= 横屏设备路由 =================
++
++    @Test
++    @Config(qualifiers = "sw600dp-w1280dp-h800dp")
++    public void padWideDevicesBentoHasRailRowsOfflineStateAndFilter() {
++        Fixture screen = startSignedIn();
++        until(() -> tagged(decor(), AccountActivity.TAG_DEVICE_ROW).size() == 3);
++        idle();
++
++        // rail 保留：品牌副标 + 设备行计数 badge。
++        assertTrue(containsText(decor(), "主控端"));
++        assertNotNull("rail 设备 badge 应显示设备数", byDescription(decor(), "设备，3"));
++
++        // 设备路由三张卡 + 横屏 12 列 span（5+7 / 12）。
++        assertTrue(containsText(decor(), "账号服务"));
++        assertTrue(containsText(decor(), "串流参数"));
++        assertTrue(containsText(decor(), "TURN"));
++        List<View> rows = tagged(decor(), AccountActivity.TAG_BENTO_ROW);
++        assertEquals(2, rows.size());
++        assertEquals(5f, weight(((LinearLayout) rows.get(0)).getChildAt(0)), 0.0001f);
++        assertEquals(7f, weight(((LinearLayout) rows.get(0)).getChildAt(1)), 0.0001f);
++        assertEquals(12f, weight(((LinearLayout) rows.get(1)).getChildAt(0)), 0.0001f);
++
++        // 设备行：在线可点、离线 0.6 透明、无箭头、不可点。
++        for (View row : tagged(decor(), AccountActivity.TAG_DEVICE_ROW)) {
++            if (containsText(row, "OFFICE-PC")) {
++                assertEquals(0.6f, row.getAlpha(), 0.001f);
++                assertFalse(row.isClickable());
++            } else {
++                assertTrue(row.isClickable());
++            }
++        }
++
++        // 分段「在线」本地筛选（不改数据源）。
++        Button online = segment(decor(), "在线");
++        assertNotNull(online);
++        online.performClick();
++        idle();
++        assertEquals(2, tagged(decor(), AccountActivity.TAG_DEVICE_ROW).size());
++        assertFalse(containsText(decor(), "OFFICE-PC"));
++        assertEquals(1, screen.deviceCalls.get());
++
++        // 串流设置入口（只显示 + 入口，没有写偏好的快捷控件）、测试服务与退出登录在顶栏。
++        Button settings = button(decor(), "串流设置");
++        assertNotNull(settings);
++        assertNotNull(button(decor(), "刷新"));
++        assertNotNull(button(decor(), "测试服务"));
++        assertNotNull(byDescription(decor(), "退出登录"));
++        settings.performClick();
++        Intent started = shadowOf(activity).getNextStartedActivity();
++        assertNotNull(started);
++        assertEquals(PocaStreamSettingsActivity.class.getName(), started.getComponent().getClassName());
++    }
++
++    // ================= 竖屏平板 =================
++
++    @Test
++    @Config(qualifiers = "sw600dp-w800dp-h1280dp")
++    public void padPortraitStacksEveryCardInOneColumnAndKeepsRail() {
++        startSignedIn();
++        until(() -> tagged(decor(), AccountActivity.TAG_DEVICE_ROW).size() == 3);
++        idle();
++
++        // rail 保留。
++        assertTrue(containsText(decor(), "主控端"));
++        // 顶栏只留刷新：测试服务隐藏、退出登录收进账号卡。
++        Button test = button(decor(), "测试服务");
++        if (test != null) assertEquals(View.GONE, test.getVisibility());
++        View logout = byDescription(decor(), "退出登录");
++        if (logout != null) assertEquals(View.GONE, logout.getVisibility());
++
++        assertSingleColumn();
++        // 账号路由同样每卡通栏（rail 行在 PadShell 内部，按标签文本找到可点击行）。
++        View account = clickableAncestor(byText(decor(), "账号"));
++        assertNotNull(account);
++        account.performClick();
++        idle();
++        assertSingleColumn();
++        assertTrue(containsText(decor(), "本机"));
++        assertNotNull(button(decor(), "退出登录"));
++    }
++
++    private void assertSingleColumn() {
++        List<View> rows = tagged(decor(), AccountActivity.TAG_BENTO_ROW);
++        assertFalse(rows.isEmpty());
++        for (View row : rows) {
++            LinearLayout line = (LinearLayout) row;
++            assertEquals("竖屏每行只有一张卡", 1, line.getChildCount());
++            assertEquals(12f, weight(line.getChildAt(0)), 0.0001f);
++        }
++    }
++
++    // ================= 旋转重建 =================
++
++    @Test
++    @Config(qualifiers = "sw600dp-w1280dp-h800dp")
++    public void configurationChangeRebuildsFromCacheWithoutNewRequest() {
++        Fixture screen = startSignedIn();
++        until(() -> tagged(decor(), AccountActivity.TAG_DEVICE_ROW).size() == 3);
++        idle();
++        assertEquals(1, screen.deviceCalls.get());
++
++        Configuration changed = new Configuration(activity.getResources().getConfiguration());
++        changed.screenWidthDp = changed.screenWidthDp + 1;
++        activity.onConfigurationChanged(changed);
++        idle();
++        until(() -> tagged(decor(), AccountActivity.TAG_DEVICE_ROW).size() == 3);
++        assertEquals("旋转重建不应重新请求设备列表", 1, screen.deviceCalls.get());
++    }
++
++    @Test
++    @Config(qualifiers = "sw600dp-w1280dp-h800dp")
++    public void configurationChangeKeepsTypedLoginInputs() {
++        start();
++        List<EditText> fields = editTexts(decor());
++        assertEquals(3, fields.size());
++        fields.get(0).setText("https://account.invalid");
++        fields.get(1).setText("member");
++        fields.get(2).setText("typed-pass");
++        View remember = byTag(decor(), "remember");
++        assertNotNull(remember);
++        remember.performClick();
++
++        Configuration changed = new Configuration(activity.getResources().getConfiguration());
++        changed.screenWidthDp = changed.screenWidthDp + 1;
++        activity.onConfigurationChanged(changed);
++        idle();
++
++        List<EditText> rebuilt = editTexts(decor());
++        assertEquals(3, rebuilt.size());
++        assertEquals("https://account.invalid", rebuilt.get(0).getText().toString());
++        assertEquals("member", rebuilt.get(1).getText().toString());
++        assertEquals("typed-pass", rebuilt.get(2).getText().toString());
++        assertNotNull(byTag(decor(), "remember"));
++        assertTrue(((PocaUi.PocaSwitch) byTag(decor(), "remember")).isChecked());
++    }
++
++    // ================= 设备状态词 =================
++
++    @Test
++    @Config(qualifiers = "sw600dp-w1280dp-h800dp")
++    public void padDeviceStatesDistinguishPendingFromRevoked() throws Exception {
++        // 未授权且无显式撤销标记 → 待审批（warn）；只有显式 revoked/revoked_at 才是已撤销（danger）。
++        Fixture.rows = new JSONArray("["
++                + "{\"id\":4,\"name\":\"NEW-PC\",\"platform\":\"windows\",\"approved\":false,\"online\":false},"
++                + "{\"id\":5,\"name\":\"REVOKED-PC\",\"platform\":\"windows\",\"approved\":false,"
++                + "\"online\":false,\"revoked_at\":1730000000}]");
++        startSignedIn();
++        until(() -> tagged(decor(), AccountActivity.TAG_DEVICE_ROW).size() == 2);
++        idle();
++
++        View pendingRow = deviceRowContaining("NEW-PC");
++        View revokedRow = deviceRowContaining("REVOKED-PC");
++        assertNotNull(pendingRow);
++        assertNotNull(revokedRow);
++        assertTrue(containsText(pendingRow, "待审批"));
++        assertFalse(containsText(pendingRow, "已撤销"));
++        assertTrue(containsText(revokedRow, "已撤销"));
++        assertFalse(pendingRow.isClickable());
++        assertFalse(revokedRow.isClickable());
++    }
++
++    private View deviceRowContaining(String name) {
++        for (View row : tagged(decor(), AccountActivity.TAG_DEVICE_ROW)) {
++            if (containsText(row, name)) return row;
++        }
++        return null;
++    }
++
++    // ================= 平板初始路由（EXTRA_ROUTE） =================
++
++    @Test
++    @Config(qualifiers = "sw600dp-w1280dp-h800dp")
++    public void extraRouteAccountBuildsAccountRouteOnPad() {
++        startSignedInAtRoute(PadShell.ROUTE_ACCOUNT);
++        until(() -> containsText(decor(), "本机"));
++        idle();
++
++        // 直接落在账号路由：账号卡/登录卡/本机卡在场，设备路由主卡不在场。
++        assertTrue(containsText(decor(), "已保存凭据") || containsText(decor(), "未保存"));
++        assertNotNull(button(decor(), "退出登录"));
++        assertTrue(containsText(decor(), "服务"));
++        assertFalse(containsText(decor(), "账号服务"));
++        // rail 激活项同步为「账号」。
++        View accountNav = clickableAncestor(byText(decor(), "账号"));
++        assertNotNull(accountNav);
++        assertTrue(accountNav.isSelected());
++    }
++
++    // ================= 手机回归 =================
++
++    @Test
++    @Config(qualifiers = "sw411dp-w411dp-h891dp")
++    public void phoneLoginKeepsExistingForm() {
++        start();
++        assertEquals(3, editTexts(decor()).size());
++        assertNotNull(byTag(decor(), "remember"));
++        assertNotNull(byTag(decor(), "auto-login"));
++        assertNotNull(button(decor(), "登录"));
++        // 手机上不应出现平板 rail / bento 文案。
++        assertFalse(containsText(decor(), "主控端"));
++        assertFalse(containsText(decor(), "账号服务"));
++    }
++
++    @Test
++    @Config(qualifiers = "sw411dp-w411dp-h891dp")
++    public void phoneDirectoryKeepsExistingDockAndDeviceCards() {
++        startSignedIn();
++        until(() -> containsText(decor(), "DESKTOP-EXAMPLE"));
++        idle();
++
++        // v1 动作条仍在（刷新/管理/串流设置/测试服务/退出）。
++        for (String label : new String[]{"刷新", "管理", "串流设置", "测试服务", "退出"}) {
++            assertNotNull("手机动作条缺少「" + label + "」", button(decor(), label));
++        }
++        assertTrue(containsText(decor(), "OFFICE-PC"));
++        // 手机不做 bento 卡片。
++        assertFalse(containsText(decor(), "账号服务"));
++        assertNull(byTag(decor(), AccountActivity.TAG_DEVICE_ROW));
++
++        Button settings = button(decor(), "串流设置");
++        settings.performClick();
++        Intent started = shadowOf(activity).getNextStartedActivity();
++        assertNotNull(started);
++        assertEquals(PocaStreamSettingsActivity.class.getName(), started.getComponent().getClassName());
++    }
++}
