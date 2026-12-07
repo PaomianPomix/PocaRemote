@@ -62,12 +62,15 @@ host/poca-console/
 普通权限输入；以及为 P3 的 Winlogon 安全桌面采集/输入铺路。控制台、daemon、账号代理仍在
 `%LOCALAPPDATA%` 以普通用户运行，只是把「拉起 Sunshine」这一步交给服务。
 
-- **默认不安装**，安装包也不自动提权安装（从用户可写目录自动 runas 是本地提权路径）。
-  需要时由用户在**管理员 PowerShell** 手动执行一次（受保护文件来自当前安装根目录）：
+- **默认不勾选**；组件页勾选后，安装程序会请求**一次 UAC**，自动以管理员权限安装并启动
+  服务（内部经 `poca-launcher.exe --install-service` 调用随包脚本），不会再让用户去弹窗里
+  手打命令。不勾选时普通安装仍然完全无 UAC。
+- 也保留手动方式（受保护文件来自当前安装根目录）：
   ```powershell
   powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\PocaRemote\tools\install-host-service.ps1" -SourceDir "$env:LOCALAPPDATA\Programs\PocaRemote"
   ```
-  只看计划不改系统：追加 `-DryRun`；卸载：`-Uninstall`。详见
+  只看计划不改系统：追加 `-DryRun`；卸载：`-Uninstall`。卸载程序检测到服务时会同样请求
+  一次 UAC 自动移除；取消 UAC 则中止卸载并保留用户态文件。详见
   [host/poca-host-svc/README.md](../poca-host-svc/README.md)。
 - 安装后 `sunshine.exe`、`poca-display-guard.exe`、`assets\`、`poca-host-svc.exe` 位于
   `%ProgramFiles%\PocaRemote`（普通用户不可写）；控制 token 在
@@ -108,7 +111,7 @@ cd web; pnpm dev
 |---|---|---|
 | 状态聚合 | 被控端状态机、Sunshine/账号代理/虚拟屏驱动三项组件状态、服务端可达性与延迟、局域网地址、NAT 类别、会话与链路指标 | 复用 `%LOCALAPPDATA%\PocaRemote\AccountHost` 的既有登记、配置与日志 |
 | 一键上下线 | `POST /api/host/start\|stop` 拉起/回收 Sunshine 与账号代理，幂等、带状态机 | 只管理自己拉起的进程；外部同名进程只读展示 |
-| 受保护服务（可选 P1） | 检测 `%ProgramData%\PocaRemote\service.json` 与 `PocaHostSvc`；服务可用时让服务以 SYSTEM 在活动控制台会话启动/停止 Sunshine，`state.console.serviceMode` 反映模式，组件 PID/状态来自服务 status 轮询；服务不可用/请求失败自动回退旧 spawn 模式并在事件中说明；配合 P3 0056 补丁实现 Winlogon GDI 采集/输入桌面同步 | 服务安装/卸载由 `tools/install-host-service.ps1` 手动提权执行（安装包不自动 UAC）；受保护文件只在 `%ProgramFiles%\PocaRemote`；真实 UAC/锁屏需装服务后测试机验收 |
+| 受保护服务（可选 P1） | 检测 `%ProgramData%\PocaRemote\service.json` 与 `PocaHostSvc`；服务可用时让服务以 SYSTEM 在活动控制台会话启动/停止 Sunshine，`state.console.serviceMode` 反映模式，组件 PID/状态来自服务 status 轮询；服务不可用/请求失败自动回退旧 spawn 模式并在事件中说明；配合 P3 0056 补丁实现 Winlogon GDI 采集/输入桌面同步 | 组件页勾选后安装程序请求一次 UAC 自动安装/启动服务；卸载器同样自动请求 UAC 移除；受保护文件只在 `%ProgramFiles%\PocaRemote`；真实 UAC/锁屏需装服务后测试机验收 |
 | 账号 | 设备登记：填账号密码登录一次即登记本机为被控设备（DPAPI 保护令牌，写 `device.json`），已登记时显示设备身份 | 不保存账号密码；不提供注销/换账号，换服务需先移除旧身份 |
 | 开机自启 | 注册/移除 HKCU Run 的 `PocaConsole`：安装版优先指向 `poca-launcher.exe --autostart`（无控制台窗口），找不到启动器时回退到隐藏运行的 `start-console.ps1 -NoElevate`；界面标签显示注册表实测状态；同一张卡片的「启动后自动上线」让控制台被自启拉起后自动拉起 Sunshine 与账号代理（失败重试两次，未登记设备时跳过） | 普通权限自启、登录不弹 UAC；安装包不再创建启动文件夹快捷方式；不接管计划任务，不做提权自启 |
 | 托盘 | 通知区图标按状态着色；左键打开/激活主界面；右键「打开主界面 / 状态速览 / 退出程序」；状态速览六行（被控端、设备、会话、服务端、虚拟屏、控制台）；退出确认后优雅下线并关闭窗口；守护失联自动退出 | 仅 Windows（Windows PowerShell 5.1 + WinForms）；关闭窗口不退出；自启仍会打开窗口 |
@@ -146,5 +149,5 @@ powershell -NoProfile -STA -File .\tray.ps1 -Probe -Port 47800
 - 服务端管理：管理员密码只在一次登录请求里使用，不保存；服务端 Bearer 令牌只存 daemon 内存，只有「记住登录」才经当前 Windows 用户 DPAPI 保护后落盘（`Console\admin-session.json`，退出登录/失效/服务地址变更即删除）；令牌不进 SPA 响应、事件流或 `/api/state`。
 - 默认不删除、不改写被控端状态目录中的登记与票据；只有用户主动登记时写 `device.json`，上线时补齐 `sunshine.conf` 的 `native_pen_touch`，以及按「音频接管」设置原子写 `host-audio` 策略文件；自启只写自己的 `HKCU\...\Run\PocaConsole` 值。
 - 虚拟屏驱动管理：安装/启用/禁用要求被控端离线，一次只允许一个操作，已存在设备拒绝重复安装，检测失败拒绝改动；提权只经 UAC 弹窗（可取消）；只管理 ROOT 枚举的 MttVDD；不卸载、不重启、不改 Secure Boot / 测试签名 / GPO / 显示拓扑。
-- 受保护服务（可选）：只监听 `127.0.0.1`，所有请求常量时间校验 token；只接受 `status` / `start-sunshine` / `stop-sunshine`，`exe` 必须是 `%ProgramFiles%\PocaRemote\sunshine.exe`，无任意命令/文件/注册表接口；安装包不自动提权，服务安装/卸载由用户在管理员终端手动执行脚本（脚本位于用户可写目录的残留风险见 [host/poca-host-svc/README.md](../poca-host-svc/README.md#5-安装卸载手动提权一次)）。
+- 受保护服务（可选）：只监听 `127.0.0.1`，所有请求常量时间校验 token；只接受 `status` / `start-sunshine` / `stop-sunshine`，`exe` 必须是 `%ProgramFiles%\PocaRemote\sunshine.exe`，无任意命令/文件/注册表接口；安装/卸载只在用户勾选组件或运行卸载程序时请求一次 UAC，脚本位于用户可写目录、当前无签名的残留风险见 [host/poca-host-svc/README.md](../poca-host-svc/README.md#5-安装卸载需要一次管理员授权)。
 - 详见 [API 契约 · 安全边界](../../docs/host-console-api.md#4-安全边界) 与 [驱动管理 · 安全边界](../../docs/host-console-driver.md#8-安全边界)。

@@ -12,3 +12,9 @@ func startConsole(string, []string, string, bool) (int, error) {
 
 // notifyMessage is a no-op outside Windows (there is no MessageBox to show).
 func notifyMessage(string, string) {}
+
+// runElevatedServiceAction is only meaningful on Windows; keep the package
+// cross-compilable for Linux CI.
+func runElevatedServiceAction(string, bool) (int, error) {
+	return exitFailure, errors.New("poca-launcher 的受保护服务安装/卸载只支持 Windows")
+}

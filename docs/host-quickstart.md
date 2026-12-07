@@ -55,13 +55,15 @@ curl -s https://poca.example.org:8443/api/healthz
 
 6. 每次开机手动打开控制台、再点「上线」很麻烦时：在控制台「设置 → 开机自启」同时打开「随 Windows 启动」与「启动后自动上线」。之后开机登录后会自己拉起 Sunshine 与账号代理，主控端设备列表里直接显示在线；线上过程中失败会自动重试两次（间隔 20 秒），仍失败则停在控制台里给出原因，可手动点「上线」。设备未登记或缺少 `sunshine.conf` 时自动上线会跳过，不会反复报错。开机自启写 HKCU Run 的 `PocaConsole` 值，优先指向 `poca-launcher.exe --autostart`（普通权限、无控制台窗口、登录不弹 UAC）；安装包不再创建「启动」文件夹快捷方式，升级/卸载会清掉旧版残留。
 
-7. （可选，P1）需要「登录后无人值守 + SYSTEM 高完整性」时，可在普通安装完成后**手动**安装受保护服务（安装包不会自动提权调用任何脚本）：打开管理员 PowerShell（右键开始菜单 → 终端(管理员)），执行
+7. （可选，P1）需要「登录后无人值守 + SYSTEM 高完整性」时，在安装向导的组件页勾选「受保护服务模式（可选，安装时请求一次 UAC）」。勾选后安装程序会请求**一次 UAC**，自动把 `sunshine.exe`、`poca-display-guard.exe`、`assets\`、`poca-host-svc.exe` 复制到 `%ProgramFiles%\PocaRemote`，创建 LocalSystem 服务 `PocaHostSvc` 并启动；取消 UAC 只会跳过服务，控制台仍按普通权限安装完成。不勾选时普通安装完全无 UAC。
+
+   也可以在安装后手动执行（受保护文件来自当前安装根目录）：
 
    ```powershell
    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\PocaRemote\tools\install-host-service.ps1" -SourceDir "$env:LOCALAPPDATA\Programs\PocaRemote"
    ```
 
-   它会把 `sunshine.exe`、`poca-display-guard.exe`、`assets\`、`poca-host-svc.exe` 复制到 `%ProgramFiles%\PocaRemote`，创建 LocalSystem 服务 `PocaHostSvc`，并把控制 token 写入 `%ProgramData%\PocaRemote\service.json`。之后控制台上线时由服务以 SYSTEM 在活动控制台会话启动 Sunshine；**服务未安装/不可用时自动回退旧的普通权限模式**，不会破坏现有部署。只看计划不改系统可加 `-DryRun`；卸载用 `-Uninstall`。安装脚本位于用户可写目录，管理员执行前请确认来源可信（长期需要签名/机器级安装器）。P3 的 Winlogon GDI 采集与输入桌面同步已随 Sunshine 实现：服务模式下串流中触发 UAC/锁屏应能看到并操作安全桌面；**本机非 SYSTEM，尚未做真机 UAC 验收**，请按第 8 步在测试机验证。
+   控制 token 写入 `%ProgramData%\PocaRemote\service.json`。之后控制台上线时由服务以 SYSTEM 在活动控制台会话启动 Sunshine；**服务未安装/不可用时自动回退旧的普通权限模式**，不会破坏现有部署。只看计划不改系统可加 `-DryRun`；手动卸载用 `-Uninstall`，卸载程序检测到服务时会自动请求一次 UAC 移除。安装脚本位于用户可写目录，管理员执行前请确认来源可信（长期需要签名/机器级安装器）。P3 的 Winlogon GDI 采集与输入桌面同步已随 Sunshine 实现：服务模式下串流中触发 UAC/锁屏应能看到并操作安全桌面；**本机非 SYSTEM，尚未做真机 UAC 验收**，请按第 8 步在测试机验证。
 
 8. （可选，P1 + P3 验收）安装服务后确认 `sunshine.exe` 在任务管理器中以 `SYSTEM` 运行（控制台 `state.console.serviceMode=true`）。保持串流，在主机上触发 UAC（例如右键任意程序 → 以管理员身份运行），客户端应在 1–2 秒内显示 UAC 画面并可点击“是/否”；结束后回到普通桌面继续串流。再试一次锁屏（Win+L）确认能看到锁屏并输入密码。若失败，收集 Sunshine 日志中的 `Capturing secure desktop`、`Input thread attached to desktop`、`Failed to attach the input thread` 等行。未安装服务时行为保持旧模式（不显示 UAC 画面）。
 

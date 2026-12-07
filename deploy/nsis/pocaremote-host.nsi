@@ -59,7 +59,7 @@ VIAddVersionKey /LANG=0 "LegalCopyright" "GPL-3.0-or-later；上游 Sunshine 为
 !define MUI_UNICON "${ICON}"
 !define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TITLE "PocaRemote 被控端 ${VERSION}"
-!define MUI_WELCOMEPAGE_TEXT "本向导把 PocaRemote Windows 被控端装到当前用户目录：Sunshine 串流运行时、账号代理、本地控制台（含 Web 界面与托盘）以及控制台自带的 Node 运行时。$\r$\n$\r$\n安装不需要管理员权限，也不会改动系统级设置。装完从开始菜单启动「PocaRemote 控制台」，在控制台「设置」里填写自建账号服务地址并登录。"
+!define MUI_WELCOMEPAGE_TEXT "本向导把 PocaRemote Windows 被控端装到当前用户目录：Sunshine 串流运行时、账号代理、本地控制台（含 Web 界面与托盘）以及控制台自带的 Node 运行时。$\r$\n$\r$\n默认安装不需要管理员权限，也不会改动系统级设置；如果勾选「受保护服务模式」，安装程序会额外请求一次 UAC，以 SYSTEM 安装受保护服务。装完从开始菜单启动「PocaRemote 控制台」，在控制台「设置」里填写自建账号服务地址并登录。"
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_FUNCTION LaunchConsole
 !define MUI_FINISHPAGE_RUN_TEXT "启动 PocaRemote 控制台"
@@ -140,13 +140,29 @@ Section "桌面快捷方式" SEC_DESKTOP
 SectionEnd
 
 ; 受保护服务模式（可选，P1）：
-; 安全约束：安装包**不会**从用户可写目录（$INSTDIR 在 %LOCALAPPDATA%）自动 runas/提权任何
-; 脚本或 exe —— 否则恶意程序可替换脚本并在下一次安装时拿到管理员权限。这里只展示手动
-; 安装指引；真正的服务安装由用户在管理员终端显式执行 tools\install-host-service.ps1。
-; 该 Section 默认不勾选（Section /o），不会给普通安装带来 UAC。
-Section /o "受保护服务模式（可选，需管理员手动安装）" SEC_SERVICE
-  DetailPrint "受保护服务模式需要管理员手动安装（安装包不会自动提权）"
-  MessageBox MB_OK|MB_ICONINFORMATION "受保护服务（PocaHostSvc）是可选的 P1 增强，安装包不会自动提权安装它。$\r$\n$\r$\n如需要（SYSTEM + 控制台会话运行 Sunshine），请在管理员 PowerShell 中手动执行：$\r$\n$\r$\n  powershell.exe -NoProfile -ExecutionPolicy Bypass -File $\"$INSTDIR\tools\install-host-service.ps1$\" -SourceDir $\"$INSTDIR$\"$\r$\n$\r$\n不安装时控制台仍按旧方式以当前用户权限运行 Sunshine，功能不受影响。$\r$\nUAC 画面串流还需要 P3 的 Winlogon 采集/输入（本轮未实现）。"
+; 用户勾选该组件即视为明确同意一次管理员授权：由 poca-launcher --install-service
+; 通过 ShellExecuteEx("runas") 请求 UAC，并在 elevated PowerShell 里执行随包的
+; tools\install-host-service.ps1。安装失败/取消 UAC 时只提示结果并继续安装控制台，
+; 不再让用户去弹窗里手打命令。
+; 该 Section 默认不勾选（Section /o）：不勾选时普通安装仍完全无 UAC。
+Section /o "受保护服务模式（可选，安装时请求一次 UAC）" SEC_SERVICE
+  ${If} ${Silent}
+    DetailPrint "静默安装不请求管理员授权：跳过受保护服务。"
+  ${Else}
+    DetailPrint "正在请求管理员授权以安装受保护服务（UAC）…"
+    ${If} ${FileExists} "${LAUNCHER}"
+      ExecWait '"${LAUNCHER}" --install-service' $R0
+      ${If} $R0 == 0
+        DetailPrint "受保护服务已安装并启动。"
+      ${ElseIf} $R0 == 1223
+        MessageBox MB_OK|MB_ICONINFORMATION "已取消管理员授权，受保护服务未安装。$\r$\n$\r$\n控制台已经安装，仍会按普通权限运行；如需服务模式，请重新运行安装程序并保留「受保护服务模式」勾选。"
+      ${Else}
+        MessageBox MB_OK|MB_ICONEXCLAMATION "受保护服务安装失败（退出码 $R0）。$\r$\n$\r$\n控制台已经安装，仍可按普通权限运行。可查看 %ProgramData%\PocaRemote\service.log，或重新运行安装程序重试。"
+      ${EndIf}
+    ${Else}
+      MessageBox MB_OK|MB_ICONEXCLAMATION "安装目录缺少 poca-launcher.exe，无法请求管理员权限安装受保护服务。控制台仍会按普通权限运行。"
+    ${EndIf}
+  ${EndIf}
 SectionEnd
 
 ; 「开机时自动启动控制台」不再由安装包创建启动文件夹快捷方式：旧版那条快捷方式不带
@@ -163,12 +179,48 @@ Section "Uninstall"
     Pop $0
   ${EndIf}
 
-  ; 可选 P1 受保护服务以 LocalSystem 运行、文件在 %ProgramFiles%，只能由管理员卸载。
-  ; 卸载器不自动提权；发现服务时提示先手动卸载，并把「继续卸载用户态控制台」作为显式选择。
+  ; 可选 P1 受保护服务以 LocalSystem 运行、文件在 %ProgramFiles%。卸载时同样由
+  ; poca-launcher --uninstall-service 请求一次 UAC；取消/失败则中止卸载，避免
+  ; 留下「服务还在但用户态文件被删」的半卸载状态。
   ReadRegStr $0 HKLM "SYSTEM\CurrentControlSet\Services\PocaHostSvc" "ImagePath"
   ${If} $0 != ""
-    MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION "检测到受保护服务 PocaHostSvc（以 SYSTEM 运行）。$\r$\n$\r$\n建议先点「取消」，在管理员 PowerShell 中卸载服务后再重新运行卸载程序：$\r$\n  powershell.exe -NoProfile -ExecutionPolicy Bypass -File $\"$INSTDIR\tools\install-host-service.ps1$\" -Uninstall$\r$\n$\r$\n若选择「确定」继续，将只卸载当前用户的控制台（受保护服务与 %ProgramFiles%\PocaRemote 会保留，需稍后手动清理）。" IDOK +2
-    Abort
+    ${If} ${Silent}
+      DetailPrint "检测到受保护服务；静默卸载不请求管理员授权，已中止。"
+      SetErrorLevel 2
+      Abort
+    ${Else}
+      DetailPrint "正在请求管理员授权以卸载受保护服务（UAC）…"
+      ${If} ${FileExists} "${LAUNCHER}"
+        ExecWait '"${LAUNCHER}" --uninstall-service' $R0
+        ${If} $R0 == 0
+          ; sc delete 后注册表键可能短暂残留，最多等 10 秒。
+          StrCpy $R1 0
+          serviceWait:
+            ReadRegStr $0 HKLM "SYSTEM\CurrentControlSet\Services\PocaHostSvc" "ImagePath"
+            ${If} $0 == ""
+              Goto serviceGone
+            ${EndIf}
+            Sleep 500
+            IntOp $R1 $R1 + 1
+            ${If} $R1 < 20
+              Goto serviceWait
+            ${EndIf}
+          MessageBox MB_OK|MB_ICONEXCLAMATION "受保护服务卸载后仍检测到服务注册，卸载未完成。请重新运行卸载程序。"
+          Abort
+          serviceGone:
+          DetailPrint "受保护服务已卸载。"
+        ${ElseIf} $R0 == 1223
+          MessageBox MB_OK|MB_ICONINFORMATION "已取消管理员授权，受保护服务尚未卸载。$\r$\n$\r$\n请重新运行卸载程序并同意 UAC；控制台文件暂未删除。"
+          Abort
+        ${Else}
+          MessageBox MB_OK|MB_ICONEXCLAMATION "受保护服务卸载失败（退出码 $R0）。$\r$\n$\r$\n卸载未完成，请查看 %ProgramData%\PocaRemote\service.log 或重新运行卸载程序。"
+          Abort
+        ${EndIf}
+      ${Else}
+        MessageBox MB_OK|MB_ICONEXCLAMATION "安装目录缺少 poca-launcher.exe，无法请求管理员权限卸载受保护服务。请重新安装当前版本后再卸载。"
+        Abort
+      ${EndIf}
+    ${EndIf}
   ${EndIf}
 
   Delete "$DESKTOP\PocaRemote 控制台.lnk"
@@ -197,5 +249,5 @@ SectionEnd
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
   !insertmacro MUI_DESCRIPTION_TEXT ${SEC_CORE} "Sunshine 运行时、账号代理、本地控制台、静默启动器与自带 Node 运行时（必需）。"
   !insertmacro MUI_DESCRIPTION_TEXT ${SEC_DESKTOP} "在桌面创建「PocaRemote 控制台」快捷方式（经 poca-launcher.exe 静默启动）。"
-  !insertmacro MUI_DESCRIPTION_TEXT ${SEC_SERVICE} "可选 P1：显示受保护服务的手动安装命令。安装包不会自动提权；需要时由用户在管理员终端运行 tools\install-host-service.ps1。"
+  !insertmacro MUI_DESCRIPTION_TEXT ${SEC_SERVICE} "可选 P1：勾选后安装程序会请求一次 UAC，以 SYSTEM 安装/启动受保护服务；卸载时同样请求一次 UAC。不勾选则控制台以普通权限运行 Sunshine。"
 !insertmacro MUI_FUNCTION_DESCRIPTION_END

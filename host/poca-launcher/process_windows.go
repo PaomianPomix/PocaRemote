@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 	"unsafe"
@@ -73,9 +74,140 @@ func openChildLog(path string) (*os.File, error) {
 }
 
 var (
-	user32          = syscall.NewLazyDLL("user32.dll")
-	procMessageBoxW = user32.NewProc("MessageBoxW")
+	user32               = syscall.NewLazyDLL("user32.dll")
+	shell32              = syscall.NewLazyDLL("shell32.dll")
+	kernel32             = syscall.NewLazyDLL("kernel32.dll")
+	procMessageBoxW      = user32.NewProc("MessageBoxW")
+	procShellExecuteExW  = shell32.NewProc("ShellExecuteExW")
+	procWaitForSingleObj = kernel32.NewProc("WaitForSingleObject")
+	procGetExitCode      = kernel32.NewProc("GetExitCodeProcess")
+	procCloseHandle      = kernel32.NewProc("CloseHandle")
 )
+
+const (
+	seeMaskNoCloseProcess = 0x00000040
+	seeMaskNoAsync        = 0x00000100
+	swHide                = 0
+	infinite              = 0xFFFFFFFF
+	waitObject0           = 0
+	errorCancelled        = 1223
+)
+
+// shellExecuteInfo mirrors SHELLEXECUTEINFOW. Only the fields needed by the
+// launcher are declared; cbSize must be filled with unsafe.Sizeof.
+type shellExecuteInfo struct {
+	cbSize       uint32
+	fMask        uint32
+	hwnd         uintptr
+	lpVerb       *uint16
+	lpFile       *uint16
+	lpParameters *uint16
+	lpDirectory  *uint16
+	nShow        int32
+	hInstApp     uintptr
+	lpIDList     uintptr
+	lpClass      *uint16
+	hkeyClass    uintptr
+	dwHotKey     uint32
+	hIcon        uintptr
+	hProcess     syscall.Handle
+}
+
+// runElevatedServiceAction asks Windows for one UAC elevation and runs the
+// protected-service install/uninstall script hidden. It returns the script's
+// exit code, or errorCancelled (1223) when the user declines UAC. The NSIS
+// installer uses that code to show a clear message instead of a manual command.
+func runElevatedServiceAction(exePath string, uninstall bool) (int, error) {
+	script := serviceScriptPathFor(exePath)
+	if info, err := os.Stat(script); err != nil || info.IsDir() {
+		return exitMissingFile, fmt.Errorf("找不到受保护服务脚本：%s", script)
+	}
+	powershell, err := powershellPath()
+	if err != nil {
+		return exitFailure, err
+	}
+
+	params := fmt.Sprintf(
+		"-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File %s -SourceDir %s",
+		quoteWindowsArg(script),
+		quoteWindowsArg(filepath.Dir(exePath)),
+	)
+	if uninstall {
+		params += " -Uninstall"
+	}
+
+	verbPtr, err := syscall.UTF16PtrFromString("runas")
+	if err != nil {
+		return exitFailure, err
+	}
+	filePtr, err := syscall.UTF16PtrFromString(powershell)
+	if err != nil {
+		return exitFailure, err
+	}
+	paramsPtr, err := syscall.UTF16PtrFromString(params)
+	if err != nil {
+		return exitFailure, err
+	}
+	dirPtr, err := syscall.UTF16PtrFromString(filepath.Dir(exePath))
+	if err != nil {
+		return exitFailure, err
+	}
+
+	info := shellExecuteInfo{
+		fMask:        seeMaskNoCloseProcess | seeMaskNoAsync,
+		lpVerb:       verbPtr,
+		lpFile:       filePtr,
+		lpParameters: paramsPtr,
+		lpDirectory:  dirPtr,
+		nShow:        swHide,
+	}
+	info.cbSize = uint32(unsafe.Sizeof(info))
+
+	ok, _, callErr := procShellExecuteExW.Call(uintptr(unsafe.Pointer(&info)))
+	if ok == 0 {
+		if errno, isErrno := callErr.(syscall.Errno); isErrno && errno == errorCancelled {
+			return errorCancelled, nil
+		}
+		return exitFailure, fmt.Errorf("ShellExecuteEx(runas) 失败：%w", callErr)
+	}
+	if info.hProcess == 0 {
+		return exitFailure, errors.New("ShellExecuteEx 未返回进程句柄")
+	}
+	defer procCloseHandle.Call(uintptr(info.hProcess))
+
+	waitResult, _, waitErr := procWaitForSingleObj.Call(uintptr(info.hProcess), infinite)
+	if waitResult != waitObject0 {
+		return exitFailure, fmt.Errorf("等待受保护服务脚本退出失败：%w", waitErr)
+	}
+	var code uint32
+	ok, _, codeErr := procGetExitCode.Call(uintptr(info.hProcess), uintptr(unsafe.Pointer(&code)))
+	if ok == 0 {
+		return exitFailure, fmt.Errorf("读取受保护服务脚本退出码失败：%w", codeErr)
+	}
+	return int(code), nil
+}
+
+// quoteWindowsArg quotes a single command-line argument for PowerShell's
+// -File/-SourceDir parameters.
+func quoteWindowsArg(arg string) string {
+	if arg == "" {
+		return `""`
+	}
+	if !strings.ContainsAny(arg, " \t\"") {
+		return arg
+	}
+	var builder strings.Builder
+	builder.WriteByte('"')
+	for i := 0; i < len(arg); i++ {
+		if arg[i] == '"' {
+			builder.WriteString(`\"`)
+			continue
+		}
+		builder.WriteByte(arg[i])
+	}
+	builder.WriteByte('"')
+	return builder.String()
+}
 
 const (
 	mbOK            = 0x00000000

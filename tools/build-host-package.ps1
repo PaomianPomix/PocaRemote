@@ -332,8 +332,9 @@ try {
 } finally { Pop-Location }
 Write-Note "poca-launcher.exe · $(Measure-File $launcherTarget) MB"
 
-# 3.5b 受保护服务（P1，可选安装）：poca-host-svc.exe 与安装脚本随包，但安装包不会自动提权
-# 调用脚本（避免从用户可写目录自动 UAC）；需要用户在管理员终端手动执行一次。
+# 3.5b 受保护服务（P1，可选安装）：poca-host-svc.exe 与安装脚本随包。用户勾选安装包
+# 里的服务组件时，NSIS 通过 poca-launcher --install-service 请求一次 UAC 并执行该脚本；
+# 不勾选时普通安装仍然完全无 UAC，脚本也保留给管理员手动执行。
 Write-Step '构建受保护服务 poca-host-svc'
 $serviceTarget = Join-Path $stage 'poca-host-svc.exe'
 Push-Location (Join-Path $root 'host\poca-host-svc')
@@ -345,7 +346,7 @@ $serviceScript = Join-Path $root 'tools\install-host-service.ps1'
 if (-not (Test-Path -LiteralPath $serviceScript)) { throw "缺少受保护服务安装脚本：$serviceScript" }
 [IO.Directory]::CreateDirectory((Join-Path $stage 'tools')) | Out-Null
 Copy-Item -LiteralPath $serviceScript -Destination (Join-Path $stage 'tools\install-host-service.ps1') -Force
-Write-Note "poca-host-svc.exe · $(Measure-File $serviceTarget) MB（安装脚本随包，需手动提权运行）"
+Write-Note "poca-host-svc.exe · $(Measure-File $serviceTarget) MB（勾选服务组件时安装包会请求一次 UAC；脚本也可手动运行）"
 
 # 3.6 文档、许可证与图标
 [IO.Directory]::CreateDirectory((Join-Path $stage 'docs')) | Out-Null
@@ -371,7 +372,7 @@ PocaRemote 被控端 $Version
   poca-console\              本地控制台：守护、Web 界面与托盘
   runtime\node.exe           控制台自带 Node 运行时，无需另装 Node.js
   docs\host-quickstart.md    部署与使用说明（先读这篇）
-  tools\install-host-service.ps1  受保护服务安装/卸载脚本（可选，需管理员手动运行）
+  tools\install-host-service.ps1  受保护服务安装/卸载脚本（安装包勾选服务时自动提权执行）
   start-account-host.ps1     命令行启动方式（可选，控制台已覆盖）
 
 怎么启动
@@ -386,8 +387,9 @@ PocaRemote 被控端 $Version
 开机自启
   安装包不再创建「启动」文件夹快捷方式（旧版那条会在登录时弹 UAC）。在控制台
   「设置 → 开机自启」里打开「随 Windows 启动」即写入 HKCU Run，指向
-  poca-launcher.exe --autostart：普通权限、不弹 UAC。无人值守 + 高完整性（服务化）
-  仍未提供，受保护游戏需要在开机后手动以管理员身份启动一次控制台。
+  poca-launcher.exe --autostart：普通权限、不弹 UAC。需要开机即高完整性时，
+  可勾选安装包里的「受保护服务模式」（会请求一次 UAC），之后由 SYSTEM 服务拉起
+  Sunshine；未安装服务时受保护游戏仍需在开机后手动以管理员身份启动一次控制台。
 
 日志与数据（不写进安装目录）
   %LOCALAPPDATA%\PocaRemote\Console\daemon.log   控制台守护日志
@@ -395,13 +397,14 @@ PocaRemote 被控端 $Version
   %LOCALAPPDATA%\PocaRemote\AccountHost\         设备凭据与会话状态（含本机账号令牌）
 
 受保护服务模式（可选，P1）
-  默认不启用。需要「SYSTEM + 控制台会话」运行 Sunshine 时，在管理员 PowerShell 里手动执行一次：
+  默认不启用。安装向导里勾选「受保护服务模式」后，安装程序会请求一次管理员授权（UAC），
+  自动安装并启动 PocaHostSvc；不需要时不要勾选，普通安装完全无 UAC。
+  也可在管理员 PowerShell 里手动执行：
     powershell.exe -NoProfile -ExecutionPolicy Bypass -File "<安装根目录>\tools\install-host-service.ps1" -SourceDir "<安装根目录>"
-  安装包不会自动提权调用该脚本（避免从用户可写目录自动 runas）；受保护文件只复制到
-  %ProgramFiles%\PocaRemote，控制 token 在 %ProgramData%\PocaRemote\service.json。
-  卸载受保护服务同样需要管理员手动运行该脚本并加 -Uninstall；未安装/不可用时控制台自动
-  回退旧模式（当前用户权限拉起 Sunshine）。UAC 画面串流还需要 P3 的 Winlogon 采集/输入，
-  本轮未实现。
+  受保护文件复制到 %ProgramFiles%\PocaRemote，控制 token 在
+  %ProgramData%\PocaRemote\service.json。卸载时卸载程序同样会请求一次 UAC 自动移除服务；
+  未安装/不可用时控制台自动回退旧模式（当前用户权限拉起 Sunshine）。服务模式配合
+  0.1.9 的 Winlogon 采集/输入，可在串流中显示并操作 UAC/锁屏；真机验收仍需完成。
 
 许可证
   本项目自有代码 GPL-3.0-or-later；上游 Sunshine 为 GPL-3.0-only，详见 LICENSE 与

@@ -19,6 +19,8 @@ func TestParseMode(t *testing.T) {
 		{name: "显式 --open", argv: []string{"--open"}, want: modeOpen},
 		{name: "--autostart", argv: []string{"--autostart"}, want: modeAutostart},
 		{name: "--stop", argv: []string{"--stop"}, want: modeStop},
+		{name: "--install-service", argv: []string{"--install-service"}, want: modeInstallService},
+		{name: "--uninstall-service", argv: []string{"--uninstall-service"}, want: modeUninstallService},
 		{name: "单横线同样接受", argv: []string{"-stop"}, want: modeStop},
 	}
 	for _, tc := range cases {
@@ -40,6 +42,8 @@ func TestParseModeRejects(t *testing.T) {
 		{"--open", "--autostart"},
 		{"--autostart", "--stop"},
 		{"--open", "--autostart", "--stop"},
+		{"--install-service", "--uninstall-service"},
+		{"--install-service", "--stop"},
 		{"--bogus"},
 		{"unexpected-positional"},
 	}
@@ -101,6 +105,15 @@ func TestScriptPathFor(t *testing.T) {
 	want := filepath.Join("install root", "poca-console", "start-console.ps1")
 	if got != want {
 		t.Fatalf("scriptPathFor(%q) = %q，期望 %q", exe, got, want)
+	}
+}
+
+func TestServiceScriptPathFor(t *testing.T) {
+	exe := filepath.Join("install root", "poca-launcher.exe")
+	got := serviceScriptPathFor(exe)
+	want := filepath.Join("install root", "tools", "install-host-service.ps1")
+	if got != want {
+		t.Fatalf("serviceScriptPathFor(%q) = %q，期望 %q", exe, got, want)
 	}
 }
 

@@ -12,6 +12,12 @@
 //	poca-launcher.exe --autostart   logon autostart: adds -NoElevate, no UAC
 //	poca-launcher.exe --stop        stop console/tray/window: adds
 //	                                -NoElevate -Stop, no UAC
+//	poca-launcher.exe --install-service
+//	                                raise one UAC prompt and run the protected
+//	                                service installer (installer component path)
+//	poca-launcher.exe --uninstall-service
+//	                                raise one UAC prompt and uninstall the
+//	                                protected service (uninstaller path)
 //
 // Standard library only: no third-party dependencies.
 package main
@@ -47,6 +53,8 @@ const usageText = `PocaRemote 静默启动器
   poca-launcher.exe --open       启动或激活控制台（默认；需要高完整性时会请求一次 UAC）
   poca-launcher.exe --autostart  登录自启（普通权限，不请求 UAC）
   poca-launcher.exe --stop       停止控制台、托盘与主界面窗口（不请求 UAC）
+  poca-launcher.exe --install-service    请求一次 UAC 并安装/启动受保护服务
+  poca-launcher.exe --uninstall-service  请求一次 UAC 并卸载受保护服务
 `
 
 type launchMode int
@@ -55,6 +63,8 @@ const (
 	modeOpen launchMode = iota
 	modeAutostart
 	modeStop
+	modeInstallService
+	modeUninstallService
 )
 
 func (m launchMode) String() string {
@@ -63,6 +73,10 @@ func (m launchMode) String() string {
 		return "autostart"
 	case modeStop:
 		return "stop"
+	case modeInstallService:
+		return "install-service"
+	case modeUninstallService:
+		return "uninstall-service"
 	default:
 		return "open"
 	}
@@ -92,6 +106,18 @@ func run(argv []string) int {
 		notifyMessage(windowTitle, fmt.Sprintf("无法定位 poca-launcher.exe 自身路径：\n%v", err))
 		return exitFailure
 	}
+
+	// 安装/卸载受保护服务必须由安装程序显式触发：这里只负责请求一次 UAC、
+	// 等待 elevated PowerShell 完成，并把退出码原样返回给 NSIS（1223=用户取消）。
+	if mode == modeInstallService || mode == modeUninstallService {
+		code, err := runElevatedServiceAction(exePath, mode == modeUninstallService)
+		if err != nil {
+			log.printf("error", "受保护服务操作失败（mode=%s）：%v", mode, err)
+		}
+		log.printf("info", "mode=%s exit=%d", mode, code)
+		return code
+	}
+
 	scriptPath := scriptPathFor(exePath)
 	if info, statErr := os.Stat(scriptPath); statErr != nil || info.IsDir() {
 		log.printf("error", "找不到控制台启动脚本：%s", scriptPath)
@@ -141,6 +167,8 @@ func parseMode(argv []string) (launchMode, error) {
 	openFlag := flags.Bool("open", false, "启动或激活控制台（默认）")
 	autostartFlag := flags.Bool("autostart", false, "登录自启，不请求 UAC")
 	stopFlag := flags.Bool("stop", false, "停止控制台，不请求 UAC")
+	installServiceFlag := flags.Bool("install-service", false, "请求 UAC 安装受保护服务")
+	uninstallServiceFlag := flags.Bool("uninstall-service", false, "请求 UAC 卸载受保护服务")
 	if err := flags.Parse(argv); err != nil {
 		return modeOpen, err
 	}
@@ -149,18 +177,22 @@ func parseMode(argv []string) (launchMode, error) {
 	}
 
 	selected := 0
-	for _, on := range []bool{*openFlag, *autostartFlag, *stopFlag} {
+	for _, on := range []bool{*openFlag, *autostartFlag, *stopFlag, *installServiceFlag, *uninstallServiceFlag} {
 		if on {
 			selected++
 		}
 	}
 	switch {
 	case selected > 1:
-		return modeOpen, errors.New("--open、--autostart、--stop 只能三选一")
+		return modeOpen, errors.New("--open、--autostart、--stop、--install-service、--uninstall-service 只能选一个")
 	case *stopFlag:
 		return modeStop, nil
 	case *autostartFlag:
 		return modeAutostart, nil
+	case *installServiceFlag:
+		return modeInstallService, nil
+	case *uninstallServiceFlag:
+		return modeUninstallService, nil
 	default:
 		// 无参数或只给 --open：交互启动。
 		return modeOpen, nil
@@ -171,6 +203,12 @@ func parseMode(argv []string) (launchMode, error) {
 // the launcher lives in the install root, next to the poca-console directory.
 func scriptPathFor(exePath string) string {
 	return filepath.Join(filepath.Dir(exePath), "poca-console", "start-console.ps1")
+}
+
+// serviceScriptPathFor resolves the protected-service installer/uninstaller,
+// which is staged under <install>\tools by build-host-package.ps1.
+func serviceScriptPathFor(exePath string) string {
+	return filepath.Join(filepath.Dir(exePath), "tools", "install-host-service.ps1")
 }
 
 // scriptArgs builds the Windows PowerShell 5.1 command line passed to

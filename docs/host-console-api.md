@@ -175,7 +175,7 @@
 | `checkedAt` | ISO 时间 \| null | 最近一次有效样本时间 |
 | `error` | number \| null | Win32 错误码（如 `access-denied` 为 5） |
 
-当前实现只做检测与本机控制台提示，**不改变串流采集/输入**：Android 客户端通知/暂停、Winlogon 画面 GDI 采集、输入注入和 HID 驱动仍未实现。检测探针无提权、无窗口；`access-denied` 是安全桌面的强提示，但不是 100% 证明。
+检测只做本机提示，不改变串流采集/输入；Winlogon 画面 GDI 采集与输入桌面同步由 P3/0056 在服务模式下完成（Android 协议不变），HID 增强输入仍 pending。检测探针无提权、无窗口；`access-denied` 是安全桌面的强提示，但不是 100% 证明。
 
 ### `GET /api/driver`
 
@@ -214,7 +214,7 @@ body 可选：`{"displayMode":"physical"|"virtual"|"privacy"}`；不传时沿用
 
 ### 2.1 受保护服务模式（可选 P1）
 
-默认不启用。`tools/install-host-service.ps1` 由用户**手动**在管理员 PowerShell（或显式 `-Elevate`）执行，把受保护组件复制到 `%ProgramFiles%\PocaRemote`，创建 LocalSystem 服务 `PocaHostSvc`，并写 `%ProgramData%\PocaRemote\service.json`（`{port,token,installDir}`，Users 只读）。安装包/NSIS **不会**自动提权调用该脚本（避免从用户可写目录自动 runas）。
+默认不启用。安装向导组件页勾选服务后，安装程序请求一次 UAC 并自动执行 `tools/install-host-service.ps1`，把受保护组件复制到 `%ProgramFiles%\PocaRemote`，创建 LocalSystem 服务 `PocaHostSvc`，并写 `%ProgramData%\PocaRemote\service.json`（`{port,token,installDir}`，Users 只读）；取消 UAC 只跳过服务，控制台仍正常安装。卸载器检测到服务时同样请求一次 UAC 自动移除。手动执行脚本的方式仍保留。
 
 daemon 侧 `lib/host-service.mjs` 的探测与回退：
 
@@ -441,7 +441,7 @@ daemon 把以下端点转发到登录时的账号服务地址（与 `PUT /api/se
 - 驱动管理：一次只允许一个操作（409 `driver_busy`）；安装/启用/禁用要求被控端离线（409 `host_online`）；已存在设备拒绝重复安装（409 `already_installed`）；检测失败拒绝改动（409 `driver_state_unknown`）；提权只经 UAC 弹窗，用户可取消（`elevation_cancelled`）；只管理 `ROOT` 枚举的 MttVDD 设备实例。
 - 不卸载驱动/设备、不重启、不改 Secure Boot / 测试签名 / GPO / 显示拓扑；证书只在驱动签名未受信时从驱动包 `.cat` 导入必需项到本机存储。
 - 注册表只写自己的自启值（`HKCU\Software\Microsoft\Windows\CurrentVersion\Run\PocaConsole`），其余只读；不接管非本控制台拉起的进程（外部 sunshine/agent 只读展示，不杀）。
-- 受保护服务（可选 P1）：只监听 `127.0.0.1`，所有请求常量时间校验 `service.json` 中的 token；只接受 `status` / `start-sunshine` / `stop-sunshine`，`exe` 必须是 `%ProgramFiles%\PocaRemote\sunshine.exe`、`cwd` 必须在该受保护目录内，无任意命令/文件/注册表接口。安装包**不会**自动提权调用服务安装脚本；服务安装/卸载由用户在管理员终端手动执行 `tools/install-host-service.ps1`（脚本位于用户可写目录的残留风险见 [host/poca-host-svc/README.md](../host/poca-host-svc/README.md)）。
+- 受保护服务（可选 P1）：只监听 `127.0.0.1`，所有请求常量时间校验 `service.json` 中的 token；只接受 `status` / `start-sunshine` / `stop-sunshine`，`exe` 必须是 `%ProgramFiles%\PocaRemote\sunshine.exe`、`cwd` 必须在该受保护目录内，无任意命令/文件/注册表接口。服务安装/卸载只在用户勾选组件或运行卸载器时请求一次 UAC 自动执行 `tools/install-host-service.ps1`；也保留手动脚本（脚本/启动器位于用户可写目录的残留风险见 [host/poca-host-svc/README.md](../host/poca-host-svc/README.md)）。
 - 服务端管理：管理员密码只在登录请求体里使用一次（不写内存快照、不写日志/事件/`/api/state`、不落盘）；服务端 Bearer 令牌只存 daemon 私有字段，默认仅在内存，只有显式「记住登录」才用当前 Windows 用户 DPAPI 保护后写 `%LOCALAPPDATA%\PocaRemote\Console\admin-session.json`。令牌不进 SPA 响应、不进事件流、不进命令行；DPAPI 加解密只经子进程环境变量与 stdout。退出登录、令牌失效或 `serverUrl` 变更都会清理该文件。
 - 管理代理只允许 `role=admin` 的账号会话（登录时 `/api/me` 复核），且只能访问固定管理端点，不提供任意 URL 转发。
 - 一次只允许一个 daemon 实例：控制台端口被占用即退出并提示。

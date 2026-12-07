@@ -15,9 +15,9 @@
 - 控制台、daemon、账号代理、Node、Edge 继续留在 `%LOCALAPPDATA%`，以普通用户完整性运行；
   它们只通过本机回环协议控制服务。
 - 服务**没有**任意命令执行、文件读写、注册表操作接口，也没有 shell。
-- 安装包（NSIS）**不会**自动提权调用安装脚本：从用户可写目录自动 `runas` 是本地提权路径。
-  服务安装/卸载由用户在管理员终端手动执行一次 `tools/install-host-service.ps1`（见
-  [§5](#5-安装卸载手动提权一次)）。
+- 安装包组件页**默认不勾选**服务；勾选后安装程序会请求一次 UAC，并自动执行
+  `tools/install-host-service.ps1` 安装/启动服务；卸载器检测到服务时同样请求一次 UAC
+  自动移除。也可以继续手动执行脚本（见 [§5](#5-安装卸载一次管理员授权)）。
 
 ## 2. 文件与配置
 
@@ -88,22 +88,22 @@
 5. 后台 `WaitForSingleObject` 记录退出码；意外退出 → `phase=error`，daemon 的状态页会显示。
 6. 服务会话注销/控制台断开时停止 Sunshine；服务停止时关闭 listener 并清理 Sunshine。
 
-## 5. 安装/卸载（手动提权一次）
+## 5. 安装/卸载（需要一次管理员授权）
 
 前提：先完成普通 per-user 安装（安装包或便携包），安装根目录含
 `poca-host-svc.exe`、`sunshine.exe`、`poca-display-guard.exe`、`assets\`、`tools\install-host-service.ps1`。
 
-**方式 A（推荐）：管理员 PowerShell**
+**方式 A（推荐）：安装向导组件页勾选**
+
+安装时勾选「受保护服务模式（可选，安装时请求一次 UAC）」即可。安装程序通过
+`poca-launcher.exe --install-service` 请求一次 UAC，elevated PowerShell 隐藏执行随包脚本；
+取消 UAC 只跳过服务，控制台仍正常安装。卸载程序检测到服务时会自动请求一次 UAC 移除。
+
+**方式 B：手动执行脚本**
 
 ```powershell
-# 右键开始菜单 → 终端(管理员)/Windows PowerShell(管理员)，然后：
+# 管理员 PowerShell（或普通 PowerShell 里给脚本加 -Elevate，由脚本请求一次 UAC）
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\PocaRemote\tools\install-host-service.ps1" -SourceDir "$env:LOCALAPPDATA\Programs\PocaRemote"
-```
-
-**方式 B：用户手动触发的单次 UAC**（脚本先打印安全提示，再 `Start-Process -Verb RunAs`）
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\PocaRemote\tools\install-host-service.ps1" -SourceDir "$env:LOCALAPPDATA\Programs\PocaRemote" -Elevate
 ```
 
 只看计划、不改系统（不需要管理员）：
@@ -112,7 +112,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Progr
 ...\install-host-service.ps1 -SourceDir "$env:LOCALAPPDATA\Programs\PocaRemote" -DryRun
 ```
 
-卸载（同样需要管理员；`-KeepConfig` 保留 token，`-RemoveData` 连 ProgramData 目录一起删）：
+卸载（`-KeepConfig` 保留 token，`-RemoveData` 连 ProgramData 目录一起删）：
 
 ```powershell
 ...\install-host-service.ps1 -Uninstall
@@ -123,9 +123,10 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Progr
 校验服务 RUNNING 与 `service.json` 可读。它不会修改 BCD/Secure Boot/UAC/测试签名/防火墙，
 也不触碰 `%LOCALAPPDATA%` 用户数据。
 
-**残留风险（本轮未解决）**：安装脚本位于用户可写的 per-user 安装目录，管理员执行前无法用
-签名/机器级安装包证明其未被替换。缓解：脚本不自动提权、需要用户手动在管理员终端执行或
-显式 `-Elevate`；长期方案是签名 + 机器级管理员安装器（后续轮次）。
+**残留风险（本轮未解决）**：自动提权入口（`poca-launcher.exe` 与安装脚本）位于用户可写的
+per-user 安装目录，当前没有 Authenticode 签名/机器级安装器证明其未被替换；只有用户勾选
+组件或运行卸载器时才会请求 UAC，但恶意程序若能在提权前替换这些文件，仍可能滥用管理员授权。
+长期方案是签名 + 机器级管理员安装器（后续轮次）。
 
 另外，`service.json` 当前对 **Users 只读**（daemon 以普通用户读取 token）；在共享/多用户机器上，
 其他本地用户也能读取 token 并控制服务。服务只接受固定 `%ProgramFiles%` 下的 sunshine.exe 和
