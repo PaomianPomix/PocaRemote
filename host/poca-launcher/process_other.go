@@ -18,3 +18,9 @@ func notifyMessage(string, string) {}
 func runElevatedServiceAction(string, bool) (int, error) {
 	return exitFailure, errors.New("poca-launcher 的受保护服务安装/卸载只支持 Windows")
 }
+
+// runElevatedFirewallAction is only meaningful on Windows; keep the package
+// cross-compilable for Linux CI.
+func runElevatedFirewallAction(string, bool) (int, error) {
+	return exitFailure, errors.New("poca-launcher 的局域网直连防火墙规则只支持 Windows")
+}

@@ -21,6 +21,8 @@ func TestParseMode(t *testing.T) {
 		{name: "--stop", argv: []string{"--stop"}, want: modeStop},
 		{name: "--install-service", argv: []string{"--install-service"}, want: modeInstallService},
 		{name: "--uninstall-service", argv: []string{"--uninstall-service"}, want: modeUninstallService},
+		{name: "--allow-lan", argv: []string{"--allow-lan"}, want: modeAllowLAN},
+		{name: "--deny-lan", argv: []string{"--deny-lan"}, want: modeDenyLAN},
 		{name: "单横线同样接受", argv: []string{"-stop"}, want: modeStop},
 	}
 	for _, tc := range cases {
@@ -44,6 +46,9 @@ func TestParseModeRejects(t *testing.T) {
 		{"--open", "--autostart", "--stop"},
 		{"--install-service", "--uninstall-service"},
 		{"--install-service", "--stop"},
+		{"--allow-lan", "--deny-lan"},
+		{"--allow-lan", "--install-service"},
+		{"--deny-lan", "--stop"},
 		{"--bogus"},
 		{"unexpected-positional"},
 	}
@@ -114,6 +119,15 @@ func TestServiceScriptPathFor(t *testing.T) {
 	want := filepath.Join("install root", "tools", "install-host-service.ps1")
 	if got != want {
 		t.Fatalf("serviceScriptPathFor(%q) = %q，期望 %q", exe, got, want)
+	}
+}
+
+func TestFirewallScriptPathFor(t *testing.T) {
+	exe := filepath.Join("install root", "poca-launcher.exe")
+	got := firewallScriptPathFor(exe)
+	want := filepath.Join("install root", "tools", "host-firewall.ps1")
+	if got != want {
+		t.Fatalf("firewallScriptPathFor(%q) = %q，期望 %q", exe, got, want)
 	}
 }
 

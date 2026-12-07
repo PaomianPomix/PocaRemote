@@ -344,8 +344,11 @@ try {
 } finally { Pop-Location }
 $serviceScript = Join-Path $root 'tools\install-host-service.ps1'
 if (-not (Test-Path -LiteralPath $serviceScript)) { throw "缺少受保护服务安装脚本：$serviceScript" }
+$firewallScript = Join-Path $root 'tools\host-firewall.ps1'
+if (-not (Test-Path -LiteralPath $firewallScript)) { throw "缺少局域网直连防火墙脚本：$firewallScript" }
 [IO.Directory]::CreateDirectory((Join-Path $stage 'tools')) | Out-Null
 Copy-Item -LiteralPath $serviceScript -Destination (Join-Path $stage 'tools\install-host-service.ps1') -Force
+Copy-Item -LiteralPath $firewallScript -Destination (Join-Path $stage 'tools\host-firewall.ps1') -Force
 Write-Note "poca-host-svc.exe · $(Measure-File $serviceTarget) MB（勾选服务组件时安装包会请求一次 UAC；脚本也可手动运行）"
 
 # 3.6 文档、许可证与图标
@@ -373,6 +376,7 @@ PocaRemote 被控端 $Version
   runtime\node.exe           控制台自带 Node 运行时，无需另装 Node.js
   docs\host-quickstart.md    部署与使用说明（先读这篇）
   tools\install-host-service.ps1  受保护服务安装/卸载脚本（安装包勾选服务时自动提权执行）
+  tools\host-firewall.ps1    局域网直连的防火墙放行/撤销脚本（安装包勾选直连时自动提权执行）
   start-account-host.ps1     命令行启动方式（可选，控制台已覆盖）
 
 怎么启动
@@ -406,6 +410,15 @@ PocaRemote 被控端 $Version
   未安装/不可用时控制台自动回退旧模式（当前用户权限拉起 Sunshine）。服务模式配合
   0.1.9 的 Winlogon 采集/输入，可在串流中显示并操作 UAC/锁屏；真机验收仍需完成。
 
+局域网直连（可选）
+  主控端与被控端在同一局域网时会优先直连，延迟比账号服务中继低。Windows 防火墙默认
+  丢弃入站连接，所以安装向导里勾选「允许局域网直连」（请求一次 UAC）会写入入站规则：
+  TCP 47984/47989/47990/48010 与 UDP 47998-48002，只对本产品的程序、只对
+  专用网络生效。漏勾了可以随时补（管理员 PowerShell）：
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "<安装根目录>\tools\host-firewall.ps1" -Install
+  撤销同一脚本加 -Remove；只看现状加 -Status（不需要管理员）。手机与被控端必须在
+  同一网段，且该网段没有开启 AP 隔离，否则仍然只能走中继。
+
 许可证
   本项目自有代码 GPL-3.0-or-later；上游 Sunshine 为 GPL-3.0-only，详见 LICENSE 与
   THIRD-PARTY-NOTICES.md。分发二进制时请同时提供对应源码（见仓库文档 release-process.md）。
@@ -415,7 +428,7 @@ Set-Content -LiteralPath (Join-Path $stage 'README.txt') -Value $readme -Encodin
 # 3.7 交付前自检
 Write-Step '自检封包内容'
 $expected = @(
-    'poca-launcher.exe', 'poca-host-svc.exe', 'tools\install-host-service.ps1',
+    'poca-launcher.exe', 'poca-host-svc.exe', 'tools\install-host-service.ps1', 'tools\host-firewall.ps1',
     'poca-display-guard.exe', 'sunshine.exe', 'assets\apps.json', 'pocahost-agent.exe',
     'poca-console\start-console.ps1', 'poca-console\tray.ps1', 'poca-console\daemon\main.mjs',
     'poca-console\web\dist\index.html', 'poca-console\web\dist\favicon.svg',

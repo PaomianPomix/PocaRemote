@@ -49,7 +49,13 @@ curl -s https://poca.example.org:8443/api/healthz
 
 4. 保持窗口打开；按 `Ctrl+C` 结束本次启动的被控端进程。若已有 Sunshine 占用默认端口，可加 `-Port 48989` 启动另一个实例，而不是停止原有服务。
 
-5. 在 Windows 防火墙中只允许被控端程序在预期的专用网络上通信；不要把 GameStream 端口直接暴露到公网。
+5. 局域网直连要先放行 Windows 防火墙的入站连接（默认策略是丢弃），否则主控端只能走账号服务中继。安装向导里勾选「允许局域网直连」会请求一次 UAC 并写入规则；勾选「受保护服务模式」时也会一并放行。两者都没勾时可以随时补（管理员 PowerShell，脚本随安装包提供）：
+
+   ```powershell
+   powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\PocaRemote\tools\host-firewall.ps1" -Install
+   ```
+
+   规则只放行本产品的 `sunshine.exe` / `pocahost-agent.exe`（TCP 47984/47989/47990/48010、UDP 47998-48002），且默认只对专用网络生效；`-Remove` 撤销，`-Status` 只看现状（不需要管理员）。**不要把 GameStream 端口直接暴露到公网**，校园网/公共 Wi-Fi 常见 AP 隔离也会让直连失败。
 
 状态与日志位于 `%LOCALAPPDATA%\PocaRemote\AccountHost`。不要分享其中的凭据、密钥或会话文件。也可以改用带图形界面的[被控端控制台](../host/poca-console/README.md)完成上线、下线、设备登记与虚拟屏驱动管理；安装包装好后，桌面/开始菜单快捷方式调用安装根目录的 `poca-launcher.exe --open`（GUI 子系统的静默入口），不会再弹 PowerShell 控制台窗口。
 

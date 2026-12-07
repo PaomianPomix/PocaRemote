@@ -118,22 +118,55 @@ type shellExecuteInfo struct {
 // exit code, or errorCancelled (1223) when the user declines UAC. The NSIS
 // installer uses that code to show a clear message instead of a manual command.
 func runElevatedServiceAction(exePath string, uninstall bool) (int, error) {
-	script := serviceScriptPathFor(exePath)
-	if info, err := os.Stat(script); err != nil || info.IsDir() {
-		return exitMissingFile, fmt.Errorf("找不到受保护服务脚本：%s", script)
-	}
-	powershell, err := powershellPath()
-	if err != nil {
-		return exitFailure, err
-	}
-
 	params := fmt.Sprintf(
 		"-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File %s -SourceDir %s",
-		quoteWindowsArg(script),
+		quoteWindowsArg(serviceScriptPathFor(exePath)),
 		quoteWindowsArg(filepath.Dir(exePath)),
 	)
 	if uninstall {
 		params += " -Uninstall"
+	}
+	return runElevatedScript(serviceScriptPathFor(exePath), filepath.Dir(exePath), params)
+}
+
+// runElevatedFirewallAction adds (or removes) the inbound firewall rules that
+// make LAN direct streaming possible. It follows the same one-UAC contract as
+// the service action: NSIS turns 1223 into a clear "cancelled" message and a
+// firewall failure never aborts the surrounding install.
+func runElevatedFirewallAction(exePath string, remove bool) (int, error) {
+	installDir := filepath.Dir(exePath)
+	action := "-Install"
+	if remove {
+		// -Remove 与 -Install 互斥；撤销时不需要传路径（按显示名前缀全删）。
+		action = "-Remove"
+	}
+	if remove {
+		params := fmt.Sprintf(
+			"-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File %s %s",
+			quoteWindowsArg(firewallScriptPathFor(exePath)),
+			action,
+		)
+		return runElevatedScript(firewallScriptPathFor(exePath), installDir, params)
+	}
+	params := fmt.Sprintf(
+		"-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File %s %s -SunshinePath %s -AgentPath %s",
+		quoteWindowsArg(firewallScriptPathFor(exePath)),
+		action,
+		quoteWindowsArg(filepath.Join(installDir, "sunshine.exe")),
+		quoteWindowsArg(filepath.Join(installDir, "pocahost-agent.exe")),
+	)
+	return runElevatedScript(firewallScriptPathFor(exePath), installDir, params)
+}
+
+// runElevatedScript runs one PowerShell script hidden after a single UAC
+// elevation and returns its exit code (errorCancelled when the user declines).
+func runElevatedScript(script, workDir, params string) (int, error) {
+	if info, err := os.Stat(script); err != nil || info.IsDir() {
+		return exitMissingFile, fmt.Errorf("找不到脚本：%s", script)
+	}
+	powershell, err := powershellPath()
+	if err != nil {
+		return exitFailure, err
 	}
 
 	verbPtr, err := syscall.UTF16PtrFromString("runas")
@@ -148,7 +181,7 @@ func runElevatedServiceAction(exePath string, uninstall bool) (int, error) {
 	if err != nil {
 		return exitFailure, err
 	}
-	dirPtr, err := syscall.UTF16PtrFromString(filepath.Dir(exePath))
+	dirPtr, err := syscall.UTF16PtrFromString(workDir)
 	if err != nil {
 		return exitFailure, err
 	}
@@ -177,12 +210,12 @@ func runElevatedServiceAction(exePath string, uninstall bool) (int, error) {
 
 	waitResult, _, waitErr := procWaitForSingleObj.Call(uintptr(info.hProcess), infinite)
 	if waitResult != waitObject0 {
-		return exitFailure, fmt.Errorf("等待受保护服务脚本退出失败：%w", waitErr)
+		return exitFailure, fmt.Errorf("等待提权脚本退出失败：%w", waitErr)
 	}
 	var code uint32
 	ok, _, codeErr := procGetExitCode.Call(uintptr(info.hProcess), uintptr(unsafe.Pointer(&code)))
 	if ok == 0 {
-		return exitFailure, fmt.Errorf("读取受保护服务脚本退出码失败：%w", codeErr)
+		return exitFailure, fmt.Errorf("读取提权脚本退出码失败：%w", codeErr)
 	}
 	return int(code), nil
 }

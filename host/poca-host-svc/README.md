@@ -120,8 +120,10 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Progr
 
 安装脚本会：复制受保护文件（含 `poca-display-guard.exe`，缺失会**明确报错**而不是装出半可用的
 虚拟屏）→ 写入 `service.json` 并限制 ACL → `sc create/config` + `sc privs` + `sc start` →
-校验服务 RUNNING 与 `service.json` 可读。它不会修改 BCD/Secure Boot/UAC/测试签名/防火墙，
-也不触碰 `%LOCALAPPDATA%` 用户数据。
+校验服务 RUNNING 与 `service.json` 可读。它不会修改 BCD/Secure Boot/UAC/测试签名，也不触碰
+`%LOCALAPPDATA%` 用户数据；但会顺带写入「局域网直连」的 Windows 防火墙入站规则（默认只对
+专用网络、只放行本产品的 `sunshine.exe` / `pocahost-agent.exe`），卸载时撤销。不想改防火墙
+加 `-NoFirewall`，需要单独补规则时用同一目录的 `tools\host-firewall.ps1 -Install`。
 
 **残留风险（本轮未解决）**：自动提权入口（`poca-launcher.exe` 与安装脚本）位于用户可写的
 per-user 安装目录，当前没有 Authenticode 签名/机器级安装器证明其未被替换；只有用户勾选

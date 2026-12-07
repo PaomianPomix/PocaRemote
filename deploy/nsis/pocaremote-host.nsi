@@ -59,7 +59,7 @@ VIAddVersionKey /LANG=0 "LegalCopyright" "GPL-3.0-or-later；上游 Sunshine 为
 !define MUI_UNICON "${ICON}"
 !define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TITLE "PocaRemote 被控端 ${VERSION}"
-!define MUI_WELCOMEPAGE_TEXT "本向导把 PocaRemote Windows 被控端装到当前用户目录：Sunshine 串流运行时、账号代理、本地控制台（含 Web 界面与托盘）以及控制台自带的 Node 运行时。$\r$\n$\r$\n默认安装不需要管理员权限，也不会改动系统级设置；如果勾选「受保护服务模式」，安装程序会额外请求一次 UAC，以 SYSTEM 安装受保护服务。装完从开始菜单启动「PocaRemote 控制台」，在控制台「设置」里填写自建账号服务地址并登录。"
+!define MUI_WELCOMEPAGE_TEXT "本向导把 PocaRemote Windows 被控端装到当前用户目录：Sunshine 串流运行时、账号代理、本地控制台（含 Web 界面与托盘）以及控制台自带的 Node 运行时。$\r$\n$\r$\n默认安装不需要管理员权限，也不会改动系统级设置；如果勾选「受保护服务模式」，安装程序会额外请求一次 UAC，以 SYSTEM 安装受保护服务；勾选「允许局域网直连」会再请求一次 UAC 写入 Windows 防火墙入站规则。装完从开始菜单启动「PocaRemote 控制台」，在控制台「设置」里填写自建账号服务地址并登录。"
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_FUNCTION LaunchConsole
 !define MUI_FINISHPAGE_RUN_TEXT "启动 PocaRemote 控制台"
@@ -165,6 +165,32 @@ Section /o "受保护服务模式（可选，安装时请求一次 UAC）" SEC_S
   ${EndIf}
 SectionEnd
 
+; 局域网直连（可选）：
+; Windows 防火墙默认丢弃入站，主控端就只能在账号服务中继上跑。勾选该组件由
+; poca-launcher --allow-lan 请求一次 UAC，执行随包的 tools\host-firewall.ps1
+; （只对专用网络、只对本产品的 sunshine.exe / pocahost-agent.exe 放行）。
+; 该 Section 默认不勾选：不勾选时普通安装仍完全无 UAC，也能上线，只是没有直连。
+Section /o "允许局域网直连（可选，安装时请求一次 UAC）" SEC_LAN
+  ${If} ${Silent}
+    DetailPrint "静默安装不请求管理员授权：跳过局域网直连放行。"
+  ${Else}
+    DetailPrint "正在请求管理员授权以放行局域网直连（UAC）…"
+    ${If} ${FileExists} "${LAUNCHER}"
+      ExecWait '"${LAUNCHER}" --allow-lan' $R0
+      ${If} $R0 == 0
+        WriteRegDWORD HKCU "${REGKEY}" "LanFirewall" 1
+        DetailPrint "已放行局域网直连（Windows 防火墙入站规则，仅专用网络）。"
+      ${ElseIf} $R0 == 1223
+        MessageBox MB_OK|MB_ICONINFORMATION "已取消管理员授权，未放行局域网直连。$\r$\n$\r$\n控制台已经安装并能正常上线，只是主控端会走账号服务中继。需要直连时可重新运行安装程序并勾选该组件，或以管理员身份执行：$\r$\n$INSTDIR\tools\host-firewall.ps1 -Install"
+      ${Else}
+        MessageBox MB_OK|MB_ICONEXCLAMATION "局域网直连放行失败（退出码 $R0）。$\r$\n$\r$\n控制台已经安装并能正常上线，只是主控端会走账号服务中继。可稍后以管理员身份执行：$\r$\n$INSTDIR\tools\host-firewall.ps1 -Install"
+      ${EndIf}
+    ${Else}
+      MessageBox MB_OK|MB_ICONEXCLAMATION "安装目录缺少 poca-launcher.exe，无法请求管理员权限放行局域网直连。"
+    ${EndIf}
+  ${EndIf}
+SectionEnd
+
 ; 「开机时自动启动控制台」不再由安装包创建启动文件夹快捷方式：旧版那条快捷方式不带
 ; -NoElevate，登录时会直接弹 UAC 并卡在安全桌面。开机自启统一由控制台「设置 →
 ; 开机自启」写 HKCU Run（优先指向 poca-launcher.exe --autostart，不弹 UAC）。
@@ -223,6 +249,19 @@ Section "Uninstall"
     ${EndIf}
   ${EndIf}
 
+  ; 局域网直连的入站规则只在安装时勾选 SEC_LAN 才会存在。撤销需要一次 UAC；
+  ; 取消授权不阻断卸载（残留规则只指向即将被删除的 exe，不会影响其它程序）。
+  ReadRegDWORD $0 HKCU "${REGKEY}" "LanFirewall"
+  ${If} $0 == 1
+    ${If} ${FileExists} "${LAUNCHER}"
+      DetailPrint "正在撤销局域网直连的防火墙规则（UAC）…"
+      ExecWait '"${LAUNCHER}" --deny-lan' $R0
+      ${If} $R0 != 0
+        DetailPrint "撤销局域网直连规则未完成（退出码 $R0）；可在管理员 PowerShell 里执行 tools\host-firewall.ps1 -Remove 清理。"
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+
   Delete "$DESKTOP\PocaRemote 控制台.lnk"
   Delete "$APPDATA\Microsoft\Windows\Start Menu\Programs\Startup\PocaRemote 控制台.lnk"
   Delete "$SMPROGRAMS\PocaRemote\PocaRemote 控制台.lnk"
@@ -250,4 +289,5 @@ SectionEnd
   !insertmacro MUI_DESCRIPTION_TEXT ${SEC_CORE} "Sunshine 运行时、账号代理、本地控制台、静默启动器与自带 Node 运行时（必需）。"
   !insertmacro MUI_DESCRIPTION_TEXT ${SEC_DESKTOP} "在桌面创建「PocaRemote 控制台」快捷方式（经 poca-launcher.exe 静默启动）。"
   !insertmacro MUI_DESCRIPTION_TEXT ${SEC_SERVICE} "可选 P1：勾选后安装程序会请求一次 UAC，以 SYSTEM 安装/启动受保护服务；卸载时同样请求一次 UAC。不勾选则控制台以普通权限运行 Sunshine。"
+  !insertmacro MUI_DESCRIPTION_TEXT ${SEC_LAN} "可选：勾选后安装程序会请求一次 UAC，写入 Windows 防火墙入站规则，让主控端在局域网内直连 Sunshine（不走账号服务中继）。只放行本产品程序，且只对专用网络生效。"
 !insertmacro MUI_FUNCTION_DESCRIPTION_END

@@ -13,8 +13,10 @@
 | `poca-launcher.exe --stop` | 停止守护、托盘与主界面窗口：附加 `-NoElevate -Stop` | 不请求 |
 | `poca-launcher.exe --install-service` | 安装向导勾选服务组件时使用：请求一次 UAC，隐藏执行 `tools\install-host-service.ps1` | 请求一次 |
 | `poca-launcher.exe --uninstall-service` | 卸载程序检测到服务时使用：请求一次 UAC，隐藏执行 `install-host-service.ps1 -Uninstall` | 请求一次 |
+| `poca-launcher.exe --allow-lan` | 安装向导勾选「允许局域网直连」时使用：请求一次 UAC，隐藏执行 `tools\host-firewall.ps1 -Install` | 请求一次 |
+| `poca-launcher.exe --deny-lan` | 卸载程序撤销直连放行时使用：请求一次 UAC，隐藏执行 `host-firewall.ps1 -Remove` | 请求一次 |
 
-参数只能五选一；位置参数与未知参数会弹错误提示并以非零退出码结束。`--install-service`/`--uninstall-service` 返回脚本退出码；用户取消 UAC 返回 `1223`，供 NSIS 显示“已取消授权”而不是让用户手打命令。
+参数只能七选一；位置参数与未知参数会弹错误提示并以非零退出码结束。`--install-service`/`--uninstall-service`/`--allow-lan`/`--deny-lan` 返回脚本退出码；用户取消 UAC 返回 `1223`，供 NSIS 显示“已取消授权”而不是让用户手打命令。
 
 - **路径解析**：脚本固定解析为 `<启动器所在目录>\poca-console\start-console.ps1`。启动器的当前工作目录不影响解析。
 - **缺少脚本**：写 `launcher.log` 并以退出码 `2` 退出；`--open`/`--stop` 会额外弹一个 MessageBox 说明安装不完整，`--autostart` 不弹窗（登录时没人点）。

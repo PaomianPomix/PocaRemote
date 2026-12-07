@@ -18,6 +18,10 @@
 //	poca-launcher.exe --uninstall-service
 //	                                raise one UAC prompt and uninstall the
 //	                                protected service (uninstaller path)
+//	poca-launcher.exe --allow-lan   raise one UAC prompt and add the inbound
+//	                                firewall rules used by LAN direct streaming
+//	poca-launcher.exe --deny-lan    raise one UAC prompt and remove those rules
+//	                                again (uninstaller path)
 //
 // Standard library only: no third-party dependencies.
 package main
@@ -55,6 +59,8 @@ const usageText = `PocaRemote 静默启动器
   poca-launcher.exe --stop       停止控制台、托盘与主界面窗口（不请求 UAC）
   poca-launcher.exe --install-service    请求一次 UAC 并安装/启动受保护服务
   poca-launcher.exe --uninstall-service  请求一次 UAC 并卸载受保护服务
+  poca-launcher.exe --allow-lan          请求一次 UAC 并放行局域网直连（防火墙入站规则）
+  poca-launcher.exe --deny-lan           请求一次 UAC 并撤销局域网直连的防火墙规则
 `
 
 type launchMode int
@@ -65,6 +71,8 @@ const (
 	modeStop
 	modeInstallService
 	modeUninstallService
+	modeAllowLAN
+	modeDenyLAN
 )
 
 func (m launchMode) String() string {
@@ -77,6 +85,10 @@ func (m launchMode) String() string {
 		return "install-service"
 	case modeUninstallService:
 		return "uninstall-service"
+	case modeAllowLAN:
+		return "allow-lan"
+	case modeDenyLAN:
+		return "deny-lan"
 	default:
 		return "open"
 	}
@@ -113,6 +125,17 @@ func run(argv []string) int {
 		code, err := runElevatedServiceAction(exePath, mode == modeUninstallService)
 		if err != nil {
 			log.printf("error", "受保护服务操作失败（mode=%s）：%v", mode, err)
+		}
+		log.printf("info", "mode=%s exit=%d", mode, code)
+		return code
+	}
+
+	// 局域网直连的防火墙规则同样由安装程序显式触发：一次 UAC，等 elevated
+	// PowerShell 写完/删完规则，再把退出码原样交给 NSIS（1223=用户取消）。
+	if mode == modeAllowLAN || mode == modeDenyLAN {
+		code, err := runElevatedFirewallAction(exePath, mode == modeDenyLAN)
+		if err != nil {
+			log.printf("error", "局域网直连防火墙操作失败（mode=%s）：%v", mode, err)
 		}
 		log.printf("info", "mode=%s exit=%d", mode, code)
 		return code
@@ -169,6 +192,8 @@ func parseMode(argv []string) (launchMode, error) {
 	stopFlag := flags.Bool("stop", false, "停止控制台，不请求 UAC")
 	installServiceFlag := flags.Bool("install-service", false, "请求 UAC 安装受保护服务")
 	uninstallServiceFlag := flags.Bool("uninstall-service", false, "请求 UAC 卸载受保护服务")
+	allowLANFlag := flags.Bool("allow-lan", false, "请求 UAC 放行局域网直连（防火墙入站规则）")
+	denyLANFlag := flags.Bool("deny-lan", false, "请求 UAC 撤销局域网直连的防火墙入站规则")
 	if err := flags.Parse(argv); err != nil {
 		return modeOpen, err
 	}
@@ -177,14 +202,14 @@ func parseMode(argv []string) (launchMode, error) {
 	}
 
 	selected := 0
-	for _, on := range []bool{*openFlag, *autostartFlag, *stopFlag, *installServiceFlag, *uninstallServiceFlag} {
+	for _, on := range []bool{*openFlag, *autostartFlag, *stopFlag, *installServiceFlag, *uninstallServiceFlag, *allowLANFlag, *denyLANFlag} {
 		if on {
 			selected++
 		}
 	}
 	switch {
 	case selected > 1:
-		return modeOpen, errors.New("--open、--autostart、--stop、--install-service、--uninstall-service 只能选一个")
+		return modeOpen, errors.New("--open、--autostart、--stop、--install-service、--uninstall-service、--allow-lan、--deny-lan 只能选一个")
 	case *stopFlag:
 		return modeStop, nil
 	case *autostartFlag:
@@ -193,6 +218,10 @@ func parseMode(argv []string) (launchMode, error) {
 		return modeInstallService, nil
 	case *uninstallServiceFlag:
 		return modeUninstallService, nil
+	case *allowLANFlag:
+		return modeAllowLAN, nil
+	case *denyLANFlag:
+		return modeDenyLAN, nil
 	default:
 		// 无参数或只给 --open：交互启动。
 		return modeOpen, nil
@@ -209,6 +238,12 @@ func scriptPathFor(exePath string) string {
 // which is staged under <install>\tools by build-host-package.ps1.
 func serviceScriptPathFor(exePath string) string {
 	return filepath.Join(filepath.Dir(exePath), "tools", "install-host-service.ps1")
+}
+
+// firewallScriptPathFor resolves the LAN firewall helper, staged in the same
+// <install>\tools directory as the protected-service installer.
+func firewallScriptPathFor(exePath string) string {
+	return filepath.Join(filepath.Dir(exePath), "tools", "host-firewall.ps1")
 }
 
 // scriptArgs builds the Windows PowerShell 5.1 command line passed to

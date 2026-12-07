@@ -14,7 +14,10 @@
         知情的情况下让脚本自行请求一次 UAC（例如从资源管理器启动时）。
       - 受保护组件（poca-host-svc.exe / sunshine.exe / assets）只在 %ProgramFiles% 下运行，
         普通用户不可写；token 文件对 Users 只读。
-      - 本脚本不修改 BCD / Secure Boot / UAC / 测试签名 / 防火墙。
+      - 本脚本不修改 BCD / Secure Boot / UAC / 测试签名。
+      - 安装时顺带写入「局域网直连」的 Windows 防火墙入站规则（默认只对专用网络），
+        卸载时撤销；规则只放行本产品自己的 sunshine.exe / pocahost-agent.exe，不是按端口
+        对任意程序放行。不想改防火墙请加 -NoFirewall。
       - 用户数据（%LOCALAPPDATA%\PocaRemote）不在此脚本管理范围内。
 
     推荐（管理员 PowerShell，用户手动执行一次）：
@@ -43,6 +46,10 @@
 
 .PARAMETER RotateToken
     重新生成 service.json 的 token（旧 daemon 需要重新读取配置；默认复用既有 token）。
+
+.PARAMETER NoFirewall
+    不写入/撤销「局域网直连」的 Windows 防火墙入站规则。
+    默认安装写规则、卸载删规则；只想装服务、防火墙自己管时用这个开关。
 
 .PARAMETER RemoveData
     卸载时同时删除 %ProgramData%\PocaRemote 配置/日志（默认删除 service.json 与 service.log）。
@@ -84,6 +91,7 @@ param(
     [switch]$RotateToken,
     [switch]$RemoveData,
     [switch]$KeepConfig,
+    [switch]$NoFirewall,
     [switch]$DryRun,
     [switch]$Elevate,
     [switch]$Elevated,
@@ -262,6 +270,30 @@ function Copy-ProtectedTree([string]$Source, [string]$Destination) {
     Copy-Item -LiteralPath $assetsSource -Destination $assetsTarget -Recurse -Force
 }
 
+# 局域网直连需要放行 Sunshine 的入站端口。规则实现放在同目录的 host-firewall.ps1：
+# 安装包（勾选「允许局域网直连」）、服务安装与管理员手动执行共用同一份逻辑。
+# 失败只告警，不中断安装：没有规则时主控端会走账号服务中继，功能降级但不影响上线。
+function Invoke-HostFirewall([string]$Action) {
+    if ($NoFirewall) {
+        Write-Status '  已跳过防火墙规则（-NoFirewall）'
+        return
+    }
+    $script = Join-Path $PSScriptRoot 'host-firewall.ps1'
+    if (-not (Test-Path -LiteralPath $script)) {
+        Write-Warn "缺少 $script，跳过局域网直连放行（主控端将只能走中继）"
+        return
+    }
+    try {
+        if ($Action -eq 'Remove') {
+            & $script -Remove -Quiet
+        } else {
+            & $script -Install -Quiet
+        }
+    } catch {
+        Write-Warn "写入防火墙规则失败（局域网直连会被拦截，可稍后手动重跑 tools\host-firewall.ps1 -Install）：$($_.Exception.Message)"
+    }
+}
+
 function Get-ServiceState {
     $service = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
     if ($null -eq $service) { return $null }
@@ -324,6 +356,7 @@ function Install-Service {
         Write-Plan "sc.exe create $ServiceName binPath= `"$serviceExe`" start= auto obj= LocalSystem"
         Write-Plan "sc.exe privs $ServiceName SeAssignPrimaryTokenPrivilege/SeIncreaseQuotaPrivilege/SeTcbPrivilege"
         if (-not $NoStart) { Write-Plan "sc.exe start $ServiceName 并等待 RUNNING" }
+        if (-not $NoFirewall) { Write-Plan '写入 Windows 防火墙入站规则：TCP 47984/47989/47990/48010、UDP 47998-48002（Sunshine）与 UDP 41200-41250（账号代理），仅专用网络' }
         Write-Status 'DryRun：未做任何修改。'
         return
     }
@@ -374,6 +407,9 @@ function Install-Service {
         }
     }
 
+    Write-Status '  放行局域网直连（Windows 防火墙入站规则）…'
+    Invoke-HostFirewall 'Install'
+
     $verify = Read-ServiceConfig $configFile
     if ($null -eq $verify -or [string]$verify.token -ne $token) {
         throw "service.json 写入后校验失败：$configFile"
@@ -403,6 +439,7 @@ function Uninstall-Service {
             Write-Plan "sc.exe stop $ServiceName 并等待 STOPPED"
             Write-Plan "sc.exe delete $ServiceName"
         }
+        if (-not $NoFirewall) { Write-Plan '撤销局域网直连的 Windows 防火墙入站规则' }
         if ($installExists) { Write-Plan "删除受保护目录 $installRoot（仅限 Program Files 下的 PocaRemote）" }
         if ($RemoveData) {
             Write-Plan "删除 $dataRoot（-RemoveData）"
@@ -433,6 +470,9 @@ function Uninstall-Service {
             throw 'PocaHostSvc 服务删除后仍未消失，请重启后重试'
         }
     }
+
+    Write-Status '  撤销局域网直连的防火墙规则…'
+    Invoke-HostFirewall 'Remove'
 
     if ($installExists) {
         # 安全护栏：只删除 Program Files 下、且确实是 PocaRemote 受保护目录的路径。
