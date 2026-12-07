@@ -1,0 +1,1328 @@
+diff --git a/app/build.gradle b/app/build.gradle
+index 3f7e026..56aafd7 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -11,8 +11,8 @@ android {
+         minSdk 21
+         targetSdk 36
+ 
+-        versionName "12.2-poca.p2p.24"
+-        versionCode = 350
++        versionName "12.2-poca.p2p.25"
++        versionCode = 351
+ 
+         // Generate native debug symbols to allow Google Play to symbolicate our native crashes
+         ndk.debugSymbolLevel = 'FULL'
+diff --git a/app/src/main/java/com/limelight/Game.java b/app/src/main/java/com/limelight/Game.java
+index 8424d2b..26c1ec6 100644
+--- a/app/src/main/java/com/limelight/Game.java
++++ b/app/src/main/java/com/limelight/Game.java
+@@ -28,6 +28,7 @@ import com.limelight.nvstream.input.KeyboardPacket;
+ import com.limelight.nvstream.input.MouseButtonPacket;
+ import com.limelight.nvstream.jni.MoonBridge;
+ import com.limelight.poca.DefaultTouchMode;
++import com.limelight.poca.GyroLook;
+ import com.limelight.poca.InputPassthrough;
+ import com.limelight.poca.NativeTouch;
+ import com.limelight.poca.TrackpadLayer;
+@@ -129,6 +130,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+     /** 虚拟键位浮层与方案存储；账号会话在工具栏就绪后创建。 */
+     private VirtualKeysLayer virtualKeys;
+     private VkPlanStore virtualKeyStore;
++    /** 陀螺仪瞄准（会话工具箱「陀螺仪」开关）：与视角移动共用相对鼠标位移出口。 */
++    private GyroLook gyroLook;
+     /** 虚拟键位自己的修饰键状态：与物理键盘 modifierFlags 分开，避免互相覆盖。 */
+     private int virtualModifierFlags;
+     private boolean virtualKeyWarned;
+@@ -1158,6 +1161,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+             virtualKeys.detach();
+             virtualKeys = null;
+         }
++        if (gyroLook != null) {
++            gyroLook.stop();
++            gyroLook = null;
++        }
+     }
+ 
+     @Override
+@@ -1175,6 +1182,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+         if (inputPassthrough != null) inputPassthrough.releaseHeldKeys();
+         pauseTrackpad();
+         pauseVirtualKeys();
++        pauseGyro();
+         cancelNativeTouch();
+ 
+         super.onPause();
+@@ -1187,6 +1195,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+             syncTrackpadBounds();
+             if (trackpad != null) trackpad.resyncPointer();
+         }
++        resumeGyro();
+     }
+ 
+     @Override
+@@ -2669,6 +2678,33 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+                 });
+         virtualKeys.attach();
+         syncVirtualKeysBounds();
++        attachGyroLook();
++    }
++
++    /**
++     * 会话工具层就绪后创建陀螺仪瞄准：与虚拟键位共用 {@link VkPlanStore} 里的全局偏好，
++     * 上次会话开着的话在这里恢复；没有陀螺仪的设备只创建对象（工具箱显示不可用）。
++     */
++    private void attachGyroLook() {
++        if (gyroLook != null) return;
++        gyroLook = new GyroLook(this, this::sendVirtualLook);
++        gyroLook.setDisplayRotation(currentDisplayRotation());
++        gyroLook.setSensitivity(gyroSensitivity());
++        if (virtualKeyStore != null && virtualKeyStore.gyroMode()) {
++            setGyroEnabled(true);
++        }
++    }
++
++    /** 当前屏幕旋转方向（{@code Display#getRotation()}），只在没有加速度计时参与轴映射。 */
++    private int currentDisplayRotation() {
++        Display display = null;
++        if (Build.VERSION.SDK_INT >= 30) {
++            display = getDisplay();
++        }
++        if (display == null) {
++            display = getWindowManager().getDefaultDisplay();
++        }
++        return display != null ? display.getRotation() : Surface.ROTATION_0;
+     }
+ 
+     /** 画面矩形变化（旋转/分屏/PiP）后重算所有按键布局。 */
+@@ -2781,6 +2817,72 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+         if (virtualKeys != null) virtualKeys.setLookTapClick(!virtualKeys.lookTapClick());
+     }
+ 
++    // ---- 陀螺仪瞄准（工具箱「陀螺仪」开关：倾斜手机按视角移动链路转视角）----
++
++    /** 设备是否有陀螺仪；没有时工具箱「陀螺仪」整行不可用。 */
++    public final boolean gyroAvailable() {
++        return gyroLook != null && gyroLook.available();
++    }
++
++    /** 「陀螺仪」开关是否开启；没有传感器/未 attach 时按关处理。 */
++    public final boolean gyro() {
++        return gyroLook != null && gyroLook.available()
++                && virtualKeyStore != null && virtualKeyStore.gyroMode();
++    }
++
++    /** 开关陀螺仪瞄准；没有传感器时忽略（工具箱整行已退化为不可用）。 */
++    public final void toggleGyro() {
++        setGyroEnabled(!gyro());
++    }
++
++    /** 工具栏状态行：开启「倾斜手机转视角」，关闭返回空串（开关已表达，不重复状态）。 */
++    public final String gyroStatus() {
++        if (!gyroAvailable()) return "陀螺仪不可用";
++        return gyro() ? "倾斜手机转视角" : "";
++    }
++
++    /** 陀螺仪灵敏度 1–100（默认 50）；未 attach 时返回默认值。 */
++    public final int gyroSensitivity() {
++        return virtualKeyStore != null ? virtualKeyStore.gyroSensitivity()
++                : VkPlanStore.DEFAULT_GYRO_SENSITIVITY;
++    }
++
++    /** 设置陀螺仪灵敏度；运行中立即生效，越界值由 store 钳制到 1..100。 */
++    public final void setGyroSensitivity(int sensitivity) {
++        if (virtualKeyStore != null) virtualKeyStore.setGyroSensitivity(sensitivity);
++        if (gyroLook != null) gyroLook.setSensitivity(gyroSensitivity());
++    }
++
++    /** 开关陀螺仪：持久化偏好；可用时立即注册/注销传感器。 */
++    protected final void setGyroEnabled(boolean on) {
++        if (gyroLook == null) return;
++        boolean enable = on && gyroLook.available();
++        if (virtualKeyStore != null) virtualKeyStore.setGyroMode(enable);
++        gyroLook.setSensitivity(gyroSensitivity());
++        gyroLook.setDisplayRotation(currentDisplayRotation());
++        if (enable) gyroLook.start();
++        else gyroLook.stop();
++    }
++
++    /** 暂停/切后台：停掉传感器但保留开关；回前台由 {@link #resumeGyro()} 恢复。 */
++    protected final void pauseGyro() {
++        if (gyroLook != null) gyroLook.stop();
++    }
++
++    /** 回前台：开关仍开着且会话已连接时重新注册传感器。 */
++    protected final void resumeGyro() {
++        if (gyroLook == null || virtualKeyStore == null) return;
++        if (!virtualKeyStore.gyroMode() || !gyroLook.available() || !connected || conn == null) return;
++        gyroLook.setSensitivity(gyroSensitivity());
++        gyroLook.setDisplayRotation(currentDisplayRotation());
++        gyroLook.start();
++    }
++
++    /** 会话断开/销毁：停掉传感器（偏好保留，下次会话按开关恢复）。 */
++    protected final void endGyro() {
++        if (gyroLook != null) gyroLook.stop();
++    }
++
+     /** 暂停/切后台：松开按住的键，保留开关与方案。 */
+     protected final void pauseVirtualKeys() {
+         if (virtualKeys != null) {
+@@ -2887,7 +2989,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+         if (horizontal != 0) conn.sendMouseHighResHScroll(clampShort(horizontal));
+     }
+ 
+-    /** 虚拟视角键 → 相对鼠标移动报文（只移动指针，不改绝对位置）；位移按 short 钳制。 */
++    /**
++     * 虚拟视角键 / 陀螺仪 → 相对鼠标移动报文（只移动指针，不改绝对位置）；
++     * 位移按 short 钳制。
++     */
+     private void sendVirtualLook(int dx, int dy) {
+         if (!connected || conn == null) return;
+         if (dx == 0 && dy == 0) return;
+@@ -2985,6 +3090,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+         setInputPassthroughSession(false);
+         endTrackpad();
+         endVirtualKeys();
++        endGyro();
+         cancelNativeTouch();
+         forgetNativeTouchCapability();
+         if (connecting || connected) {
+diff --git a/app/src/main/java/com/limelight/poca/GyroAim.java b/app/src/main/java/com/limelight/poca/GyroAim.java
+new file mode 100644
+index 0000000..3284617
+--- /dev/null
++++ b/app/src/main/java/com/limelight/poca/GyroAim.java
+@@ -0,0 +1,247 @@
++package com.limelight.poca;
++
++/**
++ * 陀螺仪视角换算（纯 Java，不依赖 Android）：把设备坐标系的角速度与重力方向换算成
++ * 屏幕坐标系的相对鼠标位移，供会话工具箱的「陀螺仪」开关使用。
++ *
++ * <p>为什么不是直接取设备 x/y/z 轴：手机横竖屏、拿在手里还是架在支架上，设备的物理轴
++ * 与「上下左右」的对应关系都会变。这里只用<b>世界竖直方向</b>（由加速度计低通得到，
++ * 静止时加速度计读数指向上方）与屏幕朝向确定两个旋转轴：
++ * <ul>
++ *   <li>偏航（左右转视角）= 绕世界竖直轴的角速度 {@code yawRate = ω · up}；</li>
++ *   <li>俯仰（上下转视角）= 绕「屏幕右方向」的角速度 {@code pitchRate = ω · right}，
++ *       其中 {@code right = normalize(cross(forward, up))}、{@code forward} 取屏幕法线背面
++ *       {@code (0, 0, -1)}（手机像一扇窗，向天空抬屏 = 视角向上）。</li>
++ * </ul>
++ * 因此竖屏、横屏（左右两个方向）以及平板横置都用同一套公式；手机接近平放时
++ * {@code forward} 与 {@code up} 接近平行，右方向退化，回退到设备 +x（横屏时即屏幕右方）。
++ *
++ * <p>输出约定与 {@link com.limelight.poca.vk.VkGeometry#lookDelta} 一致：右/下为正，
++ * 取整与小数余量由本类内部累加（慢速倾斜不会因为每帧不足 1px 而丢位移）。
++ * 灵敏度 50 表示 1 rad 转动 ≈ 720px 鼠标位移（约 12.6px/°）；1–100 线性缩放。
++ *
++ * <p>防抖：0.02 rad/s 的死区吸收陀螺仪零偏与手抖（静止时远端指针不会自己漂）；
++ * 角速度再过一阶低通（时间常数 25ms）压高频噪声；单次采样步长上限 50ms，
++ * 避免暂停回来后的时间跳跃被一次性放大成大幅甩枪。
++ */
++public final class GyroAim {
++
++    /** {@code Display#getRotation()} 的取值，供没有加速度计时的回退轴使用。 */
++    public static final int ROTATION_0 = 0;
++    public static final int ROTATION_90 = 1;
++    public static final int ROTATION_180 = 2;
++    public static final int ROTATION_270 = 3;
++
++    /** 灵敏度基准：50 = 1 rad 转动 720px。 */
++    public static final int DEFAULT_SENSITIVITY = 50;
++    public static final int MIN_SENSITIVITY = 1;
++    public static final int MAX_SENSITIVITY = 100;
++    static final float PX_PER_RADIAN_AT_50 = 720f;
++
++    /** 死区（rad/s）：小于约 1.15°/s 的转动视为零偏/手抖，不移动远端指针。 */
++    static final float DEAD_ZONE_RAD_PER_S = 0.02f;
++    /** 低通时间常数（秒）：越小越跟手，越大越稳。 */
++    static final float SMOOTHING_TAU_S = 0.025f;
++    /** 单次采样的时间步长范围（秒）：重复时间戳丢弃，异常大的跳跃截断。 */
++    static final float MIN_STEP_S = 0.001f;
++    static final float MAX_STEP_S = 0.05f;
++    /** 单次采样最多输出的像素，防止异常角速度把远端甩出画面。 */
++    static final int MAX_STEP_PX = 512;
++    /** 重力低通系数（每个加速度计样本）：约 0.25s 跟随一次姿态变化。 */
++    static final float GRAVITY_ALPHA = 0.08f;
++    /** 屏幕右方向退化阈值（正交分量长度）；低于它按平放处理。 */
++    static final float RIGHT_FALLBACK_MIN = 0.35f;
++
++    private final float[] up = new float[]{0f, 1f, 0f};
++    private boolean gravityKnown;
++    private int displayRotation = ROTATION_0;
++    private int sensitivity = DEFAULT_SENSITIVITY;
++    private long lastTimestampNs = -1L;
++    private float yawRate;
++    private float pitchRate;
++    private float accX;
++    private float accY;
++
++    /** 灵敏度 1–100；越界按边界钳制。 */
++    public void setSensitivity(int sensitivity) {
++        this.sensitivity = Math.max(MIN_SENSITIVITY, Math.min(MAX_SENSITIVITY, sensitivity));
++    }
++
++    public int sensitivity() {
++        return sensitivity;
++    }
++
++    /** 屏幕旋转方向（{@code Display#getRotation()}）；只用于没有加速度计时的回退轴。 */
++    public void setDisplayRotation(int rotation) {
++        int value = Math.max(ROTATION_0, Math.min(ROTATION_270, rotation));
++        if (displayRotation == value) {
++            return;
++        }
++        displayRotation = value;
++        if (!gravityKnown) {
++            applyRotationFallback();
++        }
++    }
++
++    /**
++     * 一个加速度计样本（m/s²）。静止时读数指向天空；只取方向，忽略长度。
++     * 全零/近零样本（自由落体或传感器异常）直接忽略。
++     */
++    public void onAccelerometer(float x, float y, float z) {
++        float length = (float) Math.sqrt(x * x + y * y + z * z);
++        if (length < 0.05f || Float.isNaN(length)) {
++            return;
++        }
++        float nx = x / length;
++        float ny = y / length;
++        float nz = z / length;
++        if (!gravityKnown) {
++            up[0] = nx;
++            up[1] = ny;
++            up[2] = nz;
++            gravityKnown = true;
++            return;
++        }
++        float bx = up[0] + (nx - up[0]) * GRAVITY_ALPHA;
++        float by = up[1] + (ny - up[1]) * GRAVITY_ALPHA;
++        float bz = up[2] + (nz - up[2]) * GRAVITY_ALPHA;
++        float blend = (float) Math.sqrt(bx * bx + by * by + bz * bz);
++        // 前后两个样本方向几乎相反（翻转/剧烈晃动）时保留旧方向，避免轴瞬间跳变。
++        if (blend < 0.2f || Float.isNaN(blend)) {
++            return;
++        }
++        up[0] = bx / blend;
++        up[1] = by / blend;
++        up[2] = bz / blend;
++    }
++
++    /**
++     * 一个陀螺仪样本（rad/s，设备坐标系）与事件时间戳（纳秒）。
++     * 有像素级位移时写入 {@code out[0]/out[1]}（右/下为正）并返回 true；
++     * {@code out} 长度至少为 2，调用方可复用同一个数组避免每帧分配。
++     */
++    public boolean onGyro(float gx, float gy, float gz, long timestampNs, int[] out) {
++        if (out == null || out.length < 2 || timestampNs <= 0L) {
++            return false;
++        }
++        if (lastTimestampNs < 0L) {
++            lastTimestampNs = timestampNs;
++            return false;
++        }
++        long deltaNs = timestampNs - lastTimestampNs;
++        if (deltaNs <= 0L) {
++            return false;
++        }
++        lastTimestampNs = timestampNs;
++        float dt = deltaNs / 1_000_000_000f;
++        if (dt < MIN_STEP_S) {
++            dt = MIN_STEP_S;
++        } else if (dt > MAX_STEP_S) {
++            dt = MAX_STEP_S;
++        }
++
++        // 世界竖直轴（设备坐标系）：up。
++        float yaw = gx * up[0] + gy * up[1] + gz * up[2];
++        // 屏幕右方向：cross(forward=(0,0,-1), up) = (up.y, -up.x, 0)。
++        float rightX = up[1];
++        float rightY = -up[0];
++        float rightLength = (float) Math.sqrt(rightX * rightX + rightY * rightY);
++        if (rightLength < RIGHT_FALLBACK_MIN) {
++            rightX = 1f;
++            rightY = 0f;
++            rightLength = 1f;
++        }
++        rightX /= rightLength;
++        rightY /= rightLength;
++        float pitch = gx * rightX + gy * rightY;
++
++        yaw = soften(yaw);
++        pitch = soften(pitch);
++        float alpha = 1f - (float) Math.exp(-dt / SMOOTHING_TAU_S);
++        yawRate += (yaw - yawRate) * alpha;
++        pitchRate += (pitch - pitchRate) * alpha;
++
++        float pixelsPerRadian = PX_PER_RADIAN_AT_50 * (sensitivity / (float) DEFAULT_SENSITIVITY);
++        // 往上抬屏 = 视角向上（鼠标 y 减小）；向左转屏 = 视角向左（鼠标 x 减小）。
++        float dx = -yawRate * dt * pixelsPerRadian;
++        float dy = -pitchRate * dt * pixelsPerRadian;
++        accX += clampStep(dx);
++        accY += clampStep(dy);
++
++        int stepX = (int) accX;
++        int stepY = (int) accY;
++        accX -= stepX;
++        accY -= stepY;
++        if (stepX == 0 && stepY == 0) {
++            return false;
++        }
++        out[0] = stepX;
++        out[1] = stepY;
++        return true;
++    }
++
++    /** 新会话/重新开启传感器：丢掉手势时间戳、低通状态与像素余量；保留重力与灵敏度。 */
++    public void reset() {
++        lastTimestampNs = -1L;
++        yawRate = 0f;
++        pitchRate = 0f;
++        accX = 0f;
++        accY = 0f;
++    }
++
++    /** 当前用于轴映射的世界竖直方向（设备坐标系单位向量），单测/诊断用。 */
++    float[] up() {
++        return new float[]{up[0], up[1], up[2]};
++    }
++
++    /** 死区：只有超过阈值的部分参与换算，阈值内直接归零。 */
++    private static float soften(float rate) {
++        if (rate > DEAD_ZONE_RAD_PER_S) {
++            return rate - DEAD_ZONE_RAD_PER_S;
++        }
++        if (rate < -DEAD_ZONE_RAD_PER_S) {
++            return rate + DEAD_ZONE_RAD_PER_S;
++        }
++        return 0f;
++    }
++
++    private static float clampStep(float value) {
++        if (value > MAX_STEP_PX) {
++            return MAX_STEP_PX;
++        }
++        if (value < -MAX_STEP_PX) {
++            return -MAX_STEP_PX;
++        }
++        return value;
++    }
++
++    /**
++     * 没有加速度计时的回退：按 {@code Display#getRotation()} 取世界竖直方向。
++     * ROTATION_90（设备逆时针转 90°、顶边朝左）时世界竖直方向为设备 +x，270 为 -x。
++     */
++    private void applyRotationFallback() {
++        switch (displayRotation) {
++            case ROTATION_90:
++                up[0] = 1f;
++                up[1] = 0f;
++                up[2] = 0f;
++                break;
++            case ROTATION_180:
++                up[0] = 0f;
++                up[1] = -1f;
++                up[2] = 0f;
++                break;
++            case ROTATION_270:
++                up[0] = -1f;
++                up[1] = 0f;
++                up[2] = 0f;
++                break;
++            case ROTATION_0:
++            default:
++                up[0] = 0f;
++                up[1] = 1f;
++                up[2] = 0f;
++                break;
++        }
++    }
++}
+diff --git a/app/src/main/java/com/limelight/poca/GyroLook.java b/app/src/main/java/com/limelight/poca/GyroLook.java
+new file mode 100644
+index 0000000..b2b1f6b
+--- /dev/null
++++ b/app/src/main/java/com/limelight/poca/GyroLook.java
+@@ -0,0 +1,121 @@
++package com.limelight.poca;
++
++import android.content.Context;
++import android.hardware.Sensor;
++import android.hardware.SensorEvent;
++import android.hardware.SensorEventListener;
++import android.hardware.SensorManager;
++
++/**
++ * 陀螺仪瞄准的传感器适配层：注册/注销 {@link Sensor#TYPE_GYROSCOPE}（必需）与
++ * {@link Sensor#TYPE_ACCELEROMETER}（可选，用来求世界竖直方向），把样本交给
++ * {@link GyroAim} 换算成相对鼠标位移，再通过 {@link Sink} 出口发给会话。
++ *
++ * <p>线程：{@link #start()} 由主线程调用（Game 的会话生命周期），传感器回调也落在主线程，
++ * 因此与 {@code conn.sendMouseMove} 的既有触摸输入路径同线程，不需要额外同步。
++ *
++ * <p>没有陀螺仪的设备：{@link #available()} 为 false，工具箱整行显示「不可用」，
++ * 开关不会真正注册传感器；加速度计缺失时按屏幕旋转方向回退轴映射（见 {@link GyroAim}）。
++ * 停用/暂停/断线必须调用 {@link #stop()}，避免后台继续注册传感器。
++ */
++public final class GyroLook implements SensorEventListener {
++
++    /** 相对鼠标位移出口：右/下为正，调用方保证不同时为 0。 */
++    public interface Sink {
++        void look(int dx, int dy);
++    }
++
++    private final SensorManager sensorManager;
++    private final Sensor gyro;
++    private final Sensor accelerometer;
++    private final GyroAim aim = new GyroAim();
++    private final Sink sink;
++    private final int[] delta = new int[2];
++    private boolean started;
++
++    public GyroLook(Context context, Sink sink) {
++        SensorManager manager = null;
++        Sensor gyroSensor = null;
++        Sensor accelSensor = null;
++        if (context != null) {
++            manager = (SensorManager) context.getSystemService(Context.SENSOR_SERVICE);
++            if (manager != null) {
++                gyroSensor = manager.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
++                accelSensor = manager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
++            }
++        }
++        this.sensorManager = manager;
++        this.gyro = gyroSensor;
++        this.accelerometer = accelSensor;
++        this.sink = sink;
++    }
++
++    /** 设备是否有可用的陀螺仪；没有时工具箱整行不可用，{@link #start()} 是空操作。 */
++    public boolean available() {
++        return sensorManager != null && gyro != null;
++    }
++
++    /** 传感器是否正在注册（开启 + 会话前台）。 */
++    public boolean started() {
++        return started;
++    }
++
++    /** 灵敏度 1–100；运行中修改立即生效。 */
++    public void setSensitivity(int sensitivity) {
++        aim.setSensitivity(sensitivity);
++    }
++
++    /** 屏幕旋转方向（{@code Display#getRotation()}）；没有加速度计时用于回退轴映射。 */
++    public void setDisplayRotation(int rotation) {
++        aim.setDisplayRotation(rotation);
++    }
++
++    /** 开始接收传感器样本；重复调用幂等。主线程调用。 */
++    public void start() {
++        if (started || !available()) {
++            return;
++        }
++        aim.reset();
++        boolean ok = sensorManager.registerListener(this, gyro, SensorManager.SENSOR_DELAY_GAME);
++        if (ok && accelerometer != null) {
++            sensorManager.registerListener(this, accelerometer, SensorManager.SENSOR_DELAY_GAME);
++        }
++        started = ok;
++    }
++
++    /** 停止接收传感器样本并复原换算状态；重复调用幂等。主线程调用。 */
++    public void stop() {
++        if (!started) {
++            return;
++        }
++        started = false;
++        sensorManager.unregisterListener(this);
++        aim.reset();
++    }
++
++    @Override
++    public void onSensorChanged(SensorEvent event) {
++        if (!started || event == null || event.sensor == null) {
++            return;
++        }
++        int type = event.sensor.getType();
++        if (type == Sensor.TYPE_ACCELEROMETER) {
++            if (event.values.length >= 3) {
++                aim.onAccelerometer(event.values[0], event.values[1], event.values[2]);
++            }
++        } else if (type == Sensor.TYPE_GYROSCOPE) {
++            if (event.values.length >= 3
++                    && aim.onGyro(event.values[0], event.values[1], event.values[2],
++                    event.timestamp, delta)) {
++                if (sink != null) {
++                    sink.look(delta[0], delta[1]);
++                }
++            }
++        }
++    }
++
++    @Override
++    public void onAccuracyChanged(Sensor sensor, int accuracy) {
++        // 陀螺仪零偏由 GyroAim 的死区吸收，精确度变化不需要处理。
++    }
++}
+diff --git a/app/src/main/java/com/limelight/poca/PocaIcons.java b/app/src/main/java/com/limelight/poca/PocaIcons.java
+index 5ac7101..dc90e17 100644
+--- a/app/src/main/java/com/limelight/poca/PocaIcons.java
++++ b/app/src/main/java/com/limelight/poca/PocaIcons.java
+@@ -14,7 +14,7 @@ import com.limelight.R;
+  *
+  * 图标资产（res/drawable/ic_poca_&lt;name&gt;.xml）只有白色描边/填充，颜色一律由 {@link #icon} 的 color 参数
+  * tint，调用方不得再引用色值之外的图标颜色。33 个图标取自真实 iconoir 7.12.2（MIT）regular 集，
+- * 7 个 iconoir 无对应语义的图标（devices / hand / keyboard / layers / session / sliders / target）
++ * 8 个 iconoir 无对应语义的图标（devices / gyro / hand / keyboard / layers / session / sliders / target）
+  * 退回 design/bento/icons.js 的自有 path；两者都是同一 24 网格矢量格式，视觉一致。
+  *
+  * 用法：{@code PocaUi.iconView(c, PocaIcons.SLIDERS, 16, PocaTokens.OVERLAY_INVERSE)}；
+@@ -23,7 +23,7 @@ import com.limelight.R;
+ public final class PocaIcons {
+     private PocaIcons() {}
+ 
+-    // ---------- 图标名（34 个 demo sprite id + 6 个工具箱补充：chevL / eyeOff / key / mouseButtonLeft / volumeOff / chart） ----------
++    // ---------- 图标名（34 个 demo sprite id + 7 个工具箱补充：chevL / eyeOff / gyro / key / mouseButtonLeft / volumeOff / chart） ----------
+     public static final String BOLT = "bolt";
+     public static final String CAMERA = "camera";
+     public static final String CHART = "chart";
+@@ -40,6 +40,7 @@ public final class PocaIcons {
+     public static final String GAUGE = "gauge";
+     public static final String GLOBE = "globe";
+     public static final String GRID = "grid";
++    public static final String GYRO = "gyro";
+     public static final String HAND = "hand";
+     public static final String KEY = "key";
+     public static final String KEYBOARD = "keyboard";
+@@ -68,7 +69,7 @@ public final class PocaIcons {
+     /** 全部图标名，顺序稳定；遍历/自检用。 */
+     public static final String[] NAMES = {
+             BOLT, CAMERA, CHART, CHECK, CHEV_D, CHEV_R, CHEV_L, CPU, DEVICES, DISPLAY,
+-            EYE, EYE_OFF, GAMEPAD, GAUGE, GLOBE, GRID, HAND, KEY, KEYBOARD, LAYERS,
++            EYE, EYE_OFF, GAMEPAD, GAUGE, GLOBE, GRID, GYRO, HAND, KEY, KEYBOARD, LAYERS,
+             LOGOUT, MORE, MOUSE, MOUSE_BUTTON_LEFT, MOVE, PLAY, PLUS, PUZZLE, REFRESH, SERVER,
+             SESSION, SHIELD, SLIDERS, TARGET, USER, VOLUME, VOLUME_OFF, WAVE, WIFI, X,
+     };
+@@ -134,6 +135,7 @@ public final class PocaIcons {
+             case GAUGE: return R.drawable.ic_poca_gauge;
+             case GLOBE: return R.drawable.ic_poca_globe;
+             case GRID: return R.drawable.ic_poca_grid;
++            case GYRO: return R.drawable.ic_poca_gyro;
+             case HAND: return R.drawable.ic_poca_hand;
+             case KEY: return R.drawable.ic_poca_key;
+             case KEYBOARD: return R.drawable.ic_poca_keyboard;
+diff --git a/app/src/main/java/com/limelight/poca/SessionToolbar.java b/app/src/main/java/com/limelight/poca/SessionToolbar.java
+index fb1a600..2491580 100644
+--- a/app/src/main/java/com/limelight/poca/SessionToolbar.java
++++ b/app/src/main/java/com/limelight/poca/SessionToolbar.java
+@@ -143,6 +143,21 @@ default boolean viewLook() {
+  return true;
+  }
+         default void toggleViewLookTapClick() {}
++        // 陀螺仪瞄准：没有传感器 / 非账号旧入口按不可用处理。
++default boolean gyroAvailable() {
++  return false;
++  }
++        default boolean gyro() {
++  return false;
++  }
++        default void toggleGyro() {}
++        default String gyroStatus() {
++  return "陀螺仪不可用";
++  }
++        default int gyroSensitivity() {
++  return VkPlanStore.DEFAULT_GYRO_SENSITIVITY;
++  }
++        default void setGyroSensitivity(int sensitivity) {}
+         // 会话内热切画质（码率/帧率，不重连）：旧入口没有这套能力，默认按“不支持”处理。
+ default boolean liveQualitySupported() {
+  return false;
+@@ -211,6 +226,8 @@ private static final int T_FAST = 120;
+     private Stat viewLookState;
+     private ToggleRow viewLookToggle;
+     private ToggleRow viewLookTapClickToggle;
++    private ToggleRow gyroToggle;
++    private SensitivitySlider gyroSlider;
+     private final List<Button> viewLookButtonChips = new ArrayList<>();
+     private VkPlanDialog planDialog;
+     /** 默认停靠左侧（设计稿 stream-toolbox.html / pad-client.html §4.2：left 16/20、top 180/300）。 */
+@@ -1288,10 +1305,11 @@ String stateWord = !available ? (unavailableTag == null ? "不可用" : unavaila
+             if (!label.contentEquals(virtualKeysEdit.getText())) virtualKeysEdit.setText(label);
+         }
+     }
+-    /** 视角移动分节：开关行、按住键 chip 选中态与生效值（全屏滑动转视角）。 */
++    /** 视角移动分节：开关行、按住键 chip 选中态与生效值（滑动 / 陀螺仪可同时生效）。 */
+     private void refreshLook() {
+         if (viewLookToggle != null) viewLookToggle.refresh();
+         if (viewLookTapClickToggle != null) viewLookTapClickToggle.refresh();
++        if (gyroToggle != null) gyroToggle.refresh();
+         int button = actions.viewLookButton();
+         for (int i = 0;
+  i < viewLookButtonChips.size() && i < LOOK_BUTTONS.length;
+@@ -1303,6 +1321,10 @@ String stateWord = !available ? (unavailableTag == null ? "不可用" : unavaila
+         String value = raw;
+         if (raw.contains("不可用") || raw.contains("关")) value = "";
+         else if (raw.contains("拖动")) value = "拖动转视角";
++        // 陀螺仪与滑动共用一条状态行：同时开启时只说一个复合值，避免多行重复。
++if (actions.gyro()) {
++            value = value.isEmpty() ? "倾斜手机转视角" : "滑动与倾斜转视角";
++        }
+         if (viewLookState != null) viewLookState.set(value, PocaTokens.TONE_OK);
+         if (paramsViewLookState != null) paramsViewLookState.set(value, PocaTokens.TONE_OK);
+     }
+@@ -1537,6 +1559,7 @@ LinearLayout virtualCard = card(mainPage, "虚拟键位", PocaIcons.PUZZLE);
+ LinearLayout lookCard = card(mainPage, "视角移动", PocaIcons.MOVE);
+         viewLookToggle = toggleRow(lookCard, "视角移动", actions::viewLook, actions::toggleViewLook,                PocaIcons.MOVE, () -> !actions.viewLookStatus().contains("不可用"), "不可用");
+         viewLookTapClickToggle = toggleRow(lookCard, "点按左键", actions::viewLookTapClick,                actions::toggleViewLookTapClick, PocaIcons.MOUSE_BUTTON_LEFT,                () -> !actions.viewLookStatus().contains("不可用"), "不可用");
++        gyroToggle = toggleRow(lookCard, "陀螺仪", actions::gyro, actions::toggleGyro,                PocaIcons.GYRO, actions::gyroAvailable, "不可用");
+         viewLookState = stat(lookCard, 8);
+         // 参数入口：灵敏度与键位方案在二级菜单（同一 Dialog 页面切换）。
+ LinearLayout paramsCard = card(mainPage, "参数", PocaIcons.SLIDERS);
+@@ -1657,6 +1680,9 @@ LinearLayout buttonHead = cardRow(paramsLookCard, 8);
+             viewLookButtonChips.add(lookChip(viewLookButtonRow, LOOK_BUTTON_LABELS[i],                    "按住鼠标键 " + LOOK_BUTTON_LABELS[i], () -> actions.setViewLookButton(value)));
+         }
+         label(paramsLookCard, "视角灵敏度同时用于虚拟键位拖动转视角", PocaTokens.TYPE_TINY,                PocaTokens.GLASS_TEXT_DIM);
++        // 陀螺仪灵敏度：与视角灵敏度分开（倾斜手机与手指滑动的手感不同），1–100 线性。
++gyroSlider = new SensitivitySlider(paramsLookCard, "陀螺仪灵敏度", 1, 100,                actions.gyroSensitivity(), "陀螺仪灵敏度", actions::setGyroSensitivity);
++        label(paramsLookCard, "倾斜手机转视角，可与全屏滑动同时使用", PocaTokens.TYPE_TINY,                PocaTokens.GLASS_TEXT_DIM);
+         paramsViewLookState = stat(paramsLookCard, 8);
+         refreshVirtualKeys();
+         refreshLook();
+@@ -1684,6 +1710,8 @@ LinearLayout buttonHead = cardRow(paramsLookCard, 8);
+                 paramsViewLookState = null;
+                 viewLookToggle = null;
+                 viewLookTapClickToggle = null;
++                gyroToggle = null;
++                gyroSlider = null;
+                 viewLookButtonChips.clear();
+                 mainPage = null;
+                 paramsPage = null;
+@@ -1783,6 +1811,7 @@ LinearLayout buttonHead = cardRow(paramsLookCard, 8);
+     private void syncSensitivitySliders() {
+         if (trackpadSlider != null) trackpadSlider.set(actions.trackpadSensitivityPercent());
+         if (lookSlider != null) lookSlider.set(actions.viewLookSensitivity());
++        if (gyroSlider != null) gyroSlider.set(actions.gyroSensitivity());
+     }
+     /** 参数页里按住鼠标键的 chip：点击写回后刷新选中态。 */
+     private Button lookChip(LinearLayout row, String label, String description, Runnable action) {
+diff --git a/app/src/main/java/com/limelight/poca/vk/VkPlanStore.java b/app/src/main/java/com/limelight/poca/vk/VkPlanStore.java
+index 3a22aef..5c5cb58 100644
+--- a/app/src/main/java/com/limelight/poca/vk/VkPlanStore.java
++++ b/app/src/main/java/com/limelight/poca/vk/VkPlanStore.java
+@@ -18,10 +18,12 @@ import java.util.List;
+  *   <li>{@value #KEY_LOOK_MODE}：「视角移动」全屏模式开关（默认关），</li>
+  *   <li>{@value #KEY_LOOK_SENSITIVITY}：视角灵敏度 1–100（默认 50，内部按 /50 缩放），</li>
+  *   <li>{@value #KEY_LOOK_BUTTON}：视角拖动时按住的鼠标键 0–3（0 无、1 左、2 右、3 中，默认 0），</li>
+- *   <li>{@value #KEY_LOOK_TAP_CLICK}：视角层轻点是否发左键单击（默认开）。</li>
++ *   <li>{@value #KEY_LOOK_TAP_CLICK}：视角层轻点是否发左键单击（默认开），</li>
++ *   <li>{@value #KEY_GYRO_MODE}：陀螺仪瞄准开关（默认关），</li>
++ *   <li>{@value #KEY_GYRO_SENSITIVITY}：陀螺仪灵敏度 1–100（默认 50）。</li>
+  * </ul>
+  *
+- * <p>视角移动的 4 个偏好是<b>全局设置</b>，不进方案 JSON（v3 起视角盘降级为兼容类型，
++ * <p>视角移动的 4 个偏好与陀螺仪的 2 个偏好都是<b>全局设置</b>，不进方案 JSON（v3 起视角盘降级为兼容类型，
+  * 首选全屏「视角移动」）。{@link #resetDefaults()} 不清这些偏好。
+  *
+  * <p>容错：坏 JSON / 空数据 / 方案名不存在时一律回退内置默认方案，并把默认方案写回，
+@@ -41,6 +43,8 @@ public final class VkPlanStore {
+     public static final String KEY_LOOK_SENSITIVITY = "look_sensitivity";
+     public static final String KEY_LOOK_BUTTON = "look_button";
+     public static final String KEY_LOOK_TAP_CLICK = "look_tap_click";
++    public static final String KEY_GYRO_MODE = "gyro_mode";
++    public static final String KEY_GYRO_SENSITIVITY = "gyro_sensitivity";
+ 
+     public static final float DEFAULT_OPACITY = 0.6f;
+     public static final float MIN_OPACITY = 0.2f;
+@@ -61,6 +65,12 @@ public final class VkPlanStore {
+     public static final int MAX_LOOK_BUTTON = 3;
+     /** 视角层轻点默认当左键单击。 */
+     public static final boolean DEFAULT_LOOK_TAP_CLICK = true;
++    /** 陀螺仪瞄准默认关（没有陀螺仪的设备在工具箱里整行不可用）。 */
++    public static final boolean DEFAULT_GYRO_MODE = false;
++    /** 陀螺仪灵敏度默认 50（1–100 连续值，越大同样角度转得越多）。 */
++    public static final int DEFAULT_GYRO_SENSITIVITY = 50;
++    public static final int MIN_GYRO_SENSITIVITY = 1;
++    public static final int MAX_GYRO_SENSITIVITY = 100;
+ 
+     private final SharedPreferences prefs;
+ 
+@@ -257,6 +267,29 @@ public final class VkPlanStore {
+         prefs.edit().putBoolean(KEY_LOOK_TAP_CLICK, on).commit();
+     }
+ 
++    /**
++     * 陀螺仪瞄准开关，默认关（opt-in）。开启后设备倾斜按「视角移动」同一条相对鼠标链路
++     * 发送位移；与全屏滑动互不排斥，可同时使用。全局偏好，不进方案 JSON。
++     */
++    public boolean gyroMode() {
++        return prefs.getBoolean(KEY_GYRO_MODE, DEFAULT_GYRO_MODE);
++    }
++
++    public void setGyroMode(boolean on) {
++        prefs.edit().putBoolean(KEY_GYRO_MODE, on).commit();
++    }
++
++    /** 陀螺仪灵敏度 1–100（默认 50）；存量越界值读取时钳制。 */
++    public int gyroSensitivity() {
++        return clampInt(prefs.getInt(KEY_GYRO_SENSITIVITY, DEFAULT_GYRO_SENSITIVITY),
++                MIN_GYRO_SENSITIVITY, MAX_GYRO_SENSITIVITY);
++    }
++
++    public void setGyroSensitivity(int value) {
++        prefs.edit().putInt(KEY_GYRO_SENSITIVITY,
++                clampInt(value, MIN_GYRO_SENSITIVITY, MAX_GYRO_SENSITIVITY)).commit();
++    }
++
+     private List<VkPlan> readPlans() {
+         return VkPlan.parsePlans(prefs.getString(KEY_PLANS, ""));
+     }
+diff --git a/app/src/main/res/drawable/ic_poca_gyro.xml b/app/src/main/res/drawable/ic_poca_gyro.xml
+new file mode 100644
+index 0000000..153e4e4
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_poca_gyro.xml
+@@ -0,0 +1,28 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- poca:gyro（自有 path：正交椭圆环 + 中心点，24 网格 / 1.5 描边） -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:pathData="M3.5 12A8.5 3.4 0 0 0 20.5 12A8.5 3.4 0 0 0 3.5 12Z"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M8.6 12A3.4 8.5 0 0 0 15.4 12A3.4 8.5 0 0 0 8.6 12Z"
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.5"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        />
++    <path
++        android:pathData="M10.9 12A1.1 1.1 0 1 1 13.1 12A1.1 1.1 0 1 1 10.9 12Z"
++        android:fillColor="#FFFFFFFF"
++        />
++</vector>
+diff --git a/app/src/test/java/com/limelight/poca/GyroAimTest.java b/app/src/test/java/com/limelight/poca/GyroAimTest.java
+new file mode 100644
+index 0000000..c5cb866
+--- /dev/null
++++ b/app/src/test/java/com/limelight/poca/GyroAimTest.java
+@@ -0,0 +1,193 @@
++package com.limelight.poca;
++
++import org.junit.Test;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertTrue;
++
++/**
++ * 陀螺仪视角换算（{@link GyroAim}）的纯 Java 回归：竖屏/横屏/平放三种姿态的轴映射与符号、
++ * 死区、灵敏度缩放、小数余量与时间步长钳制。
++ *
++ * <p>约定：右/下为正；「向左转手机」= 绕世界竖直轴逆时针（右手定则正方向），鼠标应向左。
++ */
++public class GyroAimTest {
++
++    private static final long MS = 1_000_000L;
++
++    /** 用一个已知的世界竖直方向初始化（静止时加速度计读数指向上方）。 */
++    private static GyroAim portrait() {
++        GyroAim aim = new GyroAim();
++        aim.onAccelerometer(0f, 9.81f, 0f);
++        return aim;
++    }
++
++    /** 从 {@code startNs} 起按固定间隔喂 {@code count} 个角速度样本，返回最后一次的位移。 */
++    private static int[] feed(GyroAim aim, float gx, float gy, float gz,
++                              int count, long startNs, long dtNs) {
++        int[] out = new int[2];
++        long timestamp = startNs;
++        for (int i = 0; i < count; i++) {
++            timestamp += dtNs;
++            aim.onGyro(gx, gy, gz, timestamp, out);
++        }
++        return out;
++    }
++
++    @Test
++    public void firstSampleOnlyInitializesTimestamp() {
++        GyroAim aim = portrait();
++        int[] out = new int[]{7, 7};
++        assertFalse("第一个样本没有时间基准，不应发位移",
++                aim.onGyro(0f, 1f, 0f, 1_000_000L, out));
++        assertEquals(7, out[0]);
++        assertEquals(7, out[1]);
++    }
++
++    @Test
++    public void portraitYawLeftMovesPointerLeft() {
++        GyroAim aim = portrait();
++        aim.onGyro(0f, 0f, 0f, 1 * MS, new int[2]);
++        int[] out = feed(aim, 0f, 1f, 0f, 10, 1 * MS, 20 * MS);
++        assertTrue("绕世界竖直轴正向转 = 向左看，dx 应为负", out[0] < 0);
++        assertEquals("纯偏航不应产生纵向位移", 0, out[1]);
++    }
++
++    @Test
++    public void portraitPitchUpMovesPointerUp() {
++        GyroAim aim = portrait();
++        aim.onGyro(0f, 0f, 0f, 1 * MS, new int[2]);
++        int[] out = feed(aim, 1f, 0f, 0f, 10, 1 * MS, 20 * MS);
++        assertEquals("纯俯仰不应产生横向位移", 0, out[0]);
++        assertTrue("抬屏（视角向上）dy 应为负", out[1] < 0);
++    }
++
++    @Test
++    public void landscapeUsesWorldUpNotDeviceY() {
++        GyroAim aim = new GyroAim();
++        // 横屏（Display.ROTATION_90）：世界竖直方向是设备 +x。
++        aim.onAccelerometer(9.81f, 0f, 0f);
++        aim.onGyro(0f, 0f, 0f, 1 * MS, new int[2]);
++        int[] yaw = feed(aim, 1f, 0f, 0f, 10, 1 * MS, 20 * MS);
++        assertTrue("横屏绕设备 x（世界竖直）转身，dx 应与竖屏同号", yaw[0] < 0);
++
++        aim.reset();
++        aim.onGyro(0f, 0f, 0f, 1 * MS, new int[2]);
++        int[] pitch = feed(aim, 0f, -1f, 0f, 10, 1 * MS, 20 * MS);
++        assertTrue("横屏屏幕右方向是设备 -y，抬屏 dy 应为负", pitch[1] < 0);
++    }
++
++    @Test
++    public void flatPhoneFallsBackToDeviceAxes() {
++        GyroAim aim = new GyroAim();
++        aim.onAccelerometer(0f, 0f, 9.81f); // 平放，屏幕朝上
++        aim.onGyro(0f, 0f, 0f, 1 * MS, new int[2]);
++        // 平放时「向右转」是绕设备 z 顺时针（ωz < 0），dx 应为正。
++        int[] yaw = feed(aim, 0f, 0f, -1f, 10, 1 * MS, 20 * MS);
++        assertTrue("平放右转 dx 应为正", yaw[0] > 0);
++
++        aim.reset();
++        aim.onGyro(0f, 0f, 0f, 1 * MS, new int[2]);
++        int[] pitch = feed(aim, 1f, 0f, 0f, 10, 1 * MS, 20 * MS);
++        assertTrue("平放抬屏 dy 应为负", pitch[1] < 0);
++    }
++
++    @Test
++    public void displayRotationFallbackWorksWithoutAccelerometer() {
++        GyroAim aim = new GyroAim();
++        aim.setDisplayRotation(GyroAim.ROTATION_90);
++        float[] up = aim.up();
++        assertEquals("ROTATION_90 的世界竖直方向是设备 +x", 1f, up[0], 0.001f);
++        aim.onGyro(0f, 0f, 0f, 1 * MS, new int[2]);
++        int[] out = feed(aim, 1f, 0f, 0f, 10, 1 * MS, 20 * MS);
++        assertTrue(out[0] < 0);
++    }
++
++    @Test
++    public void deadZoneSuppressesSensorBias() {
++        GyroAim aim = portrait();
++        aim.onGyro(0f, 0f, 0f, 1 * MS, new int[2]);
++        // 低于 0.02 rad/s 的零偏不应产生任何像素位移（否则静止时远端指针会自己漂）。
++        int[] out = new int[2];
++        for (int i = 0; i < 200; i++) {
++            assertFalse(aim.onGyro(0f, 0.015f, 0f, (i + 2) * 20 * MS, out));
++        }
++    }
++
++    @Test
++    public void sensitivityScalesDisplacement() {
++        int slow = travel(25);
++        int normal = travel(50);
++        int fast = travel(100);
++        assertTrue("灵敏度越高同样角速度走得越远", slow < normal && normal < fast);
++        assertTrue("灵敏度应近似线性", Math.abs(fast - normal * 2) <= normal);
++    }
++
++    private static int travel(int sensitivity) {
++        GyroAim aim = portrait();
++        aim.setSensitivity(sensitivity);
++        aim.onGyro(0f, 0f, 0f, 1 * MS, new int[2]);
++        int total = 0;
++        int[] out = new int[2];
++        long timestamp = 1 * MS;
++        for (int i = 0; i < 100; i++) {
++            timestamp += 20 * MS;
++            if (aim.onGyro(0f, 1f, 0f, timestamp, out)) {
++                total += Math.abs(out[0]);
++            }
++        }
++        return total;
++    }
++
++    @Test
++    public void fractionalRemainderIsCarriedBetweenSamples() {
++        GyroAim aim = portrait();
++        aim.setSensitivity(1);
++        aim.onGyro(0f, 0f, 0f, 1 * MS, new int[2]);
++        int[] out = new int[2];
++        long timestamp = 1 * MS;
++        boolean emitted = false;
++        // 每个样本只有零点几像素：必须靠累加，不能每次取整成 0。
++        for (int i = 0; i < 2000 && !emitted; i++) {
++            timestamp += 20 * MS;
++            emitted = aim.onGyro(0f, 0.04f, 0f, timestamp, out);
++        }
++        assertTrue("慢速倾斜最终应积累出 1px", emitted);
++    }
++
++    @Test
++    public void duplicateTimestampIsIgnored() {
++        GyroAim aim = portrait();
++        aim.onGyro(0f, 0f, 0f, 100 * MS, new int[2]);
++        assertFalse(aim.onGyro(10f, 10f, 10f, 100 * MS, new int[2]));
++    }
++
++    @Test
++    public void hugeTimeGapIsClamped() {
++        GyroAim aim = portrait();
++        aim.onGyro(0f, 0f, 0f, 1 * MS, new int[2]);
++        int[] out = new int[2];
++        assertTrue(aim.onGyro(0f, 1f, 0f, 10_000 * MS, out));
++        assertTrue("时间跳跃后单次位移应有上限", Math.abs(out[0]) <= GyroAim.MAX_STEP_PX);
++    }
++
++    @Test
++    public void gravityIsNormalizedAndZeroSamplesIgnored() {
++        GyroAim aim = new GyroAim();
++        aim.onAccelerometer(0f, 0f, 0f); // 全零样本忽略，仍用竖屏回退
++        assertEquals(0f, aim.up()[0], 0.001f);
++        assertEquals(1f, aim.up()[1], 0.001f);
++        aim.onAccelerometer(0f, 50f, 0f);
++        assertEquals("重力方向只取方向，长度归一", 1f, aim.up()[1], 0.001f);
++    }
++
++    @Test
++    public void sensitivityIsClamped() {
++        GyroAim aim = new GyroAim();
++        aim.setSensitivity(0);
++        assertEquals(GyroAim.MIN_SENSITIVITY, aim.sensitivity());
++        aim.setSensitivity(1000);
++        assertEquals(GyroAim.MAX_SENSITIVITY, aim.sensitivity());
++    }
++}
+diff --git a/app/src/test/java/com/limelight/poca/GyroLookTest.java b/app/src/test/java/com/limelight/poca/GyroLookTest.java
+new file mode 100644
+index 0000000..93b3f19
+--- /dev/null
++++ b/app/src/test/java/com/limelight/poca/GyroLookTest.java
+@@ -0,0 +1,142 @@
++package com.limelight.poca;
++
++import android.app.Application;
++import android.content.Context;
++import android.hardware.Sensor;
++import android.hardware.SensorEvent;
++import android.hardware.SensorManager;
++import android.os.Looper;
++
++import org.junit.Before;
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.RuntimeEnvironment;
++import org.robolectric.annotation.Config;
++import org.robolectric.shadows.SensorEventBuilder;
++import org.robolectric.shadows.ShadowSensor;
++import org.robolectric.shadows.ShadowSensorManager;
++
++import java.util.ArrayList;
++import java.util.List;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertTrue;
++import static org.robolectric.Shadows.shadowOf;
++
++/**
++ * 陀螺仪传感器适配层（{@link GyroLook}）的注册/注销与事件出口回归。
++ * 换算细节由 {@link GyroAimTest} 覆盖；这里只证明样本确实进了出口、停用后不再进。
++ */
++@RunWith(RobolectricTestRunner.class)
++@Config(sdk = 28, application = Application.class)
++public class GyroLookTest {
++
++    private Context context;
++    private SensorManager manager;
++    private ShadowSensorManager shadowManager;
++    private final List<int[]> looks = new ArrayList<>();
++
++    @Before
++    public void setup() {
++        context = RuntimeEnvironment.getApplication();
++        manager = (SensorManager) context.getSystemService(Context.SENSOR_SERVICE);
++        shadowManager = shadowOf(manager);
++        looks.clear();
++    }
++
++    private GyroLook newLook() {
++        return new GyroLook(context, (dx, dy) -> looks.add(new int[]{dx, dy}));
++    }
++
++    private Sensor addSensor(int type) {
++        Sensor sensor = ShadowSensor.newInstance(type);
++        shadowManager.addSensor(sensor);
++        return sensor;
++    }
++
++    private static SensorEvent event(Sensor sensor, long timestampNs, float... values) {
++        return SensorEventBuilder.newBuilder()
++                .setSensor(sensor)
++                .setValues(values)
++                .setTimestamp(timestampNs)
++                .build();
++    }
++
++    @Test
++    public void availabilityFollowsGyroscopePresence() {
++        assertFalse("没有陀螺仪时不可用", newLook().available());
++        addSensor(Sensor.TYPE_GYROSCOPE);
++        assertTrue("有陀螺仪时可用", newLook().available());
++    }
++
++    @Test
++    public void startRegistersGyroscopeAndAccelerometer() {
++        Sensor gyro = addSensor(Sensor.TYPE_GYROSCOPE);
++        Sensor accel = addSensor(Sensor.TYPE_ACCELEROMETER);
++        GyroLook look = newLook();
++        look.start();
++        assertTrue(look.started());
++        assertTrue("应注册陀螺仪", shadowManager.hasListener(look, gyro));
++        assertTrue("应注册加速度计求重力方向", shadowManager.hasListener(look, accel));
++        look.stop();
++        assertFalse(look.started());
++        assertFalse("停用后不应再注册监听", shadowManager.hasListener(look));
++    }
++
++    @Test
++    public void startAndStopAreIdempotent() {
++        Sensor gyro = addSensor(Sensor.TYPE_GYROSCOPE);
++        GyroLook look = newLook();
++        look.start();
++        look.start();
++        assertTrue(shadowManager.hasListener(look, gyro));
++        look.stop();
++        look.stop();
++        assertFalse(shadowManager.hasListener(look));
++    }
++
++    @Test
++    public void missingGyroscopeMakesStartANoOp() {
++        GyroLook look = newLook();
++        look.start();
++        assertFalse(look.started());
++        assertFalse(shadowManager.hasListener(look));
++    }
++
++    @Test
++    public void gyroscopeSamplesReachTheLookSink() {
++        Sensor gyro = addSensor(Sensor.TYPE_GYROSCOPE);
++        Sensor accel = addSensor(Sensor.TYPE_ACCELEROMETER);
++        GyroLook look = newLook();
++        look.start();
++        shadowManager.sendSensorEventToListeners(
++                event(accel, 0L, 0f, 9.81f, 0f));
++        shadowManager.sendSensorEventToListeners(
++                event(gyro, 1_000_000L, 0f, 0f, 0f));
++        for (int i = 1; i <= 6; i++) {
++            shadowManager.sendSensorEventToListeners(
++                    event(gyro, 1_000_000L + i * 20_000_000L, 0f, 1f, 0f));
++        }
++        shadowOf(Looper.getMainLooper()).idle();
++        assertFalse("连续转动应产生相对鼠标位移", looks.isEmpty());
++        int totalX = 0;
++        for (int[] step : looks) totalX += step[0];
++        assertTrue("竖屏绕世界竖直轴正向转，指针应向左", totalX < 0);
++    }
++
++    @Test
++    public void stopStopsDeliveringSamples() {
++        Sensor gyro = addSensor(Sensor.TYPE_GYROSCOPE);
++        addSensor(Sensor.TYPE_ACCELEROMETER);
++        GyroLook look = newLook();
++        look.start();
++        shadowManager.sendSensorEventToListeners(event(gyro, 1_000_000L, 0f, 0f, 0f));
++        look.stop();
++        shadowManager.sendSensorEventToListeners(
++                event(gyro, 21_000_000L, 0f, 1f, 0f));
++        shadowOf(Looper.getMainLooper()).idle();
++        assertEquals("停用后不应再写出口", 0, looks.size());
++    }
++}
+diff --git a/app/src/test/java/com/limelight/poca/PocaIconsTest.java b/app/src/test/java/com/limelight/poca/PocaIconsTest.java
+index e150c65..bf9215c 100644
+--- a/app/src/test/java/com/limelight/poca/PocaIconsTest.java
++++ b/app/src/test/java/com/limelight/poca/PocaIconsTest.java
+@@ -38,10 +38,10 @@ public class PocaIconsTest {
+         context = RuntimeEnvironment.getApplication();
+     }
+ 
+-    /** 40 个名字：唯一、与 public 常量一一对应（新增常量忘了登记 NAMES 会在这里失败）。 */
++    /** 41 个名字：唯一、与 public 常量一一对应（新增常量忘了登记 NAMES 会在这里失败）。 */
+     @Test
+     public void namesAreUniqueAndMatchConstants() throws Exception {
+-        assertEquals(40, PocaIcons.NAMES.length);
++        assertEquals(41, PocaIcons.NAMES.length);
+         Set<String> fromArray = new HashSet<>();
+         for (String name : PocaIcons.NAMES) {
+             assertTrue("重复的图标名: " + name, fromArray.add(name));
+diff --git a/app/src/test/java/com/limelight/poca/SessionToolbarTest.java b/app/src/test/java/com/limelight/poca/SessionToolbarTest.java
+index 31907d7..5e26c2d 100644
+--- a/app/src/test/java/com/limelight/poca/SessionToolbarTest.java
++++ b/app/src/test/java/com/limelight/poca/SessionToolbarTest.java
+@@ -82,6 +82,8 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+     private boolean viewLookOn, viewLookTapClick = true;
+     private int viewLookSensitivity = 50, viewLookButton;
+     private String viewLookStatus = "视角移动 · 关";
++    private boolean gyroOn, gyroAvailable = true;
++    private int gyroSensitivity = VkPlanStore.DEFAULT_GYRO_SENSITIVITY;
+     @Override public boolean virtualKeys() { return virtualKeysOn; }
+     @Override public void toggleVirtualKeys() {
+         virtualKeysOn = !virtualKeysOn;
+@@ -103,6 +105,15 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+     @Override public void setViewLookButton(int button) { viewLookButton = button; }
+     @Override public boolean viewLookTapClick() { return viewLookTapClick; }
+     @Override public void toggleViewLookTapClick() { viewLookTapClick = !viewLookTapClick; }
++    @Override public boolean gyroAvailable() { return gyroAvailable; }
++    @Override public boolean gyro() { return gyroAvailable && gyroOn; }
++    @Override public void toggleGyro() {
++        if (!gyroAvailable) return;
++        gyroOn = !gyroOn;
++    }
++    @Override public String gyroStatus() { return gyroAvailable ? (gyroOn ? "倾斜手机转视角" : "") : "陀螺仪不可用"; }
++    @Override public int gyroSensitivity() { return gyroSensitivity; }
++    @Override public void setGyroSensitivity(int sensitivity) { gyroSensitivity = sensitivity; }
+     @Override public boolean trackpad() { return trackpad; }
+     @Override public void toggleTrackpad() {
+         trackpad = !trackpad;
+@@ -576,8 +587,8 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+                             || cd.toString().contains("不可用") || cd.toString().contains("未连接"));
+             assertTrue(row.name + " 缺语义图标", hasIcon(row.row));
+         }
+-        assertEquals("主菜单开关行数量（静音/性能/直通/鼠标/全键盘/按键替代/触控板/虚拟键位/视角/点按左键）",
+-                10, toolbar.toggleRows().size());
++        assertEquals("主菜单开关行数量（静音/性能/直通/鼠标/全键盘/按键替代/触控板/虚拟键位/视角/点按左键/陀螺仪）",
++                11, toolbar.toggleRows().size());
+     }
+ 
+     @Test @Config(sdk=30)
+@@ -684,7 +695,7 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+     @Test public void mainMenuKeepsOnlySwitchesAndTheParamsEntry() {
+         View card = open();
+         for (String name : new String[]{"静音", "性能", "键鼠直通", "全键盘", "按键替代",
+-                "触控板模式", "虚拟键位", "视角移动", "点按左键"}) {
++                "触控板模式", "虚拟键位", "视角移动", "点按左键", "陀螺仪"}) {
+             assertNotNull(name + " 应有开关行", rowView(card, name));
+         }
+         assertNotNull(find(card, "灵敏度与方案"));
+@@ -1120,11 +1131,65 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+         java.lang.reflect.Field toggle = SessionToolbar.class.getDeclaredField("viewLookToggle");
+         toggle.setAccessible(true);
+         assertNull("面板关闭后 viewLookToggle 应置 null", toggle.get(toolbar));
++        java.lang.reflect.Field gyro = SessionToolbar.class.getDeclaredField("gyroToggle");
++        gyro.setAccessible(true);
++        assertNull("面板关闭后 gyroToggle 应置 null", gyro.get(toolbar));
+ 
+         View reopened = open();
+         assertNotNull(find(reopened, "视角移动，已关闭"));
+     }
+ 
++    // ---- 陀螺仪分节 ----
++
++    @Test public void gyroToggleLivesInLookCardAndUpdatesStatusValue() {
++        View card = open();
++        assertNotNull(find(card, "陀螺仪，已关闭"));
++        clickRow(card, "陀螺仪");
++        assertTrue(gyroOn);
++        assertNotNull(find(card, "陀螺仪，已开启"));
++        assertNotNull("陀螺仪开启后状态行给出单一有效值", find(card, "倾斜手机转视角"));
++        clickRow(card, "陀螺仪");
++        assertFalse(gyroOn);
++        assertNotNull(find(card, "陀螺仪，已关闭"));
++        assertNull("关态后状态行隐藏", find(card, "倾斜手机转视角"));
++    }
++
++    @Test public void gyroAndViewLookShareOneStatusValue() {
++        viewLookOn = true;
++        viewLookStatus = "全屏滑动转视角";
++        gyroOn = true;
++        View card = open();
++        assertNotNull("同时生效时只说一个复合值", find(card, "滑动与倾斜转视角"));
++        assertNull("不再同时显示两条状态行", find(card, "全屏滑动转视角"));
++    }
++
++    @Test public void gyroUnavailableRowIsBlockedAndTagged() {
++        gyroAvailable = false;
++        View card = open();
++        View row = find(card, "陀螺仪，不可用");
++        assertNotNull("无陀螺仪时整行不可用", row);
++        assertEquals("不可用整行 0.36 透明", 0.36f, row.getAlpha(), 0.01f);
++        assertFalse("不可用项阻断命中", row.isClickable());
++        row.performClick();
++        awaitIdle();
++        assertFalse("点击不可用行不应打开陀螺仪", gyroOn);
++        assertNull(find(card, "倾斜手机转视角"));
++    }
++
++    @Test public void gyroSensitivitySliderWritesThroughWithOneBasedRange() {
++        View card = openParams();
++        SeekBar bar = (SeekBar) find(card, "陀螺仪灵敏度 50%");
++        assertNotNull("参数页缺少陀螺仪灵敏度滑块", bar);
++        assertEquals("陀螺仪灵敏度滑块范围 1–100", 99, bar.getMax());
++        bar.setProgress(0);
++        assertEquals("最左端映射 1", 1, gyroSensitivity);
++        assertNotNull(find(card, "陀螺仪灵敏度 1%"));
++        bar.setProgress(99);
++        assertEquals("最右端映射 100", 100, gyroSensitivity);
++        assertNotNull(find(card, "陀螺仪灵敏度 100%"));
++        assertNotNull(find(card, "倾斜手机转视角，可与全屏滑动同时使用"));
++    }
++
+     // ---- 平板尺寸档 ----
+ 
+     @Test @Config(qualifiers = "sw900dp-w1280dp-h800dp")
+diff --git a/app/src/test/java/com/limelight/poca/vk/VkPlanStoreTest.java b/app/src/test/java/com/limelight/poca/vk/VkPlanStoreTest.java
+index a847f84..e942e4e 100644
+--- a/app/src/test/java/com/limelight/poca/vk/VkPlanStoreTest.java
++++ b/app/src/test/java/com/limelight/poca/vk/VkPlanStoreTest.java
+@@ -546,4 +546,28 @@ public class VkPlanStoreTest {
+         assertEquals(34, plan.keys.get(3).radiusDp);
+         assertEquals(VkKey.LOOK_BUTTON_PRIMARY, plan.keys.get(3).lookButton);
+     }
++
++    @Test
++    public void gyroPreferencesDefaultOffAndClampSensitivity() {
++        assertFalse("陀螺仪默认关", store.gyroMode());
++        assertEquals(VkPlanStore.DEFAULT_GYRO_SENSITIVITY, store.gyroSensitivity());
++        store.setGyroMode(true);
++        assertTrue("开关应持久化", store.gyroMode());
++        store.setGyroSensitivity(0);
++        assertEquals(VkPlanStore.MIN_GYRO_SENSITIVITY, store.gyroSensitivity());
++        store.setGyroSensitivity(999);
++        assertEquals(VkPlanStore.MAX_GYRO_SENSITIVITY, store.gyroSensitivity());
++        store.setGyroSensitivity(73);
++        assertEquals(73, store.gyroSensitivity());
++        assertEquals("跨实例读取同一偏好", 73, new VkPlanStore(prefs).gyroSensitivity());
++    }
++
++    @Test
++    public void resetDefaultsKeepsGlobalGyroPreferences() {
++        store.setGyroMode(true);
++        store.setGyroSensitivity(70);
++        store.resetDefaults();
++        assertTrue("恢复默认方案不清全局陀螺仪开关", store.gyroMode());
++        assertEquals("恢复默认方案不清全局陀螺仪灵敏度", 70, store.gyroSensitivity());
++    }
+ }

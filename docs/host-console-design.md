@@ -117,7 +117,7 @@
 
 ## 7. Android 对齐
 
-Android 主控端与 Web 共用 [`tokens.json`](../host/poca-console/design/tokens.json)（Bento 2.0）与同一套状态语义；`PocaTokens` 镜像颜色 / 圆角 / 间距 / 字号（含 `glass` 与 `color.overlay` 旧浮层语义），`PocaUi` 提供卡片、状态点、标签、分段控件、开关、进度条与液态玻璃近似。玻璃的 `blur 40px / saturate 200% / brightness 0.82` 与暗色外发丝边是 `glass` 分组的规范值：Android 没有 `backdrop-filter`，用暗底衬（约 26% 黑）+ 更高不透明度的白描边 + 文字投影近似同一效果，`stream-toolbox.html` 的设计稿给出目标观感。串流工具箱抽屉的主菜单只保留状态与开关：触控板 / 虚拟键位 / 视角移动的灵敏度（触控板 0–100、视角 1–100 连续滑块）与键位方案在同一个 Dialog 内切到二级「参数」页，标题行「‹ 返回」回到主菜单，不叠加第二个 Dialog。
+Android 主控端与 Web 共用 [`tokens.json`](../host/poca-console/design/tokens.json)（Bento 2.0）与同一套状态语义；`PocaTokens` 镜像颜色 / 圆角 / 间距 / 字号（含 `glass` 与 `color.overlay` 旧浮层语义），`PocaUi` 提供卡片、状态点、标签、分段控件、开关、进度条与液态玻璃近似。玻璃的 `blur 40px / saturate 200% / brightness 0.82` 与暗色外发丝边是 `glass` 分组的规范值：Android 没有 `backdrop-filter`，用暗底衬（约 26% 黑）+ 更高不透明度的白描边 + 文字投影近似同一效果，`stream-toolbox.html` 的设计稿给出目标观感。串流工具箱抽屉的主菜单只保留状态与开关：触控板 / 虚拟键位 / 视角移动（含陀螺仪）的灵敏度（触控板 0–100、视角与陀螺仪 1–100 连续滑块）与键位方案在同一个 Dialog 内切到二级「参数」页，标题行「‹ 返回」回到主菜单，不叠加第二个 Dialog。
 
 - 触控目标：面板页 ≥44dp（按钮 / 输入 / 分段 / 开关行 44dp，列表行 48dp）；串流工具箱的玻璃浮层按设计稿用紧凑尺寸（dock 项 52dp、抽屉内开关行 44dp）。
 - 玻璃只用于 Android 主控端串流工具箱中悬浮在视频上的浮层；Web 控制台与面板页一律用不透明 `surface.card`，本次不新增任何 Web 玻璃实现。
