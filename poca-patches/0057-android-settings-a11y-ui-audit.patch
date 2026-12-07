@@ -1,0 +1,2084 @@
+diff --git a/app/build.gradle b/app/build.gradle
+index 82e8924..3f7e026 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -11,8 +11,8 @@ android {
+         minSdk 21
+         targetSdk 36
+ 
+-        versionName "12.2-poca.p2p.23"
+-        versionCode = 349
++        versionName "12.2-poca.p2p.24"
++        versionCode = 350
+ 
+         // Generate native debug symbols to allow Google Play to symbolicate our native crashes
+         ndk.debugSymbolLevel = 'FULL'
+diff --git a/app/src/main/java/com/limelight/poca/AccountActivity.java b/app/src/main/java/com/limelight/poca/AccountActivity.java
+index cc53306..1f4d5f5 100644
+--- a/app/src/main/java/com/limelight/poca/AccountActivity.java
++++ b/app/src/main/java/com/limelight/poca/AccountActivity.java
+@@ -893,7 +893,7 @@ public class AccountActivity extends Activity {
+         if (padFrame == null) return;
+         String summary = onlineCountLabel();
+         if (roleState == ROLE_ADMIN) {
+-            summary = getString(R.string.pad_account_admin) + " · " + summary;
++            summary = getString(R.string.pad_account_admin) + "，" + summary;
+         }
+         padFrame.setUser(account.getString("user", ""), summary,
+                 lastRows == null ? PocaTokens.TONE_IDLE : PocaTokens.TONE_OK);
+@@ -1816,7 +1816,7 @@ public class AccountActivity extends Activity {
+             String version = null;
+             try {
+                 String reported = new PocaClient(service).healthVersion();
+-                result = "HTTP 200 · PocaRemote " + reported;
++                result = "HTTP 200，PocaRemote " + reported;
+                 version = reported;
+             } catch (IOException e) {
+                 result = e.getMessage(); // Anonymous 401 must not clear a signed-in session.
+@@ -1825,7 +1825,7 @@ public class AccountActivity extends Activity {
+             probe.ms = SystemClock.elapsedRealtime() - start;
+             probe.ok = result != null && result.startsWith("HTTP 200");
+             probe.version = version;
+-            probe.text = at + " · " + probe.ms + " ms\n" + result;
++            probe.text = at + " " + probe.ms + " ms\n" + result;
+             return probe;
+         }, probe -> {
+             probeMs = probe.ms;
+@@ -1861,10 +1861,10 @@ public class AccountActivity extends Activity {
+         String host = serviceHost();
+         if (host.isEmpty()) host = getString(R.string.pad_account_unknown);
+         if (probeVersion == null || probeVersion.isEmpty()) return host;
+-        return host + " · v" + probeVersion;
++        return host + " v" + probeVersion;
+     }
+ 
+-    /** 当前串流档位短词（如 1080p · 60）；分辨率不在标准档位时用 W×H。 */
++    /** 当前串流档位短词（如 1080p 60fps）；分辨率不在标准档位时用 W×H。 */
+     private String profileLabel(StreamSummary config) {
+         if (config == null) return null;
+         return getString(R.string.pad_account_profile, resolutionLabel(config), config.fps);
+diff --git a/app/src/main/java/com/limelight/poca/AdminPanelActivity.java b/app/src/main/java/com/limelight/poca/AdminPanelActivity.java
+index 90c936e..22c7895 100644
+--- a/app/src/main/java/com/limelight/poca/AdminPanelActivity.java
++++ b/app/src/main/java/com/limelight/poca/AdminPanelActivity.java
+@@ -715,7 +715,7 @@ public final class AdminPanelActivity extends Activity {
+         run(str(R.string.pad_admin_testing), () -> api.healthVersion(), version -> {
+             String online = str(R.string.pad_admin_service_online);
+             if (frame != null) frame.setServiceTag(online, PocaTokens.TONE_OK);
+-            showStatus(online + " · v" + version, PocaTokens.TONE_OK);
++            showStatus(online + " v" + version, PocaTokens.TONE_OK);
+             Toast.makeText(this, online, Toast.LENGTH_SHORT).show();
+         }, () -> {
+             if (frame != null) frame.setServiceTag(null, PocaTokens.TONE_IDLE);
+@@ -916,7 +916,7 @@ public final class AdminPanelActivity extends Activity {
+                 JSONObject dev = devices.optJSONObject(i);
+                 if (dev != null && dev.optBoolean("online")) online++;
+             }
+-            String summary = str(R.string.pad_admin_admin) + " · " + online + " / " + devices.length()
++            String summary = str(R.string.pad_admin_admin) + "，" + online + " / " + devices.length()
+                     + " " + str(R.string.pad_admin_state_online);
+             frame.setUser(meName.isEmpty() ? "—" : meName, summary,
+                     online > 0 ? PocaTokens.TONE_OK : PocaTokens.TONE_IDLE);
+@@ -1580,7 +1580,7 @@ public final class AdminPanelActivity extends Activity {
+         line.addView(dot, dotLp);
+         String action = row.optString("action", "—");
+         String target = row.optString("target", "");
+-        TextView text = PocaUi.mono(this, target.isEmpty() ? action : action + " · " + target,
++        TextView text = PocaUi.mono(this, target.isEmpty() ? action : action + "，" + target,
+                 11.5f, PocaTokens.TEXT_BODY);
+         text.setMaxLines(1);
+         text.setEllipsize(TextUtils.TruncateAt.END);
+@@ -1843,9 +1843,10 @@ public final class AdminPanelActivity extends Activity {
+         page("用户", this::home, this::users);
+         extra("创建用户", this::newUser);
+         run("正在读取用户…", () -> getList("users"), values -> rows(values,
+-                u -> u.optString("name") + " · " + ("admin".equals(u.optString("role")) ? "管理员" : "成员") +
+-                        (u.optBoolean("disabled") ? " · 已禁用" : "") +
+-                        "\n用户组：" + u.optString("group_name", "—"),
++                u -> u.optString("name") + "\n"
++                        + ("admin".equals(u.optString("role")) ? "管理员" : "成员")
++                        + (u.optBoolean("disabled") ? "，已禁用" : "")
++                        + "\n用户组：" + u.optString("group_name", "—"),
+                 this::userActions,
+                 u -> u.optBoolean("disabled") ? PocaTokens.TONE_DANGER : PocaTokens.TONE_OK,
+                 "管理", PocaTokens.SECONDARY));
+@@ -1890,7 +1891,7 @@ public final class AdminPanelActivity extends Activity {
+         page("用户组", this::home, this::groups);
+         extra("创建用户组", this::newGroup);
+         run("正在读取用户组…", () -> getList("groups"), values -> rows(values,
+-                g -> g.optString("name") + " · " + g.optInt("user_count") + " 位成员",
++                g -> g.optString("name") + "\n" + g.optInt("user_count") + " 位成员",
+                 g -> confirm("删除用户组？", g.optString("name"),
+                         () -> write("DELETE", "groups/" + g.optLong("id"), this::groups)),
+                 null, "删除", PocaTokens.DANGER));
+@@ -1907,8 +1908,8 @@ public final class AdminPanelActivity extends Activity {
+     private void devices() {
+         page("被控设备", this::home, this::devices);
+         run("正在读取设备…", () -> getList("devices"), values -> rows(values,
+-                d -> d.optString("name") + " · " + (d.optBoolean("online") ? "在线" : "离线") + "\n" +
+-                        d.optString("owner_name") + " · " + d.optString("platform") + " · " +
++                d -> d.optString("name") + "，" + (d.optBoolean("online") ? "在线" : "离线") + "\n" +
++                        d.optString("owner_name") + "，" + d.optString("platform") + "，" +
+                         (d.optBoolean("approved") ? "已授权" : "已撤销"),
+                 this::deviceActions,
+                 d -> !d.optBoolean("approved") ? PocaTokens.TONE_DANGER
+@@ -1946,12 +1947,12 @@ public final class AdminPanelActivity extends Activity {
+         page("选择对象", this::capabilities, () -> subjects(kind));
+         String resource = "user".equals(kind) ? "users" : "group".equals(kind) ? "groups" : "devices";
+         run("正在读取对象…", () -> getList(resource), values -> rows(values,
+-                o -> o.optString("name") + " · #" + o.optLong("id"),
++                o -> o.optString("name") + " #" + o.optLong("id"),
+                 o -> permissions(kind, o), null, "权限", PocaTokens.SECONDARY));
+     }
+     private void permissions(String kind, JSONObject obj) {
+         long id=obj.optLong("id");Runnable reload=()->permissions(kind,obj);
+-        page("权限 · "+obj.optString("name"),()->subjects(kind),reload);
++        page(obj.optString("name") + " 的权限",()->subjects(kind),reload);
+         run("正在读取有效权限…",()->getObject("capabilities?kind="+kind+"&id="+id).getJSONArray("entries"),entries->{
+             content.removeAllViews();
+             int count=0;
+@@ -2130,7 +2131,7 @@ public final class AdminPanelActivity extends Activity {
+         action.setSingleLine(true);action.setEllipsize(TextUtils.TruncateAt.END);
+         texts.addView(action,new LinearLayout.LayoutParams(MP,WC));
+         String actor=row.optString("actor_name","系统"),target=row.optString("target","");
+-        TextView detail=PocaUi.text(this,target.isEmpty()?actor:actor+" · "+target,
++        TextView detail=PocaUi.text(this,target.isEmpty()?actor:actor+"\n"+target,
+                 PocaTokens.TYPE_CAPTION,PocaTokens.TEXT_SECONDARY,false);
+         detail.setMaxLines(2);detail.setEllipsize(TextUtils.TruncateAt.END);
+         LinearLayout.LayoutParams detailLp=new LinearLayout.LayoutParams(MP,WC);
+diff --git a/app/src/main/java/com/limelight/poca/DefaultTouchMode.java b/app/src/main/java/com/limelight/poca/DefaultTouchMode.java
+index 64ff0cf..a880a6d 100644
+--- a/app/src/main/java/com/limelight/poca/DefaultTouchMode.java
++++ b/app/src/main/java/com/limelight/poca/DefaultTouchMode.java
+@@ -73,8 +73,8 @@ public final class DefaultTouchMode {
+      */
+     public static String status(Mode mode, boolean capabilityKnown) {
+         if (!capabilityKnown && (mode == Mode.NATIVE_TOUCH || mode == Mode.ABSOLUTE_DIRECT)) {
+-            return "默认触控 · 检测中";
++            return "默认触控，检测中";
+         }
+-        return "默认触控 · " + modeLabel(mode);
++        return "默认触控，" + modeLabel(mode);
+     }
+ }
+diff --git a/app/src/main/java/com/limelight/poca/InputPassthrough.java b/app/src/main/java/com/limelight/poca/InputPassthrough.java
+index efe9157..3847632 100644
+--- a/app/src/main/java/com/limelight/poca/InputPassthrough.java
++++ b/app/src/main/java/com/limelight/poca/InputPassthrough.java
+@@ -189,9 +189,9 @@ public final class InputPassthrough implements InputManager.InputDeviceListener
+     public String status() {
+         if (keyboards == 0 && mice == 0) return "未检测到外接键鼠";
+         StringBuilder text = new StringBuilder("键盘 ").append(keyboards);
+-        text.append(" · 鼠标 ").append(mice);
+-        if (!enabled) text.append(" · 直通关闭");
+-        else if (!sessionActive) text.append(" · 等待会话");
++        text.append("，鼠标 ").append(mice);
++        if (!enabled) text.append("，直通关闭");
++        else if (!sessionActive) text.append("，等待会话");
+         return text.toString();
+     }
+ 
+diff --git a/app/src/main/java/com/limelight/poca/LiveVideoParams.java b/app/src/main/java/com/limelight/poca/LiveVideoParams.java
+index 325e770..845f4e0 100644
+--- a/app/src/main/java/com/limelight/poca/LiveVideoParams.java
++++ b/app/src/main/java/com/limelight/poca/LiveVideoParams.java
+@@ -270,13 +270,13 @@ public final class LiveVideoParams {
+         }
+         String target = formatTarget(snapshot.targetBitrateKbps, snapshot.targetFpsX100);
+         if (!snapshot.terminal) {
+-            return "目标 " + target + " · 生效中…";
++            return "目标 " + target + "，生效中…";
+         }
+         if (snapshot.timedOut) {
+-            return "目标 " + target + " · 未响应 " + (TIMEOUT_MS / 1000) + " 秒";
++            return "目标 " + target + "，未响应 " + (TIMEOUT_MS / 1000) + " 秒";
+         }
+         if (snapshot.localError != null) {
+-            return "目标 " + target + " · 未下发：" + snapshot.localError;
++            return "目标 " + target + "，未下发：" + snapshot.localError;
+         }
+         if (snapshot.status == STATUS_APPLIED) {
+             return "目标 " + target + " → 已生效" + effectiveSuffix(snapshot, "（原地）");
+diff --git a/app/src/main/java/com/limelight/poca/PadShell.java b/app/src/main/java/com/limelight/poca/PadShell.java
+index 95fba0b..8cecca4 100644
+--- a/app/src/main/java/com/limelight/poca/PadShell.java
++++ b/app/src/main/java/com/limelight/poca/PadShell.java
+@@ -7,12 +7,14 @@ import android.content.Context;
+ import android.content.res.Configuration;
+ import android.graphics.Canvas;
+ import android.graphics.ColorFilter;
++import android.graphics.Outline;
+ import android.graphics.PixelFormat;
+ import android.graphics.drawable.Drawable;
+ import android.graphics.drawable.GradientDrawable;
+ import android.os.Build;
+ import android.view.Gravity;
+ import android.view.View;
++import android.view.ViewOutlineProvider;
+ import android.view.accessibility.AccessibilityNodeInfo;
+ import android.widget.Button;
+ import android.widget.FrameLayout;
+@@ -31,7 +33,7 @@ import android.widget.TextView;
+  * PadShell.Frame frame = PadShell.attach(this, PadShell.ROUTE_DEVICES, route -&gt; reopen(route));
+  * frame.setCrumb("设备");
+  * frame.setServiceTag("服务在线", PocaTokens.TONE_OK);
+- * frame.setUser("pomix", "管理员 · 2 / 3 在线", PocaTokens.TONE_OK);
++ * frame.setUser("pomix", "管理员，2 / 3 在线", PocaTokens.TONE_OK);
+  * frame.setBadge(PadShell.ROUTE_DEVICES, 3);
+  * frame.setTopActions(true, v -&gt; refresh(), v -&gt; probe(), v -&gt; logout());
+  * frame.content.addView(PadShell.scroll(routeContent()));
+@@ -221,7 +223,7 @@ public final class PadShell {
+ 
+         /**
+          * 顶栏右侧说明（mono 11.5sp、TEXT_SECONDARY）：放在 spacer 之后、动作按钮之前，
+-         * 如设置页当前生效值「1080p · 60 fps · 20 Mbps」；传 null 隐藏。
++         * 如设置页当前生效值「1080p 60fps 20Mbps」；传 null 隐藏。
+          */
+         public void setTopCaption(CharSequence caption) {
+             if (topCaption == null) return;
+@@ -350,13 +352,22 @@ public final class PadShell {
+             brand.setPadding(PocaTokens.px(context, 10), PocaTokens.px(context, 6),
+                     PocaTokens.px(context, 10), PocaTokens.px(context, 18));
+ 
+-            FrameLayout mark = new FrameLayout(context);
+-            mark.setBackground(PocaTokens.fill(context, PocaTokens.SURFACE_INVERSE, 8));
+-            ImageView glyph = PocaUi.iconView(context, "grid", 16, PocaTokens.WATER_1);
+-            glyph.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+-            mark.addView(glyph, new FrameLayout.LayoutParams(
+-                    PocaTokens.px(context, 16), PocaTokens.px(context, 16), Gravity.CENTER));
++            // 项目品牌图标：与 PC 控制台 `.brand .brand-icon` 同源（brand-icon.svg 的彩色矢量、
++            // 28dp 见方、8dp 圆角裁切、不 tint），替代旧的 SURFACE_INVERSE 圆角底 + grid 图标。
++            ImageView mark = new ImageView(context);
++            mark.setTag("brand-icon");
++            mark.setImageResource(R.drawable.poca_brand_icon);
++            mark.setScaleType(ImageView.ScaleType.FIT_CENTER);
++            mark.setContentDescription(context.getString(R.string.pad_brand_name));
++            // PC 端 <img alt="" aria-hidden>：右侧文字已播报 PocaRemote，图形不再重复朗读。
+             mark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
++            mark.setOutlineProvider(new ViewOutlineProvider() {
++                @Override public void getOutline(View view, Outline outline) {
++                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(),
++                            PocaTokens.px(context, 8));
++                }
++            });
++            mark.setClipToOutline(true);
+             brand.addView(mark, new LinearLayout.LayoutParams(
+                     PocaTokens.px(context, 28), PocaTokens.px(context, 28)));
+ 
+diff --git a/app/src/main/java/com/limelight/poca/PocaStreamSettingsActivity.java b/app/src/main/java/com/limelight/poca/PocaStreamSettingsActivity.java
+index 4faef2b..3da8936 100644
+--- a/app/src/main/java/com/limelight/poca/PocaStreamSettingsActivity.java
++++ b/app/src/main/java/com/limelight/poca/PocaStreamSettingsActivity.java
+@@ -122,7 +122,7 @@ public class PocaStreamSettingsActivity extends Activity {
+             currentCategory = state.categories().isEmpty() ? Category.VIDEO : state.categories().get(0);
+         }
+         buildLayout();
+-        showCategory(currentCategory, false);
++        showCategory(false);
+     }
+ 
+     /** 供单测注入能力 stub；默认按真实设备探测。 */
+@@ -201,13 +201,13 @@ public class PocaStreamSettingsActivity extends Activity {
+         return intent;
+     }
+ 
+-    /** 顶栏当前生效值 caption（分辨率 · 帧率 · 码率，单位按 UI-SPEC §9.1）。 */
++    /** 顶栏当前生效值 caption（分辨率 帧率 码率，单位按 UI-SPEC §9.1，空格分隔不用分隔符）。 */
+     private void updateTopCaption() {
+         if (shell == null || !wide) return;
+         shell.setTopCaption(profileSummary());
+     }
+ 
+-    /** 当前 profile 摘要：`720p · 60 fps · 10 Mbps`（pad 顶栏/视觉走查用）。 */
++    /** 当前 profile 摘要：`720p 60fps 10Mbps`（pad 顶栏/视觉走查用）。 */
+     private CharSequence profileSummary() {
+         SettingsCatalog.Item resolutionItem = SettingsCatalog.item(SettingsCatalog.RESOLUTION);
+         SettingsCatalog.Option selected = state.selectedOption(resolutionItem);
+@@ -220,8 +220,9 @@ public class PocaStreamSettingsActivity extends Activity {
+             // 非法值按默认 60 fps 展示。
+         }
+         int bitrate = state.intValue(SettingsCatalog.item(SettingsCatalog.BITRATE));
+-        return resolution + " · " + SettingsCatalog.formatFps(this, fps) + " · "
+-                + SettingsCatalog.formatBitrate(this, bitrate);
++        // 短数值规格一律「数值+单位」空格排开，不再用中点连接。
++        return resolution + " " + fps + "fps "
++                + SettingsCatalog.sliderNumber(SettingsCatalog.BITRATE, bitrate) + "Mbps";
+     }
+ 
+     /** 宽屏：subnav 184dp + 12 列 bento pane（沿用 PadShell 的 rail/顶栏）。 */
+@@ -398,16 +399,15 @@ public class PocaStreamSettingsActivity extends Activity {
+             return;
+         }
+         currentCategory = category;
+-        showCategory(category, true);
++        showCategory(true);
+     }
+ 
+-    private void showCategory(SettingsCatalog.Category category, boolean animate) {
++    private void showCategory(boolean animate) {
+         paintCategorySelection();
+         rebuildPane(animate);
+         if (shell != null) {
+-            // 宽屏 crumb = 串流设置 · <当前分类>；竖屏平板只留「串流设置」。
+-            shell.setCrumb(wide ? str(R.string.ss_title) + " · " + str(category.titleRes)
+-                    : str(R.string.ss_title));
++            // crumb 只写页面名：当前分类已由 subnav 高亮表达，不再拼「类别」后缀。
++            shell.setCrumb(str(R.string.ss_title));
+             updateTopCaption();
+         }
+     }
+@@ -849,7 +849,7 @@ public class PocaStreamSettingsActivity extends Activity {
+         boolean nowPad = PadShell.isPad(this);
+         if (nowWide != wide || (shell != null) != nowPad) {
+             buildLayout();
+-            showCategory(currentCategory, false);
++            showCategory(false);
+         }
+     }
+ 
+diff --git a/app/src/main/java/com/limelight/poca/SessionToolbar.java b/app/src/main/java/com/limelight/poca/SessionToolbar.java
+index 5fa58d6..fb1a600 100644
+--- a/app/src/main/java/com/limelight/poca/SessionToolbar.java
++++ b/app/src/main/java/com/limelight/poca/SessionToolbar.java
+@@ -2,8 +2,6 @@ package com.limelight.poca;
+ import com.limelight.R;
+ import com.limelight.poca.vk.VkPlanDialog;
+ import com.limelight.poca.vk.VkPlanStore;
+-import android.animation.ArgbEvaluator;
+-import android.animation.ValueAnimator;
+ import android.app.Dialog;
+ import android.content.Context;
+ import android.content.res.ColorStateList;
+@@ -45,7 +43,7 @@ import java.util.concurrent.Executors;
+ import java.util.concurrent.Future;
+ import java.util.function.BooleanSupplier;
+ import java.util.function.IntConsumer;
+-/** * 会话内串流工具箱，三态： * 1. 收起：玻璃圆钮（手机 38dp / 平板 44dp，纯图标、默认 alpha 0.52、按下/拖动 0.86），可拖动吸附安全区； * 2. Dock：底部居中玻璃条（图标 + 标签，开关项激活近实心白，与抽屉同源刷新）； * 3. 抽屉：右侧玻璃面板（手机 348dp / 平板 400dp），Dock 让位；主菜单与「参数」二级页在同一 *    Dialog 内切换（180ms 淡入 + 12dp 横向位移），不叠第二个 Dialog。 * * 状态表达（UI-SPEC §6.3）：不用「· 开 / · 关」文字。开关行由三层冗余编码表达—— * 图标底片（关=14% 白玻璃底 + 22% 白描边；开=WATER_5 实底 + 白图标）、玻璃开关（关=18% 白轨道 + * 22% 白描边 + 80% 白滑块；开=WATER_4 轨道 + 白滑块，180ms）、行左侧 3dp 水色状态条； * 状态行只说生效链路/有效值（.gstat：28dp 圆角 10、7% 白底、语义色点 + 语义文字），没有意义时 * 直接隐藏；不可用项整行 0.36 透明 + 短词标签（不可用/未连接）+ 阻断命中。近实心白只保留给 * Dock 激活项与单选项（单选面），多开关并不同时刷白，避免「白墙」。 * 读屏状态不丢：行 contentDescription =「名称，已开启/已关闭/不可用」，API 30+ 另写 * stateDescription，并用 AccessibilityDelegate 声明 Switch/checkable/checked（对齐 PocaUi.PocaSwitch）。 * * 玻璃层 = PocaTokens.GLASS_* 三层底（18% 暗底衬 + 白渐变填充 + 1.5dp 52% 白描边）+ 14–18dp * elevation 投影 + 玻璃文字 1dp 暗投影。Android 无法对 SurfaceView 视频做背景模糊，用暗底衬与 * 更高不透明度的白渐变近似 Web 的 blur(40px) saturate(200%) brightness(0.82)：纯白画面下玻璃 * 仍有边界、白色文字仍有对比。图标统一取 PocaIcons（iconoir 24 网格 / 1.5 描边 / 圆头圆角）， * 尺寸随手机 / 平板尺寸档走同一份布局代码，不复制两套布局。 */
++/** * 会话内串流工具箱，三态： * 1. 收起：玻璃圆钮（手机 38dp / 平板 44dp，纯图标、默认 alpha 0.52、按下/拖动 0.86），可拖动吸附安全区； * 2. Dock：底部居中玻璃条（图标 + 标签，开关项激活近实心白，与抽屉同源刷新）； * 3. 抽屉：右侧玻璃面板（手机 348dp / 平板 400dp），Dock 让位；主菜单与「参数」二级页在同一 *    Dialog 内切换（180ms 淡入 + 12dp 横向位移），不叠第二个 Dialog。 * * 状态表达（UI-SPEC §6.3）：可见文案不用「·」分隔、不用「开/关」字。启用/禁用不做动效（用户审计： * 不要项目左侧亮条与移动动画）：图标底片与玻璃开关直接跳到终态、行底色直接切换，只保留按压涟漪； * 开关行由两层冗余编码表达——图标底片（关=14% 白玻璃底 + 22% 白描边；开=WATER_5 实底 + 白图标）、 * 玻璃开关（关=18% 白轨道 + 22% 白描边 + 80% 白滑块；开=WATER_4 轨道 + 白滑块）； * 状态行只说生效链路/有效值（.gstat：28dp 圆角 10、7% 白底、语义色点 + 语义文字），没有意义时 * 直接隐藏；与开关行重复的「模式 · 计数」复合行不再出现，只保留需要用户知道的单一短值。不可用项整行 * 0.36 透明 + 短词标签（不可用/未连接）+ 阻断命中。近实心白只保留给 * Dock 激活项与单选项（单选面），多开关并不同时刷白，避免「白墙」。 * 读屏状态不丢：行 contentDescription =「名称，已开启/已关闭/不可用」，API 30+ 另写 * stateDescription，并用 AccessibilityDelegate 声明 Switch/checkable/checked（对齐 PocaUi.PocaSwitch）。 * * 玻璃层 = PocaTokens.GLASS_* 三层底（18% 暗底衬 + 白渐变填充 + 1.5dp 52% 白描边）+ 14–18dp * elevation 投影 + 玻璃文字 1dp 暗投影。Android 无法对 SurfaceView 视频做背景模糊，用暗底衬与 * 更高不透明度的白渐变近似 Web 的 blur(40px) saturate(200%) brightness(0.82)：纯白画面下玻璃 * 仍有边界、白色文字仍有对比。图标统一取 PocaIcons（iconoir 24 网格 / 1.5 描边 / 圆头圆角）， * 尺寸随手机 / 平板尺寸档走同一份布局代码，不复制两套布局。 */
+ final class SessionToolbar {
+     interface Actions extends SessionKeyboard.Sink {
+         StreamProfile profile();
+@@ -131,7 +129,7 @@ default boolean viewLook() {
+  }
+         default void toggleViewLook() {}
+         default String viewLookStatus() {
+- return "视角移动 · 关";
++ return "视角移动不可用";
+  }
+         default int viewLookSensitivity() {
+  return 50;
+@@ -161,7 +159,6 @@ private static final int T_FAST = 120;
+     private static final int T_BASE = 180;
+     private static final int T_SLOW = 240;
+     private static final android.animation.TimeInterpolator EASE =            new PathInterpolator(0.2f, 0.7f, 0.3f, 1f);
+-    private static final ArgbEvaluator ARGB = new ArgbEvaluator();
+     // ---------- 玻璃语义色/尺寸全部来自 PocaTokens 玻璃段，本文件不保留色值字面量 ----------
+ /** 收起态圆钮不透明度：0.34 在纯白画面上几乎消失，抬到 0.52；按下/拖动更实。 */
+     private static final float HANDLE_ALPHA_IDLE = 0.52f;
+@@ -192,7 +189,6 @@ private static final int T_FAST = 120;
+     /** 主菜单状态行（.gstat：语义点 + 有效值）；参数页另有同值副本，两个页面各自刷新。 */
+     private Stat inputState;
+     private Stat trackpadState;
+-    private Stat nativeTouchState;
+     /** 参数页（二级菜单）：同一 Dialog 内与主菜单互换显示。 */
+     private LinearLayout mainPage;
+     private LinearLayout paramsPage;
+@@ -203,8 +199,6 @@ private static final int T_FAST = 120;
+     private SensitivitySlider trackpadSlider;
+     private SensitivitySlider lookSlider;
+     private Stat paramsTrackpadState;
+-    private Stat paramsNativeTouchState;
+-    private Stat paramsVirtualKeysState;
+     private Stat paramsViewLookState;
+     private final ExecutorService displayIO = Executors.newSingleThreadExecutor();
+     private final Handler main = new Handler(Looper.getMainLooper());
+@@ -212,7 +206,6 @@ private static final int T_FAST = 120;
+     private int displayGeneration;
+     private int size, rate, fps;
+     private Stat liveQualityState;
+-    private Stat virtualKeysState;
+     private ToggleRow virtualKeysToggle;
+     private Button virtualKeysEdit;
+     private Stat viewLookState;
+@@ -250,7 +243,6 @@ private static final int T_FAST = 120;
+             refreshToggles();
+             refreshInput();
+             refreshTrackpad();
+-            refreshNativeTouch();
+             refreshVirtualKeys();
+             refreshLook();
+             refreshLiveQuality();
+@@ -827,10 +819,18 @@ return false;
+     /**
+ * 把外部状态文字统一改写成「值短语」：彻底移除「开/关」字面量（a11y 描述里才保留已开启/已关闭），
+ * 并把旧动词（开启/关闭）换成状态值词，避免状态行复述开关状态。
++* 工具箱内也不允许出现「·」分隔（用户审计：默认触控 · 原生触摸 这类文案一并删掉），
++* 因此外部传入的「A · B」统一收成「A，B」：既保留信息量，又不再有间隔符。
+ */
+     static String scrub(String raw) {
+         if (raw == null) return "";
+         String s = raw.replace("已开启", "已启用").replace("未开启", "未启用")                .replace("开启", "启用").replace("关闭", "停用").replace("打开", "启用")                .replace(" · 开", "").replace(" · 关", "")                .replace("·开", "").replace("·关", "")                .replace("开", "启用").replace("关", "停用");
++        // 统一各种间隔符写法（·/•/・），换成中文逗号；连续分隔符合并，首尾分隔符去掉。
++        s = s.replace("\u30FB", "·").replace("\u2022", "·");
++        s = s.replaceAll("\\s*·\\s*", "，");
++        s = s.replaceAll("\\s*[,，]\\s*", "，");
++        while (s.startsWith("，")) s = s.substring(1);
++        while (s.endsWith("，")) s = s.substring(0, s.length() - 1);
+         return s.trim();
+     }
+     /**
+@@ -905,7 +905,7 @@ text.setShadowLayer(PocaTokens.px(context, 1), 0, PocaTokens.px(context, 1), Poc
+     }
+     /**
+ * 玻璃开关（affordance / 冗余编码）：手机 36×20 轨道 + 14dp 滑块（行程 16dp），
+-* 平板 44×24 + 16dp 滑块（行程 18dp）；轨道/描边/滑块颜色 180ms 缓动，尊重 reduced motion。
++* 平板 44×24 + 16dp 滑块（行程 18dp）；轨道/描边/滑块颜色直接切换——状态切换不做动效。
+ * 关闭 = 18% 白轨道 + 22% 白描边 + 80% 白滑块；开启 = water.4 轨道 + 纯白滑块。
+ * 视觉控件不参与无障碍（状态由整行 contentDescription/stateDescription 承担），点击命中交给整行。
+ */
+@@ -937,35 +937,28 @@ text.setShadowLayer(PocaTokens.px(context, 1), 0, PocaTokens.px(context, 1), Poc
+             thumbView.setBackground(thumbBg);
+             if (Build.VERSION.SDK_INT >= 21) thumbView.setElevation(PocaTokens.px(context, 1));
+             addView(thumbView, new FrameLayout.LayoutParams(thumbPx, thumbPx, Gravity.CENTER));
+-            applyVisual(checked ? 1f : 0f);
++            applyVisual(checked);
+             thumbView.setTranslationX(checked ? thumbOffset : -thumbOffset);
+         }
+         boolean isChecked() {
+  return checked;
+  }
+-        void setChecked(boolean on, boolean animate) {
++        /** 状态切换无动效：轨道/描边/滑块颜色与拇指位置一次跳到终态（用户审计：不要移动动画）。 */
++        void setChecked(boolean on) {
+             if (checked == on) return;
+             checked = on;
+-            boolean run = animate && !reducedMotion(getContext());
+-            float from = on ? 0f : 1f;
+-            float to = on ? 1f : 0f;
+-            if (!run) {
+-                applyVisual(to);
+-                thumbView.setTranslationX(on ? thumbOffset : -thumbOffset);
+-                return;
+-            }
+-            ValueAnimator anim = ValueAnimator.ofFloat(from, to);
+-            anim.setDuration(T_BASE);
+-            anim.setInterpolator(EASE);
+-            anim.addUpdateListener(a -> applyVisual((Float) a.getAnimatedValue()));
+-            anim.start();
+-            thumbView.animate().translationX(on ? thumbOffset : -thumbOffset)                    .setDuration(T_BASE).setInterpolator(EASE).start();
++            applyVisual(on);
++            thumbView.setTranslationX(on ? thumbOffset : -thumbOffset);
+         }
+-        private void applyVisual(float f) {
+-            trackBg.setColor(blend(f, PocaTokens.GLASS_SWITCH_TRACK_OFF, PocaTokens.WATER_4));
+-            trackBg.setStroke(Math.max(1, PocaTokens.px(getContext(), 1)),                    blend(f, PocaTokens.GLASS_SWITCH_TRACK_BORDER, Color.TRANSPARENT));
+-            thumbBg.setColor(blend(f, PocaTokens.GLASS_SWITCH_THUMB_OFF, PocaTokens.GLASS_SWITCH_THUMB_ON));
++        private void applyVisual(boolean on) {
++            trackBg.setColor(on ? PocaTokens.WATER_4 : PocaTokens.GLASS_SWITCH_TRACK_OFF);
++            trackBg.setStroke(Math.max(1, PocaTokens.px(getContext(), 1)),                    on ? Color.TRANSPARENT : PocaTokens.GLASS_SWITCH_TRACK_BORDER);
++            thumbBg.setColor(on ? PocaTokens.GLASS_SWITCH_THUMB_ON : PocaTokens.GLASS_SWITCH_THUMB_OFF);
+         }
++        /** 单测读取拇指位置：无动效时点按后应立即落在终态。 */
++        View thumb() {
++ return thumbView;
++ }
+     }
+     /** 双态开关行：图标底片（状态）+ 名称 + 短词标签（不可用）+ 玻璃开关（affordance），整行 44/48dp。 */
+     static final class ToggleRow {
+@@ -983,8 +976,6 @@ text.setShadowLayer(PocaTokens.px(context, 1), 0, PocaTokens.px(context, 1), Poc
+         private final TextView label;
+         private final TextView tag;
+         private final GlassSwitch glass;
+-        private final View edge;
+-        private final int tileRadius;
+         private final int glyphSizeDp;
+         private boolean lastOn;
+         private boolean lastAvailable;
+@@ -999,22 +990,12 @@ text.setShadowLayer(PocaTokens.px(context, 1), 0, PocaTokens.px(context, 1), Poc
+             this.unavailableTag = unavailableTag;
+             Context c = parent.getContext();
+             Metrics m = host.metrics;
+-            tileRadius = m.iconTileRadiusDp;
+             glyphSizeDp = m.iconGlyphDp;
+             row = PocaUi.row(c);
+             row.setMinimumHeight(PocaTokens.px(c, m.rowHDp));
+             row.setPadding(PocaTokens.px(c, 8), 0, PocaTokens.px(c, 6), 0);
+             row.setClickable(true);
+             row.setFocusable(true);
+-            edge = new View(c);
+-            GradientDrawable edgeBg = new GradientDrawable();
+-            edgeBg.setColor(PocaTokens.WATER_2);
+-            edgeBg.setCornerRadius(PocaTokens.px(c, 2));
+-            edge.setBackground(edgeBg);
+-            LinearLayout.LayoutParams edgeLp = new LinearLayout.LayoutParams(                    Math.max(1, PocaTokens.px(c, 3)), PocaTokens.px(c, 18));
+-            edgeLp.rightMargin = PocaTokens.px(c, 7);
+-            edge.setVisibility(View.GONE);
+-            row.addView(edge, edgeLp);
+             tile = new FrameLayout(c);
+             tileBg = new GradientDrawable();
+             tileBg.setCornerRadius(PocaTokens.px(c, m.iconTileRadiusDp));
+@@ -1056,55 +1037,37 @@ text.setShadowLayer(PocaTokens.px(context, 1), 0, PocaTokens.px(context, 1), Poc
+             parent.addView(row, new LinearLayout.LayoutParams(                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+             host.attachPressScale(row, 0.985f);
+             host.toggleRows.add(this);
+-            bind(state.getAsBoolean(), isAvailable(), false);
++            bind(state.getAsBoolean(), isAvailable());
+         }
+         private boolean isAvailable() {
+             return available == null || available.getAsBoolean();
+         }
+         /** 每秒刷新 + 点击后刷新都会走到这里；状态未变则不做任何视图写入。 */
+-        void refresh(boolean animate) {
+-            bind(state.getAsBoolean(), isAvailable(), animate);
++        void refresh() {
++            bind(state.getAsBoolean(), isAvailable());
+         }
+-        void bind(boolean on, boolean available, boolean animate) {
++        /** 状态切换不做动效：图标底片/行底色/玻璃开关一次跳到终态，只保留按压涟漪。 */
++        void bind(boolean on, boolean available) {
+             if (built && on == lastOn && available == lastAvailable) return;
+-            boolean changed = built && on != lastOn;
+             lastOn = on;
+             lastAvailable = available;
+             built = true;
+             row.setAlpha(available ? 1f : 0.36f);
+             row.setClickable(available);
+             row.setFocusable(available);
+-            // 1) 图标底片：关=14% 白玻璃底+22% 白描边，开=water.5 实底；180ms ofArgb。
+-int toFill = on ? PocaTokens.WATER_5 : PocaTokens.GLASS_TILE;
+-            int toBorder = on ? Color.TRANSPARENT : PocaTokens.GLASS_TILE_BORDER;
+-            if (changed && animate && !reducedMotion(row.getContext())) {
+-                int fromFill = on ? PocaTokens.GLASS_TILE : PocaTokens.WATER_5;
+-                int fromBorder = on ? PocaTokens.GLASS_TILE_BORDER : Color.TRANSPARENT;
+-                ValueAnimator anim = ValueAnimator.ofFloat(0f, 1f);
+-                anim.setDuration(T_BASE);
+-                anim.setInterpolator(EASE);
+-                anim.addUpdateListener(a -> {
+-                    float f = (Float) a.getAnimatedValue();
+-                    tileBg.setColor(blend(f, fromFill, toFill));
+-                    tileBg.setStroke(Math.max(1, PocaTokens.px(row.getContext(), 1)),                            blend(f, fromBorder, toBorder));
+-                });
+-                anim.start();
+-            }
+- else {
+-                tileBg.setColor(toFill);
+-                tileBg.setStroke(Math.max(1, PocaTokens.px(row.getContext(), 1)), toBorder);
+-            }
++            // 1) 图标底片：关=14% 白玻璃底+22% 白描边，开=water.5 实底；直接切换，无 ofArgb 过渡。
++tileBg.setColor(on ? PocaTokens.WATER_5 : PocaTokens.GLASS_TILE);
++            tileBg.setStroke(Math.max(1, PocaTokens.px(row.getContext(), 1)),                    on ? Color.TRANSPARENT : PocaTokens.GLASS_TILE_BORDER);
+             // 2) 图标前景：开=纯白，关=玻璃白；不可用时整体由行 alpha 压暗。
+ PocaUi.iconInto(glyph, row.getContext(), iconFor.apply(on), glyphSizeDp,                    on ? PocaTokens.GLASS_GLYPH_ON : PocaTokens.GLASS_TEXT);
+             glyph.setLayoutParams(new FrameLayout.LayoutParams(                    PocaTokens.px(row.getContext(), glyphSizeDp),                    PocaTokens.px(row.getContext(), glyphSizeDp), Gravity.CENTER));
+-            // 3) 行首状态条 + 行底微提亮。
+-edge.setVisibility(on ? View.VISIBLE : View.GONE);
+-            row.setBackground(on                    ? PocaTokens.fill(row.getContext(), PocaTokens.GLASS_ROW_ON_FILL, 12)                    : PocaTokens.ripple(row.getContext(),                    transparentRoundStatic(row.getContext(), 12), PocaTokens.GLASS_RIPPLE));
++            // 3) 行底微提亮（无左侧状态条）；底色与涟漪直接切换，ON 行也保留按压涟漪。
++row.setBackground(on                    ? PocaTokens.ripple(row.getContext(),                    PocaTokens.fill(row.getContext(), PocaTokens.GLASS_ROW_ON_FILL, 12),                    PocaTokens.GLASS_RIPPLE)                    : PocaTokens.ripple(row.getContext(),                    transparentRoundStatic(row.getContext(), 12), PocaTokens.GLASS_RIPPLE));
+             // 4) 名称：开 92% 白 medium，关 80% 白 regular（字重变化不会重排，整行是加权布局）。
+ label.setTextColor(on ? PocaTokens.GLASS_LABEL_ON : PocaTokens.GLASS_TEXT);
+             label.setTypeface(android.graphics.Typeface.create(                    on ? PocaTokens.FONT_SANS_MEDIUM : PocaTokens.FONT_SANS,                    android.graphics.Typeface.NORMAL));
+-            // 5) 玻璃开关。
+-glass.setChecked(on && available, animate);
++            // 5) 玻璃开关：拇指/轨道直接跳变（用户审计：不要移动动画）。
++glass.setChecked(on && available);
+             // 6) 不可用短词标签（不只靠颜色表达）。
+ tag.setVisibility(available ? View.GONE : View.VISIBLE);
+             if (!available) tag.setText(unavailableTag == null ? "不可用" : unavailableTag);
+@@ -1132,6 +1095,10 @@ String stateWord = !available ? (unavailableTag == null ? "不可用" : unavaila
+  }
+         GlassSwitch glass() {
+  return glass;
++ }
++        /** 单测读取图标底片：状态切换后颜色应立即处于终态。 */
++        View tile() {
++ return tile;
+  }
+     }
+     private static Drawable transparentRoundStatic(Context context, int radiusDp) {
+@@ -1148,14 +1115,13 @@ String stateWord = !available ? (unavailableTag == null ? "不可用" : unavaila
+         return new ToggleRow(this, card, name, state, action, iconFor, available, unavailableTag);
+     }
+     private void refreshToggles() {
+-        for (ToggleRow row : toggleRows) row.refresh(true);
++        for (ToggleRow row : toggleRows) row.refresh();
+     }
+     /** 任一开关切换后的统一刷新：开关行、状态值、Dock 同步（不重连、不关面板）。 */
+     private void refreshAfterToggle() {
+         refreshToggles();
+         refreshInput();
+         refreshTrackpad();
+-        refreshNativeTouch();
+         refreshVirtualKeys();
+         refreshLook();
+         refreshLiveQuality();
+@@ -1243,25 +1209,33 @@ String stateWord = !available ? (unavailableTag == null ? "不可用" : unavaila
+         styleGlassChip(button, selected);
+     }
+     /**
+-* 键鼠直通状态值：去掉「直通关闭/等待会话」这类开关复述，只留设备数量与链路健康。
++* 键鼠直通状态值：只报用户需要知道的异常/等待结果（等待会话、鼠标已释放）。
++* 「键盘 1 / 鼠标 1」这类设备数量与开关行重复，按审计要求不再出现复合状态行；
+ * 未检测到外接键鼠 = 不可用（整行标签「未连接」），状态行隐藏。
+ */
+     private void refreshInput() {
+         if (inputState == null) return;
+         String raw = actions.inputStatus();
+         if (raw == null) raw = "";
+-        if (raw.contains("未检测")) {
+- inputState.hide();
+- return;
+- }
+-        String value = raw.replace(" · 直通关闭", "").replace(" · 直通停用", "");
+-        int tone = value.contains("等待会话") ? PocaTokens.TONE_INFO : PocaTokens.TONE_OK;
+-        if (value.contains("鼠标已释放")) tone = PocaTokens.TONE_WARN;
++        String value;
++        int tone;
++        if (raw.contains("鼠标已释放")) {
++            value = "鼠标已释放";
++            tone = PocaTokens.TONE_WARN;
++        }
++ else if (raw.contains("等待会话")) {
++            value = "等待会话";
++            tone = PocaTokens.TONE_INFO;
++        }
++ else {
++            value = "";
++            tone = PocaTokens.TONE_IDLE;
++        }
+         inputState.set(value, tone);
+     }
+     /**
+-* 触控板状态行：只写生效链路。开 →「相对指针」（物理鼠标让位时追加该结果）；
+-* 拖动锁定 →「拖动锁定」；关 / 不可用 → 隐藏（开关与「默认触控」行已表达链路）。
++* 触控板状态行：只写生效链路。开 →「相对指针」；拖动锁定 →「拖动锁定」；
++* 物理鼠标让位 →「物理鼠标已让位」；关 / 不可用 → 隐藏（开关已表达链路）。
+ */
+     private void refreshTrackpad() {
+         String raw = actions.trackpadStatus();
+@@ -1277,7 +1251,7 @@ String stateWord = !available ? (unavailableTag == null ? "不可用" : unavaila
+             tone = PocaTokens.TONE_WARN;
+         }
+  else if (raw.contains("让位")) {
+-            value = "相对指针 · 物理鼠标已让位";
++            value = "物理鼠标已让位";
+             tone = PocaTokens.TONE_INFO;
+         }
+  else if (!raw.contains("关")) {
+@@ -1291,22 +1265,6 @@ String stateWord = !available ? (unavailableTag == null ? "不可用" : unavaila
+         if (trackpadState != null) trackpadState.set(value, tone);
+         if (paramsTrackpadState != null) paramsTrackpadState.set(value, tone);
+     }
+-    /** 默认触控链路值（原生触摸/相对触摸/触控板/直点/检测中）：把开关状态换成生效链路。 */
+-    private void refreshNativeTouch() {
+-        if (nativeTouchState == null) {
+-            if (paramsNativeTouchState == null) return;
+-        }
+-        String raw = actions.nativeTouchStatus();
+-        if (raw == null) raw = "";
+-        String value = raw.contains("不可用") ? "" : raw;
+-        int tone;
+-        if (value.contains("检测中")) tone = PocaTokens.TONE_IDLE;
+-        else if (value.contains("原生触摸")) tone = PocaTokens.TONE_OK;
+-        else if (value.contains("直点")) tone = PocaTokens.TONE_INFO;
+-        else tone = PocaTokens.TONE_INFO;
+-        if (nativeTouchState != null) nativeTouchState.set(value, tone);
+-        if (paramsNativeTouchState != null) paramsNativeTouchState.set(value, tone);
+-    }
+     /** 状态行只在文字变化时重设，避免每秒刷新触发多余布局。 */
+     private static void setTextIfChanged(TextView view, String text) {
+         if (view == null) return;
+@@ -1322,24 +1280,18 @@ String stateWord = !available ? (unavailableTag == null ? "不可用" : unavaila
+         int tone = !actions.liveQualitySupported() ? PocaTokens.TONE_WARN                : (value.contains("被拒绝") || value.contains("未响应") ? PocaTokens.TONE_DANGER                : PocaTokens.TONE_INFO);
+         liveQualityState.set(value, tone);
+     }
+-    /** 虚拟键位分节：开关行、编辑入口与状态值（默认方案 · 15 键 / 编辑中 · 已选 W）。 */
++    /** 虚拟键位分节：开关行与编辑入口标签（编辑中/编辑键位）；不再有「方案 · 键数」复述行。 */
+     private void refreshVirtualKeys() {
+-        if (virtualKeysToggle != null) virtualKeysToggle.refresh(true);
++        if (virtualKeysToggle != null) virtualKeysToggle.refresh();
+         if (virtualKeysEdit != null) {
+             String label = actions.virtualKeysEditing() ? "编辑中" : "编辑键位";
+             if (!label.contentEquals(virtualKeysEdit.getText())) virtualKeysEdit.setText(label);
+         }
+-        String raw = actions.virtualKeysStatus();
+-        if (raw == null) raw = "";
+-        String value = raw.contains("不可用") ? "" : scrub(raw);
+-        int tone = raw.contains("编辑中") ? PocaTokens.TONE_WARN : PocaTokens.TONE_INFO;
+-        if (virtualKeysState != null) virtualKeysState.set(value, tone);
+-        if (paramsVirtualKeysState != null) paramsVirtualKeysState.set(value, tone);
+     }
+     /** 视角移动分节：开关行、按住键 chip 选中态与生效值（全屏滑动转视角）。 */
+     private void refreshLook() {
+-        if (viewLookToggle != null) viewLookToggle.refresh(true);
+-        if (viewLookTapClickToggle != null) viewLookTapClickToggle.refresh(true);
++        if (viewLookToggle != null) viewLookToggle.refresh();
++        if (viewLookTapClickToggle != null) viewLookTapClickToggle.refresh();
+         int button = actions.viewLookButton();
+         for (int i = 0;
+  i < viewLookButtonChips.size() && i < LOOK_BUTTONS.length;
+@@ -1411,37 +1363,37 @@ private void setPrivacy(Dialog dialog, LinearLayout section, boolean enable) {
+                     return;
+                 }
+  else {
+-                    String current = "当前采集：显示器 " + observed.current + " · "                            + observed.width + " × " + observed.height;
++                    String current = "当前采集：显示器 " + observed.current + "，" + observed.width + " × " + observed.height;
+                     message.setText(current);
+                     if (observed.managed()) {
+                         boolean hidden = "private".equals(observed.virtualState);
+-                        message.setText(current + (hidden ? "\n隐私屏 · 已启用" : "\n虚拟屏 · 已连接"));
++                        message.setText(current + (hidden ? "\n隐私屏已启用" : "\n虚拟屏已连接"));
+                         if (hidden) glassAction(section, "退出隐私屏", PocaIcons.EYE_OFF,                                () -> setPrivacy(dialog, section, false));
+                         else if (observed.privacyAllowed) glassAction(section, "启用隐私屏",                                PocaIcons.EYE_OFF, () ->                                        new android.app.AlertDialog.Builder(frame.getContext())                                                .setMessage("启用后电脑的物理显示器将无画面。本机可按 Ctrl+Alt+Shift+F11 恢复。")                                                .setNegativeButton("取消", null)                                                .setPositiveButton("确认启用", (d, w) -> {
+                                                     if (viewing(dialog, request)) {
+                                                         setPrivacy(dialog, section, true);
+                                                     }
+                                                 }).show());
+-                        else statusRow(section, "隐私屏 · 不可用", PocaTokens.TONE_IDLE);
++                        else statusRow(section, "隐私屏不可用", PocaTokens.TONE_IDLE);
+                         glassDangerAction(section, "退出虚拟屏", PocaIcons.LOGOUT,                                () -> {
+  close();
+  actions.selectDisplay(0, 0);
+  });
+                     }
+  else if ("ready".equals(observed.virtualState)) {
+-                        glassAction(section, "连接虚拟屏 · 短暂重连", PocaIcons.DEVICES, () -> {
++                        glassAction(section, "连接虚拟屏", PocaIcons.DEVICES, () -> {
+                             close();
+                             actions.selectDisplay(observed.current, StreamProfile.VIRTUAL);
+                         });
+                     }
+  else if ("unavailable".equals(observed.virtualState)) {
+-                        statusRow(section, "虚拟屏 · 不可用", PocaTokens.TONE_WARN);
++                        statusRow(section, "虚拟屏不可用", PocaTokens.TONE_WARN);
+                     }
+  else if ("denied".equals(observed.virtualState)) {
+-                        statusRow(section, "虚拟屏 · 未授权", PocaTokens.TONE_IDLE);
++                        statusRow(section, "虚拟屏未授权", PocaTokens.TONE_IDLE);
+                     }
+                     for (int target : observed.outputs) if (!observed.managed() && target != observed.current) {
+-                        glassAction(section, "切到显示器 " + target + " · 短暂重连",                                PocaIcons.DISPLAY, () -> {
++                        glassAction(section, "切到显示器 " + target,                                PocaIcons.DISPLAY, () -> {
+                                     if (!viewing(dialog, request)) return;
+                                     close();
+                                     actions.selectDisplay(observed.current, target);
+@@ -1574,15 +1526,13 @@ LinearLayout inputCard = card(mainPage, "键鼠直通", PocaIcons.MOUSE);
+         toggleRow(inputCard, "全键盘", actions::fullKeyboardControl, actions::toggleFullKeyboardControl,                PocaIcons.KEYBOARD, null, null);
+         toggleRow(inputCard, "按键替代", actions::keySubstitutions, actions::toggleKeySubstitutions,                PocaIcons.KEY, null, null);
+         inputState = stat(inputCard, 8);
+-        // 触控板模式：开关行 + 两条生效链路值（触控板相对指针 / 默认触控链路）。
++        // 触控板模式：开关行 + 生效链路值（默认触控链路不再有「模式 · 模式」复述行）。
+ LinearLayout trackpadCard = card(mainPage, "触控板模式", PocaIcons.HAND);
+         toggleRow(trackpadCard, "触控板模式", actions::trackpad, actions::toggleTrackpad,                PocaIcons.HAND, () -> !actions.trackpadStatus().contains("不可用"), "不可用");
+         trackpadState = stat(trackpadCard, 8);
+-        nativeTouchState = stat(trackpadCard, 4);
+-        // 虚拟键位：开关行 + 方案值（编辑/方案入口在参数页）。
++        // 虚拟键位：开关行（编辑/方案入口在参数页，状态不再复述方案名与键数）。
+ LinearLayout virtualCard = card(mainPage, "虚拟键位", PocaIcons.PUZZLE);
+         virtualKeysToggle = toggleRow(virtualCard, "虚拟键位", actions::virtualKeys,                actions::toggleVirtualKeys, PocaIcons.PUZZLE,                () -> !actions.virtualKeysStatus().contains("不可用"), "不可用");
+-        virtualKeysState = stat(virtualCard, 8);
+         // 视角移动（v3）：两个开关行 + 生效值，灵敏度/按住键在参数页。
+ LinearLayout lookCard = card(mainPage, "视角移动", PocaIcons.MOVE);
+         viewLookToggle = toggleRow(lookCard, "视角移动", actions::viewLook, actions::toggleViewLook,                PocaIcons.MOVE, () -> !actions.viewLookStatus().contains("不可用"), "不可用");
+@@ -1590,7 +1540,7 @@ LinearLayout lookCard = card(mainPage, "视角移动", PocaIcons.MOVE);
+         viewLookState = stat(lookCard, 8);
+         // 参数入口：灵敏度与键位方案在二级菜单（同一 Dialog 页面切换）。
+ LinearLayout paramsCard = card(mainPage, "参数", PocaIcons.SLIDERS);
+-        Button paramsEntry = glassAction(paramsCard, "参数 · 灵敏度与方案", this::showParamsPage);
++        Button paramsEntry = glassAction(paramsCard, "灵敏度与方案", this::showParamsPage);
+         // 左 sliders（语义）+ 右 chevron（进入）：compound drawable 两个槽位。
+ Drawable entryLeft = PocaUi.icon(themed, PocaIcons.SLIDERS, PocaTokens.GLASS_TEXT);
+         entryLeft.setBounds(0, 0, dp(15), dp(15));
+@@ -1624,7 +1574,7 @@ LinearLayout qualityCard = card(mainPage, "画质", PocaIcons.CHART);
+  i < fpses.length;
+  i++) fpses[i] = StreamProfile.framerateLabel(i);
+         Button applyLive = new Button(themed, null, android.R.attr.borderlessButtonStyle);
+-        applyLive.setText("应用画质 · 不重连");
++        applyLive.setText("应用画质");
+         styleGlassAction(applyLive, true);
+         actionIcon(applyLive, PocaIcons.BOLT, PocaTokens.GLASS_ACTIVE_ACCENT);
+         applyLive.setEnabled(false);
+@@ -1680,15 +1630,13 @@ LinearLayout paramsTrackpadCard = card(paramsPage, "触控板", PocaIcons.HAND);
+         glassAction(centerRow, "指针居中", PocaIcons.TARGET, actions::centerTrackpad);
+         glassAction(centerRow, "复位位置", PocaIcons.REFRESH, actions::resetTrackpadPad);
+         paramsTrackpadState = stat(paramsTrackpadCard, 8);
+-        paramsNativeTouchState = stat(paramsTrackpadCard, 4);
+-        LinearLayout paramsVirtualCard = card(paramsPage, "虚拟键位", PocaIcons.PUZZLE);
++                LinearLayout paramsVirtualCard = card(paramsPage, "虚拟键位", PocaIcons.PUZZLE);
+         LinearLayout paramsVirtualRow = cardRow(paramsVirtualCard, 6);
+         virtualKeysEdit = glassAction(paramsVirtualRow, "编辑键位", PocaIcons.MOVE,                () -> {
+  close();
+  actions.editVirtualKeys();
+  });
+         glassAction(paramsVirtualRow, "方案", PocaIcons.LAYERS, this::openVirtualPlans);
+-        paramsVirtualKeysState = stat(paramsVirtualCard, 8);
+         LinearLayout paramsLookCard = card(paramsPage, "视角移动", PocaIcons.MOVE);
+         lookSlider = new SensitivitySlider(paramsLookCard, "灵敏度", 1, 100,                actions.viewLookSensitivity(), "视角灵敏度", actions::setViewLookSensitivity);
+         // 按住鼠标键：可见行名 + 四选一 chip（原实现只有无标签的 无/左/右/中）。
+@@ -1706,7 +1654,7 @@ LinearLayout buttonHead = cardRow(paramsLookCard, 8);
+  i < LOOK_BUTTONS.length;
+  i++) {
+             final int value = LOOK_BUTTONS[i];
+-            viewLookButtonChips.add(lookChip(viewLookButtonRow, LOOK_BUTTON_LABELS[i],                    "按住鼠标键 · " + LOOK_BUTTON_LABELS[i], () -> actions.setViewLookButton(value)));
++            viewLookButtonChips.add(lookChip(viewLookButtonRow, LOOK_BUTTON_LABELS[i],                    "按住鼠标键 " + LOOK_BUTTON_LABELS[i], () -> actions.setViewLookButton(value)));
+         }
+         label(paramsLookCard, "视角灵敏度同时用于虚拟键位拖动转视角", PocaTokens.TYPE_TINY,                PocaTokens.GLASS_TEXT_DIM);
+         paramsViewLookState = stat(paramsLookCard, 8);
+@@ -1728,12 +1676,8 @@ LinearLayout buttonHead = cardRow(paramsLookCard, 8);
+                 toggleRows.clear();
+                 inputState = null;
+                 trackpadState = null;
+-                nativeTouchState = null;
+                 paramsTrackpadState = null;
+-                paramsNativeTouchState = null;
+                 liveQualityState = null;
+-                virtualKeysState = null;
+-                paramsVirtualKeysState = null;
+                 virtualKeysToggle = null;
+                 virtualKeysEdit = null;
+                 viewLookState = null;
+@@ -1832,7 +1776,6 @@ LinearLayout buttonHead = cardRow(paramsLookCard, 8);
+         if (backButton != null) backButton.setVisibility(View.VISIBLE);
+         if (sheetScroll != null) sheetScroll.scrollTo(0, 0);
+         refreshTrackpad();
+-        refreshNativeTouch();
+         refreshVirtualKeys();
+         refreshLook();
+     }
+@@ -1976,10 +1919,6 @@ cardPadDp = 10;
+             }
+         }
+     }
+-    /** 颜色插值（ValueAnimator.ofFloat 的 0..1 进度 → ARGB）。 */
+-    private static int blend(float fraction, int from, int to) {
+-        return (Integer) ARGB.evaluate(fraction, from, to);
+-    }
+     /** Dock 里的一项：开关项带状态读取器，动作项 state 为 null（图标与标签固定）。 */
+     static final class DockItem {
+         final LinearLayout item;
+@@ -2010,4 +1949,4 @@ cardPadDp = 10;
+ List<ToggleRow> toggleRows() {
+  return toggleRows;
+  }
+-}
+\ No newline at end of file
++}
+diff --git a/app/src/main/java/com/limelight/poca/SettingsViews.java b/app/src/main/java/com/limelight/poca/SettingsViews.java
+index 27e6fba..8df7a6b 100644
+--- a/app/src/main/java/com/limelight/poca/SettingsViews.java
++++ b/app/src/main/java/com/limelight/poca/SettingsViews.java
+@@ -694,14 +694,22 @@ public final class SettingsViews {
+                         info.setClassName("android.widget.Button");
+                         info.setSelected(isExpanded);
+                         if (headerAction == null) {
+-                            // aria-expanded / aria-controls 的等价语义（API 33+ 支持 expanded state）。
++                            // aria-expanded / aria-controls 的等价语义：
++                            // - ACTION_EXPAND / ACTION_COLLAPSE 自 API 19 起可用，所有版本与厂商 ROM 都支持；
++                            // - AccessibilityNodeInfo#setExpandedState 是 **API 36（Android 16）** 才加入的方法，
++                            //   API 30–35（Android 11–15）的 framework 里没有它。v0.1.6 误用 SDK_INT>=33 门槛，
++                            //   在联想 ZUI 16（Android 14）等设备上触发 NoSuchMethodError 崩溃，故此处改为 36 门槛。
+                             info.addAction(isExpanded
+                                     ? AccessibilityNodeInfo.ACTION_COLLAPSE
+                                     : AccessibilityNodeInfo.ACTION_EXPAND);
+-                            if (Build.VERSION.SDK_INT >= 33) {
+-                                info.setExpandedState(isExpanded
+-                                        ? AccessibilityNodeInfo.EXPANDED_STATE_FULL
+-                                        : AccessibilityNodeInfo.EXPANDED_STATE_COLLAPSED);
++                            if (Build.VERSION.SDK_INT >= 36) {
++                                try {
++                                    info.setExpandedState(isExpanded
++                                            ? AccessibilityNodeInfo.EXPANDED_STATE_FULL
++                                            : AccessibilityNodeInfo.EXPANDED_STATE_COLLAPSED);
++                                } catch (Throwable ignored) {
++                                    // 个别厂商 ROM 可能未实现该方法；ACTION_EXPAND/COLLAPSE 已表达展开态。
++                                }
+                             }
+                         }
+                         info.setContentDescription(host.getContentDescription());
+diff --git a/app/src/main/java/com/limelight/poca/TrackpadMode.java b/app/src/main/java/com/limelight/poca/TrackpadMode.java
+index 5dea667..e9f6d25 100644
+--- a/app/src/main/java/com/limelight/poca/TrackpadMode.java
++++ b/app/src/main/java/com/limelight/poca/TrackpadMode.java
+@@ -315,9 +315,9 @@ public final class TrackpadMode {
+     }
+ 
+     public String status() {
+-        if (!enabled) return "触控板 · 关";
+-        if (dragLocked) return "触控板 · 拖动锁定";
+-        return "触控板 · 开";
++        if (!enabled) return "触控板，关";
++        if (dragLocked) return "触控板，拖动锁定";
++        return "触控板，开";
+     }
+ 
+     // ---- 虚拟按键（屏幕上的鼠标按键条）----
+diff --git a/app/src/main/java/com/limelight/poca/vk/VirtualKeysLayer.java b/app/src/main/java/com/limelight/poca/vk/VirtualKeysLayer.java
+index ea54d43..2aaf272 100644
+--- a/app/src/main/java/com/limelight/poca/vk/VirtualKeysLayer.java
++++ b/app/src/main/java/com/limelight/poca/vk/VirtualKeysLayer.java
+@@ -372,9 +372,9 @@ public final class VirtualKeysLayer {
+         refreshLookConfig();
+     }
+ 
+-    /** 视角移动状态行：开启 `全屏滑动转视角`，关闭 `视角移动 · 关`（短词，无解释句）。 */
++    /** 视角移动状态行：开启 `全屏滑动转视角`，关闭 `视角移动，关`（短词，无解释句）。 */
+     public String lookStatus() {
+-        return lookMode ? "全屏滑动转视角" : "视角移动 · 关";
++        return lookMode ? "全屏滑动转视角" : "视角移动，关";
+     }
+ 
+     /** 释放视角层按住的鼠标键并清手势；幂等，可在断线/暂停/PiP/隐藏时重复调用。 */
+@@ -587,15 +587,15 @@ public final class VirtualKeysLayer {
+         return selected;
+     }
+ 
+-    /** 状态行：`默认方案 · 15 键` / `编辑中 · 已选 W` / `编辑中 · 未选中`（键数动态取 {@code keys.size()}）。 */
++    /** 状态行：`默认方案，15 键` / `编辑中，已选 W` / `编辑中，未选中`（键数动态取 {@code keys.size()}）。 */
+     public String status() {
+         if (editing) {
+             if (selected >= 0 && selected < plan.keys.size()) {
+-                return "编辑中 · 已选 " + plan.keys.get(selected).effectiveDisplayName();
++                return "编辑中，已选 " + plan.keys.get(selected).effectiveDisplayName();
+             }
+-            return "编辑中 · 未选中";
++            return "编辑中，未选中";
+         }
+-        return plan.name + " · " + plan.keys.size() + " 键";
++        return plan.name + "，" + plan.keys.size() + " 键";
+     }
+ 
+     public void setEditListener(EditListener listener) {
+diff --git a/app/src/main/java/com/limelight/poca/vk/VkBindDialog.java b/app/src/main/java/com/limelight/poca/vk/VkBindDialog.java
+index f048747..d056a35 100644
+--- a/app/src/main/java/com/limelight/poca/vk/VkBindDialog.java
++++ b/app/src/main/java/com/limelight/poca/vk/VkBindDialog.java
+@@ -257,7 +257,7 @@ public final class VkBindDialog {
+ 
+         TextView title = new TextView(context);
+         PocaTokens.title(title);
+-        title.setText("编辑按键 · " + typeName(editing.type));
++        title.setText("编辑按键：" + typeName(editing.type));
+         content.addView(title);
+ 
+         if (VkKey.TYPE_SINGLE.equals(editing.type)) {
+diff --git a/app/src/main/res/drawable/poca_brand_icon.xml b/app/src/main/res/drawable/poca_brand_icon.xml
+new file mode 100644
+index 0000000..1764ab3
+--- /dev/null
++++ b/app/src/main/res/drawable/poca_brand_icon.xml
+@@ -0,0 +1,18 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- PocaRemote 项目品牌图标：与 PC 控制台 host/poca-console/web/public/brand-icon.svg 同源。
++     512 viewBox、两条 fill 路径（#82cb6e / #ff7850）、fill-rule=evenodd；
++     渲染尺寸 28dp（PC .brand .brand-icon 的 28px），ImageView 缩放并做 8dp 圆角裁切。 -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="28dp"
++    android:height="28dp"
++    android:viewportWidth="512"
++    android:viewportHeight="512">
++    <path
++        android:fillColor="#82cb6e"
++        android:fillType="evenOdd"
++        android:pathData="M272 73.1 L272 71.5 L273.2 69.4 L273.2 63.4 L274.4 61.7 L274.4 57.7 L275.6 56.5 L275.2 53.2 L277.2 46.4 L277.7 39.9 L278.9 37.5 L388.9 35.8 L409.2 36.2 L409.6 38.3 L408.4 41.9 L408.4 44.7 L407.6 45.6 L408 47.2 L406.8 49.6 L406.8 54.1 L404.3 64.6 L403.5 73.9 L272.8 75.5Z M154.6 467.3 L131.1 467.7 L115 465.2 L104.4 462.4 L104 461.6 L102.4 461.6 L95.5 458.4 L93.1 457.9 L76.5 448.6 L69.2 447.8 L68.4 447 L64.8 446.2 L62.3 446.6 L59.1 445.4 L53 444.6 L52.2 443.8 L44.1 443.8 L43.3 443 L42.9 425.6 L44.1 302.5 L44.9 63.4 L45.4 49.2 L47.8 48 L55.9 50.4 L59.1 50 L59.1 50.8 L62.8 50.8 L64 52 L67.6 52 L68 47.2 L68.8 45.6 L218.2 42.7 L218.6 44.7 L221 43.5 L223 43.5 L223 44.3 L224.6 45.6 L224.6 46.4 L228.7 50.8 L229.5 52.8 L231.1 54.1 L235.6 60.9 L238.8 64.2 L240.4 67.4 L242.4 69 L243.3 71 L250.1 79.5 L249.3 81.6 L243.7 83.6 L242.8 84.8 L241.6 84.8 L240.4 86 L238.4 86 L233.9 89.3 L229.5 90.9 L229.1 91.7 L225.8 92.5 L225.4 93.3 L223.8 93.3 L222.2 94.9 L219 96.1 L218.6 97.8 L217.8 98.2 L215.7 97.8 L215.7 97 L214.5 96.1 L214.5 95.3 L213.3 94.5 L213.3 93.7 L209.3 89.3 L203.6 81.2 L83 83.6 L82.6 211.5 L195.9 205.4 L198.3 205 L213.7 190 L214.9 190 L216.9 192.5 L218.6 196.1 L219.8 196.9 L219.8 198.1 L221.4 199.3 L221.8 201.8 L225.4 205.8 L225.8 207.4 L227.5 208.6 L227.9 210.7 L229.9 213.1 L229.9 214.3 L235.6 220.8 L235.6 222.4 L234.8 222.4 L212.5 243.9 L208.4 242.2 L206 243 L190.2 243.5 L82.2 249.9 L81.4 402.9 L82.2 402.5 L84.2 404.5 L84.2 405.3 L91.9 412.6 L92.7 412.6 L93.9 414.2 L101.6 419.5 L112.5 424.8 L119.8 427.2 L129.9 429.2 L147.7 429.6 L154.2 428.8 L163.9 426.4 L171.2 423.5 L180.5 418.7 L185.4 415.5 L188.2 412.6 L189 412.6 L196.3 405.3 L197.5 405.3 L231.1 422.7 L227.9 427.6 L218.6 437.3 L217.4 437.7 L216.9 438.9 L216.1 438.9 L208.9 445.4 L206.8 446.2 L205.6 447.8 L204 448.2 L199.1 451.9 L189.4 457.1 L188.2 457.1 L178.9 461.6 L178.1 461.2 L170.8 464Z M443.2 215.5 L439.1 215.1 L438.3 214.3 L435.1 214.3 L429.8 212.3 L423.3 211.9 L422.9 211.1 L420.1 211.1 L414 209.1 L412 209.5 L410.4 208.6 L405.9 208.6 L408.8 81.6 L413.6 81.2 L414.8 82.4 L417.7 82.4 L418.9 83.2 L422.1 82.8 L422.5 84 L426.2 84 L428.6 85.6 L431.8 85.2 L436.7 87.2 L440.3 87.2 L446.8 88.9 L444.8 157.3 L444.4 198.1 L443.6 211.1 L444 214.7Z M260.7 208.2 L257 207 L252.6 206.6 L247.7 204.6 L243.7 204.6 L242.4 203.8 L238 203.4 L237.6 202.6 L233.5 202.2 L233.1 201.4 L229.9 201.4 L227.9 200.6 L225 201 L223.8 199.3 L227.9 96.5 L228.3 92.9 L230.7 92.9 L231.1 92.1 L232.7 92.5 L233.5 93.7 L235.2 93.3 L237.6 94.5 L241.2 94.1 L242 95.3 L244.9 95.3 L247.7 97 L251.3 97 L255 98.6 L259.8 99 L261.1 99.8 L262.3 99.4 L265.9 100.6 L262.3 201 L261.9 207.4Z M267.5 252 L267.5 249.1 L268.3 249.1 L268.7 244.3 L269.6 243.5 L268.7 241.4 L270 240.6 L270 236.6 L271.2 234.1 L270.8 231.3 L272 229.7 L273.2 218 L274 215.9 L397.4 215.1 L398.3 216.3 L396.6 222.8 L396.6 226.9 L395 230.9 L395 235.4 L394.2 236.2 L394.6 238.2 L393.8 239.4 L393.4 243.5 L392.6 243.9 L392.2 253.2 L268.3 254Z M178.9 245.9 L195.5 253.2 L195.9 254 L197.5 254.4 L207.6 260.9 L214.9 267.3 L215.7 267.3 L217.8 269.8 L218.6 269.8 L227.1 278.7 L227.1 279.9 L226.3 279.9 L224.2 282.3 L220.2 284.7 L218.2 287.2 L215.3 288.8 L204.8 298.1 L202.4 299.3 L198.3 303.4 L197.5 303.4 L190.2 295.7 L189.4 295.7 L185.8 292 L184.2 291.6 L178.1 287.2 L170.8 283.5 L167.6 282.7 L167.6 281.1 L168.4 280.3 L169.6 274.6 L170.8 272.6 L170.8 271Z M445.2 404.5 L442 404.5 L437.9 403.3 L436.3 403.7 L435.5 402.9 L433.5 403.3 L432.2 402.1 L427 402.1 L417.3 399.7 L407.6 398.9 L404.7 266.9 L405.1 265.7 L406.3 266.1 L407.6 264.9 L409.2 264.9 L410.4 266.1 L413.6 266.1 L414.4 266.9 L418.5 266.5 L418.9 267.3 L421.7 267.3 L424.2 268.5 L427.4 268.1 L433.9 270.2 L441.6 270.6 L443.2 271.4 L445.2 366.1 L444.8 370.9 L445.6 383.9Z M239.2 277 L240 277.4 L240.8 276.6 L243.7 276.6 L244.5 277.9 L251.3 277.9 L252.6 279.1 L256.2 279.1 L259 280.7 L260.7 280.3 L267.5 282.3 L271.2 282.3 L276.8 283.5 L275.6 404.9 L277.2 406.1 L278.1 408.2 L279.3 409 L280.1 411 L281.3 411.8 L286.2 419.1 L395 419.1 L395.8 419.9 L395.8 422.3 L394.6 426 L394.2 431.2 L393.4 431.6 L393.4 434.9 L390.6 447.8 L390.6 450.7 L389.8 451.9 L389.8 457.1 L269.6 457.5 L268.7 456.3 L267.1 457.1 L265.5 455.5 L265.5 454.7 L263.1 452.3 L262.7 450.7 L259.8 447.8 L257 443 L254.2 440.1 L251.3 435.3 L250.1 434.5 L248.1 430.8 L240.4 421.1 L239.6 419.1 L235.2 413.8 L235.2 412.6 L237.2 410.6 L237.6 404.9 L238.4 287.2Z M469.1 457.1 L466.2 459.2 L463.4 460 L462.2 461.6 L460.6 461.6 L460.2 462.8 L457.7 462.8 L454.1 466 L450.9 467.3 L449.2 468.9 L448 468.9 L445.2 470.9 L443.2 471.3 L442 472.9 L439.5 473.7 L437.5 476.2 L436.3 476.2 L429 467.7 L429 466.9 L423.8 461.6 L422.5 459.2 L421.7 459.2 L420.5 456.7 L419.7 456.7 L419.7 455.9 L417.7 454.3 L417.7 453.5 L415.7 451.9 L415.7 451.1 L413.6 449.4 L411.6 446.2 L408.8 443.8 L407.2 441 L400.7 434.1 L400.7 433.3 L398.7 431.6 L398.7 430.4 L399.5 430.4 L400.3 428 L403.9 427.2 L405.5 425.6 L407.2 425.2 L408 423.5 L410.4 423.5 L412.8 421.1 L415.7 420.7 L417.3 418.7 L419.7 418.3 L421.7 416.7 L423.8 416.3 L429 412.2 L431.8 411.4 L434.7 415.5 L441.6 422.7 L441.6 423.5 L443.6 425.2 L443.6 426 L448 430.4 L448 431.2 L450.9 433.7 L452.1 436.1 L458.6 443 L458.6 443.8 L459.4 443.8 L460.6 446.2 L467.5 453.5 L467.5 454.3 L469.1 455.5Z" />
++    <path
++        android:fillColor="#ff7850"
++        android:fillType="evenOdd"
++        android:pathData="M388.5 169.8 L386.5 171.4 L382.5 173 L381.7 174.2 L380 174.2 L379.6 175.5 L376.4 176.3 L373.6 178.7 L370.3 179.9 L369.5 181.1 L367.1 181.5 L365.1 183.6 L363.4 183.6 L361.8 185.6 L358.6 186.8 L357.8 188.4 L355.4 188.8 L355 187.6 L352.5 185.6 L352.5 184.8 L350.5 183.2 L348.5 179.9 L346 177.9 L346 177.1 L331.9 160.9 L329.5 164.5 L327 166.6 L325.8 169 L324.2 170.2 L324.2 171 L320.6 174.7 L320.6 175.5 L314.9 181.5 L312.1 186 L308.8 188.8 L307.6 187.6 L306 187.6 L305.2 184.8 L304.4 184.8 L302.7 182.3 L299.5 179.9 L299.5 178.7 L296.7 176.3 L295.9 173.8 L293.4 172.6 L293 171 L291.8 170.2 L290.6 167.8 L288.2 165.3 L287.4 165.3 L287 163.7 L285.3 162.9 L283.7 159.7 L288.2 154.8 L289.4 152.4 L291.4 150.8 L291.4 150 L293.4 148.3 L293.4 147.5 L295.9 145.5 L295.9 144.7 L297.5 143.5 L297.5 142.7 L300.7 139.4 L302.3 136.6 L304.4 135 L308.8 128.5 L311.6 126.1 L316.1 119.6 L320.6 115.2 L323.4 110.7 L325.8 108.7 L328.2 104.6 L329 104.6 L329.9 103 L331.1 103 L333.1 104.6 L334.7 107.9 L336.7 109.1 L337.1 110.7 L338.4 110.7 L339.6 113.9 L342.8 113.9 L342.8 114.8 L345.2 116.8 L345.2 117.6 L357.4 131.4 L361 136.6 L362.2 137 L362.2 137.8 L366.3 141.9 L367.5 144.3 L370.3 146.7 L370.3 147.5 L374.8 152 L376 154.4 L388.5 168.6Z M288.6 345 L289.4 344.6 L289.8 342.6 L293 342.2 L293.4 341.4 L297.1 340.2 L297.9 338.6 L300.7 338.2 L303.1 336.1 L304.8 336.5 L307.2 334.1 L310 333.7 L315.7 330.1 L317.7 329.7 L318.5 328.4 L322.6 327.2 L326.6 333.3 L328.6 334.9 L330.3 338.2 L332.3 339.8 L332.3 340.6 L337.1 346.2 L340.4 343.8 L344.8 341.8 L345.6 340.6 L346.9 340.6 L350.5 337.8 L357 334.5 L359.8 332.1 L367.1 328.4 L368.7 326.8 L371.1 326.4 L372.8 328.8 L372.8 330.9 L374.4 333.7 L375.6 339.4 L378 343.4 L378.4 346.2 L379.6 347.5 L379.2 348.3 L380.4 350.3 L380.9 353.5 L382.5 355.6 L382.9 358.4 L384.9 360 L384.9 362 L381.3 364.5 L380 364.5 L376.4 367.3 L374 368.1 L370.3 370.9 L365.1 373.4 L363.4 375 L361.8 375.4 L349.3 383.5 L346.9 384.3 L340.4 388.7 L338 389.6 L330.3 394.8 L327.8 395.2 L327.4 394.4 L325.8 394.4 L324.6 393.2 L323.4 390.8 L318.9 385.9 L318.1 383.9 L314.9 380.6 L314.1 378.6 L309.6 373.8 L307.6 370.1 L304.4 366.9 L301.9 362.8 L300.3 361.6 L296.7 356 L294.6 354.3 L293.8 352.3 L288.6 346.2Z" />
++</vector>
+diff --git a/app/src/main/res/values/strings_pad_account.xml b/app/src/main/res/values/strings_pad_account.xml
+index edb74b3..0b71bfd 100644
+--- a/app/src/main/res/values/strings_pad_account.xml
++++ b/app/src/main/res/values/strings_pad_account.xml
+@@ -21,7 +21,7 @@
+     <string name="pad_account_spec_fps">帧率</string>
+     <string name="pad_account_spec_bitrate">码率</string>
+     <string name="pad_account_spec_codec">编码</string>
+-    <string name="pad_account_profile">%1$s · %2$d</string>
++    <string name="pad_account_profile">%1$s %2$dfps</string>
+ 
+     <!-- 账号路由 -->
+     <string name="pad_account_kv_account">账号</string>
+@@ -41,7 +41,7 @@
+     <string name="pad_account_kv_system">系统</string>
+     <string name="pad_account_kv_model">机型</string>
+     <string name="pad_account_kv_app_version">应用版本</string>
+-    <string name="pad_account_screen_spec">%1$d×%2$d · %3$d dpi</string>
++    <string name="pad_account_screen_spec">%1$d×%2$d %3$ddpi</string>
+ 
+     <!-- 登录页 -->
+     <string name="pad_account_show_password">显示密码</string>
+diff --git a/app/src/test/java/com/limelight/poca/AccountPadTest.java b/app/src/test/java/com/limelight/poca/AccountPadTest.java
+index e757d64..fa7b1a2 100644
+--- a/app/src/test/java/com/limelight/poca/AccountPadTest.java
++++ b/app/src/test/java/com/limelight/poca/AccountPadTest.java
+@@ -220,6 +220,28 @@ public class AccountPadTest {
+         return found.isEmpty() ? null : found.get(0);
+     }
+ 
++    /** 递归收集可见 TextView（含 Button/EditText）文本里出现「·」的字符串。 */
++    private static void collectMiddleDotTexts(View root, List<String> out) {
++        if (root == null || root.getVisibility() != View.VISIBLE) return;
++        if (root instanceof android.widget.TextView) {
++            CharSequence text = ((android.widget.TextView) root).getText();
++            if (text != null && text.toString().contains("·")) out.add(text.toString());
++        }
++        if (root instanceof ViewGroup) {
++            ViewGroup group = (ViewGroup) root;
++            for (int i = 0; i < group.getChildCount(); i++) {
++                collectMiddleDotTexts(group.getChildAt(i), out);
++            }
++        }
++    }
++
++    /** 防回归：pad 账号端的可见文案不得再出现「·」分隔符。 */
++    private static void assertNoMiddleDot(View root) {
++        List<String> hits = new ArrayList<>();
++        collectMiddleDotTexts(root, hits);
++        assertTrue("可见文案不得再出现「·」: " + hits, hits.isEmpty());
++    }
++
+     private static void collectDescriptions(View root, String description, List<View> out) {
+         if (root == null) return;
+         CharSequence actual = root.getContentDescription();
+@@ -388,6 +410,24 @@ public class AccountPadTest {
+         assertEquals(PocaStreamSettingsActivity.class.getName(), started.getComponent().getClassName());
+     }
+ 
++    // ================= 「·」清理回归 =================
++
++    @Test
++    @Config(qualifiers = "sw600dp-w1280dp-h800dp")
++    public void padWideDevicesAndAccountVisibleTextHasNoMiddleDot() {
++        startSignedIn();
++        until(() -> tagged(decor(), AccountActivity.TAG_DEVICE_ROW).size() == 3);
++        idle();
++        assertNoMiddleDot(decor());
++
++        View account = clickableAncestor(byText(decor(), "账号"));
++        assertNotNull("rail 账号行缺失", account);
++        account.performClick();
++        idle();
++        assertTrue("应切到账号路由", containsText(decor(), "本机"));
++        assertNoMiddleDot(decor());
++    }
++
+     // ================= 竖屏平板 =================
+ 
+     @Test
+diff --git a/app/src/test/java/com/limelight/poca/AdminPanelPadTest.java b/app/src/test/java/com/limelight/poca/AdminPanelPadTest.java
+index e0ae1f8..92de876 100644
+--- a/app/src/test/java/com/limelight/poca/AdminPanelPadTest.java
++++ b/app/src/test/java/com/limelight/poca/AdminPanelPadTest.java
+@@ -202,6 +202,22 @@ public class AdminPanelPadTest {
+         assertEquals(PadShell.ROUTE_DEVICES, toDevices.getIntExtra(PadShell.EXTRA_ROUTE, -1));
+     }
+ 
++    // ---------------- 「·」清理回归 ----------------
++
++    @Test
++    @Config(qualifiers = "sw600dp-w1280dp-h800dp")
++    public void padWideDashboardVisibleTextHasNoMiddleDot() throws Exception {
++        create();
++        activity.buildPadHomeForTest();
++        activity.renderDashboardForTest(me(), meta(), users(), devices(), sessions(), audit(), caps());
++
++        View decor = activity.getWindow().getDecorView();
++        assertNotNull(findText(decor, "pomix"));
++        assertNoMiddleDot(decor);
++        // rail 身份摘要改为中文逗号：不再出现「管理员 · 1 / 4 在线」。
++        assertNotNull(findText(decor, "管理员，1 / 4 在线"));
++    }
++
+     // ---------------- 平板竖屏：卡片单列通栏 ----------------
+ 
+     @Test
+@@ -387,4 +403,26 @@ public class AdminPanelPadTest {
+         View box = findTag(sessionsCard, "admin-audit-rows");
+         return box instanceof ViewGroup ? ((ViewGroup) box).getChildCount() : 0;
+     }
++
++    /** 递归收集可见 TextView 文本里出现「·」的字符串。 */
++    private static void collectMiddleDotTexts(View root, List<String> out) {
++        if (root == null || root.getVisibility() != View.VISIBLE) return;
++        if (root instanceof TextView) {
++            CharSequence text = ((TextView) root).getText();
++            if (text != null && text.toString().contains("·")) out.add(text.toString());
++        }
++        if (root instanceof ViewGroup) {
++            ViewGroup group = (ViewGroup) root;
++            for (int i = 0; i < group.getChildCount(); i++) {
++                collectMiddleDotTexts(group.getChildAt(i), out);
++            }
++        }
++    }
++
++    /** 防回归：管理页可见文案不得再出现「·」分隔符。 */
++    private static void assertNoMiddleDot(View root) {
++        List<String> hits = new ArrayList<>();
++        collectMiddleDotTexts(root, hits);
++        assertTrue("可见文案不得再出现「·」: " + hits, hits.isEmpty());
++    }
+ }
+diff --git a/app/src/test/java/com/limelight/poca/DefaultTouchModeTest.java b/app/src/test/java/com/limelight/poca/DefaultTouchModeTest.java
+index 7f7561e..dd02172 100644
+--- a/app/src/test/java/com/limelight/poca/DefaultTouchModeTest.java
++++ b/app/src/test/java/com/limelight/poca/DefaultTouchModeTest.java
+@@ -122,7 +122,7 @@ public class DefaultTouchModeTest {
+         assertEquals(DefaultTouchMode.Mode.NATIVE_TOUCH, mode);
+         String status = DefaultTouchMode.status(mode, true);
+         assertFalse(status, status.contains("相对触摸"));
+-        assertEquals("默认触控 · 原生触摸", status);
++        assertEquals("默认触控，原生触摸", status);
+     }
+ 
+     @Test
+@@ -133,27 +133,27 @@ public class DefaultTouchModeTest {
+ 
+         DefaultTouchMode.Mode mode = decide(prefs.touchscreenTrackpad, false, false);
+         assertEquals(DefaultTouchMode.Mode.ABSOLUTE_DIRECT, mode);
+-        assertEquals("默认触控 · 直点", DefaultTouchMode.status(mode, true));
++        assertEquals("默认触控，直点", DefaultTouchMode.status(mode, true));
+     }
+ 
+     @Test
+     public void statusLineSaysDetectingBeforeTheCapabilityIsKnown() {
+         String status = DefaultTouchMode.status(DefaultTouchMode.Mode.ABSOLUTE_DIRECT, false);
+-        assertEquals("默认触控 · 检测中", status);
++        assertEquals("默认触控，检测中", status);
+         String nativeStatus = DefaultTouchMode.status(DefaultTouchMode.Mode.NATIVE_TOUCH, false);
+-        assertEquals("默认触控 · 检测中", nativeStatus);
++        assertEquals("默认触控，检测中", nativeStatus);
+     }
+ 
+     /** 状态行只写链路短词：不含手势说明、不含「已回退」「交给被控端」这类解释。 */
+     @Test
+     public void statusLineIsAShortStateWord() {
+-        assertEquals("默认触控 · 相对触摸",
++        assertEquals("默认触控，相对触摸",
+                 DefaultTouchMode.status(DefaultTouchMode.Mode.UPSTREAM_RELATIVE, true));
+-        assertEquals("默认触控 · 触控板",
++        assertEquals("默认触控，触控板",
+                 DefaultTouchMode.status(DefaultTouchMode.Mode.POCA_TRACKPAD, true));
+-        assertEquals("默认触控 · 原生触摸",
++        assertEquals("默认触控，原生触摸",
+                 DefaultTouchMode.status(DefaultTouchMode.Mode.NATIVE_TOUCH, true));
+-        assertEquals("默认触控 · 直点",
++        assertEquals("默认触控，直点",
+                 DefaultTouchMode.status(DefaultTouchMode.Mode.ABSOLUTE_DIRECT, true));
+         for (DefaultTouchMode.Mode mode : DefaultTouchMode.Mode.values()) {
+             String status = DefaultTouchMode.status(mode, true);
+diff --git a/app/src/test/java/com/limelight/poca/InputPassthroughTest.java b/app/src/test/java/com/limelight/poca/InputPassthroughTest.java
+index a89ede5..8c87dd2 100644
+--- a/app/src/test/java/com/limelight/poca/InputPassthroughTest.java
++++ b/app/src/test/java/com/limelight/poca/InputPassthroughTest.java
+@@ -87,7 +87,7 @@ public class InputPassthroughTest {
+         input.onInputDeviceChanged(1);
+         assertEquals(1, input.keyboards());
+         assertEquals(2, input.mice());
+-        assertEquals("键盘 1 · 鼠标 2", input.status());
++        assertEquals("键盘 1，鼠标 2", input.status());
+     }
+ 
+     @Test
+diff --git a/app/src/test/java/com/limelight/poca/PadShellTest.java b/app/src/test/java/com/limelight/poca/PadShellTest.java
+index 3b27574..c14c135 100644
+--- a/app/src/test/java/com/limelight/poca/PadShellTest.java
++++ b/app/src/test/java/com/limelight/poca/PadShellTest.java
+@@ -5,6 +5,7 @@ import android.app.Application;
+ import android.content.Context;
+ import android.view.View;
+ import android.widget.FrameLayout;
++import android.widget.ImageView;
+ import android.widget.LinearLayout;
+ import android.widget.ScrollView;
+ import android.widget.TextView;
+@@ -16,6 +17,9 @@ import org.robolectric.RobolectricTestRunner;
+ import org.robolectric.RuntimeEnvironment;
+ import org.robolectric.annotation.Config;
+ 
++import java.util.ArrayList;
++import java.util.List;
++
+ import static org.junit.Assert.assertEquals;
+ import static org.junit.Assert.assertFalse;
+ import static org.junit.Assert.assertNotNull;
+@@ -211,9 +215,9 @@ public class PadShellTest {
+     public void setUserFillsRailIdentityBlock() {
+         Activity a = activity();
+         PadShell.Frame frame = PadShell.attach(a, PadShell.ROUTE_DEVICES, route -> { });
+-        frame.setUser("pomix", "管理员 · 2 / 3 在线", PocaTokens.TONE_OK);
++        frame.setUser("pomix", "管理员，2 / 3 在线", PocaTokens.TONE_OK);
+         assertTrue(containsText(frame.rail(), "pomix"));
+-        assertTrue(containsText(frame.rail(), "管理员 · 2 / 3 在线"));
++        assertTrue(containsText(frame.rail(), "管理员，2 / 3 在线"));
+     }
+ 
+     @Test
+@@ -223,7 +227,7 @@ public class PadShellTest {
+         PadShell.Frame frame = PadShell.attach(a, PadShell.ROUTE_DEVICES, route -> { });
+         frame.setCrumb("设备");
+         frame.setServiceTag("服务在线", PocaTokens.TONE_OK);
+-        frame.setTopCaption("1080p · 60 fps");
++        frame.setTopCaption("1080p 60fps");
+         frame.setUser("pomix", "管理员", PocaTokens.TONE_OK);
+         frame.setBadge(PadShell.ROUTE_DEVICES, 3);
+         frame.setTopActions(true, null, null, null);
+@@ -245,6 +249,82 @@ public class PadShellTest {
+         return false;
+     }
+ 
++    /** 按 tag 递归找 View（品牌图标用 tag 标记，避免依赖子 view 顺序）。 */
++    private static View findTag(View root, String tag) {
++        if (root == null) return null;
++        if (tag.equals(root.getTag())) return root;
++        if (root instanceof android.view.ViewGroup) {
++            android.view.ViewGroup group = (android.view.ViewGroup) root;
++            for (int i = 0; i < group.getChildCount(); i++) {
++                View found = findTag(group.getChildAt(i), tag);
++                if (found != null) return found;
++            }
++        }
++        return null;
++    }
++
++    /** 递归收集可见 TextView（含 Button/EditText）文本里出现「·」的字符串。 */
++    private static void collectMiddleDotTexts(View root, List<String> out) {
++        if (root == null || root.getVisibility() != View.VISIBLE) return;
++        if (root instanceof TextView) {
++            CharSequence text = ((TextView) root).getText();
++            if (text != null && text.toString().contains("·")) out.add(text.toString());
++        }
++        if (root instanceof android.view.ViewGroup) {
++            android.view.ViewGroup group = (android.view.ViewGroup) root;
++            for (int i = 0; i < group.getChildCount(); i++) {
++                collectMiddleDotTexts(group.getChildAt(i), out);
++            }
++        }
++    }
++
++    /** 防回归：可见文案不得再出现「·」分隔符（用户要求删掉所有带·的标签）。 */
++    private static void assertNoMiddleDot(View root) {
++        List<String> hits = new ArrayList<>();
++        collectMiddleDotTexts(root, hits);
++        assertTrue("可见文案不得再出现「·」: " + hits, hits.isEmpty());
++    }
++
++    // ================= 品牌图标 =================
++
++    @Test
++    @Config(qualifiers = "sw600dp-w1280dp-h800dp")
++    public void railBrandUsesProjectLogoIcon() {
++        Activity a = activity();
++        PadShell.Frame frame = PadShell.attach(a, PadShell.ROUTE_DEVICES, route -> { });
++
++        View brand = findTag(frame.rail(), "brand-icon");
++        assertNotNull("rail 品牌块应渲染项目 logo 图标", brand);
++        assertTrue("品牌图标必须是 ImageView", brand instanceof ImageView);
++        ImageView mark = (ImageView) brand;
++        assertNotNull("品牌图标缺少 drawable", mark.getDrawable());
++        assertEquals("品牌图标按 PC .brand-icon 取 28dp 固有尺寸",
++                px(a, 28), mark.getDrawable().getIntrinsicWidth());
++        LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) mark.getLayoutParams();
++        assertEquals(px(a, 28), lp.width);
++        assertEquals(px(a, 28), lp.height);
++        assertEquals(a.getString(com.limelight.R.string.pad_brand_name),
++                String.valueOf(mark.getContentDescription()));
++        assertEquals("品牌名已在右侧文字播报，图形不再重复朗读（对齐 PC aria-hidden）",
++                View.IMPORTANT_FOR_ACCESSIBILITY_NO, mark.getImportantForAccessibility());
++        assertTrue("品牌图标靠 8dp 圆角 outline 裁切", mark.getClipToOutline());
++        assertNull("品牌图标不再带 SURFACE_INVERSE 圆角底", mark.getBackground());
++    }
++
++    @Test
++    @Config(qualifiers = "sw600dp-w1280dp-h800dp")
++    public void railAndTopbarVisibleTextHasNoMiddleDot() {
++        Activity a = activity();
++        PadShell.Frame frame = PadShell.attach(a, PadShell.ROUTE_ADMIN, route -> { });
++        frame.setCrumb("管理");
++        frame.setServiceTag("服务在线", PocaTokens.TONE_OK);
++        frame.setTopActions(true, v -> { }, v -> { }, v -> { });
++        frame.setBadge(PadShell.ROUTE_DEVICES, 3);
++        frame.setUser("pomix", "管理员，2 / 3 在线", PocaTokens.TONE_OK);
++        frame.setTopCaption("1080p 60fps 20Mbps");
++        assertNoMiddleDot(frame.root);
++    }
++
+     // ================= bento span =================
+ 
+     @Test
+@@ -351,9 +431,9 @@ public class PadShellTest {
+         assertNotNull(caption);
+         assertEquals(View.GONE, caption.getVisibility());
+ 
+-        frame.setTopCaption("1080p · 60 fps · 20 Mbps");
++        frame.setTopCaption("1080p 60fps 20Mbps");
+         assertEquals(View.VISIBLE, caption.getVisibility());
+-        assertEquals("1080p · 60 fps · 20 Mbps", caption.getText().toString());
++        assertEquals("1080p 60fps 20Mbps", caption.getText().toString());
+         assertEquals(PocaTokens.TEXT_SECONDARY, caption.getCurrentTextColor());
+ 
+         LinearLayout topbar = (LinearLayout) frame.topbar();
+diff --git a/app/src/test/java/com/limelight/poca/SessionToolbarTest.java b/app/src/test/java/com/limelight/poca/SessionToolbarTest.java
+index 4236e58..31907d7 100644
+--- a/app/src/test/java/com/limelight/poca/SessionToolbarTest.java
++++ b/app/src/test/java/com/limelight/poca/SessionToolbarTest.java
+@@ -4,6 +4,7 @@ import android.app.Activity;
+ import android.app.Application;
+ import android.app.Dialog;
+ import android.graphics.drawable.Drawable;
++import android.graphics.drawable.GradientDrawable;
+ import android.graphics.drawable.LayerDrawable;
+ import android.os.Looper;
+ import android.provider.Settings;
+@@ -39,11 +40,12 @@ import static org.junit.Assert.*;
+ import static org.robolectric.Shadows.shadowOf;
+ 
+ /**
+- * 串流工具箱：结构 / 颜色 / 形状 / 动效表达状态。
++ * 串流工具箱：结构 / 颜色 / 形状表达状态。
+  *
+- * 约定（UI-SPEC §6.3）：可见文字里不再有「开 / 关」状态字；开关状态由
+- * 图标底片 + 玻璃开关 + 行首状态条表达，读屏状态写在 contentDescription /
+- * stateDescription（「已开启 / 已关闭 / 不可用」）里。
++ * 约定（用户 UI 审计 + UI-SPEC §6.3）：可见文字里既没有「开 / 关」状态字，也没有「·」分隔；
++ * 开关状态由图标底片 + 玻璃开关表达，读屏状态写在 contentDescription / stateDescription
++ * （「已开启 / 已关闭 / 不可用」）里。启用/禁用不做动效：没有左侧 3dp 亮条，也没有
++ * 底片/拇指/行底动画——点按后不推进动画帧就必须看到终态（见 toggleStateLandsImmediatelyWithoutAnimationFrames）。
+  */
+ @RunWith(RobolectricTestRunner.class)
+ @Config(sdk=28, application=Application.class)
+@@ -72,10 +74,10 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+     private int trackpadSensitivityPercent = TrackpadMode.SENSITIVITY_PERCENT_DEFAULT;
+     private int virtualCenters;
+     private int virtualResets;
+-    private final String nativeTouchStatus = "默认触控 · 原生触摸";
+     private boolean virtualKeysOn, virtualKeysEditing;
+     private int virtualKeyEditCalls, virtualKeyReloads;
+-    private String virtualKeysStatus = "默认方案 · 15 键 · 关";
++    /** 外部状态串仍按生产实现的样子带「·」，工具箱必须把它们收成「，」或不显示（见 scrub 用例）。 */
++    private String virtualKeysStatus = "默认方案 · 15 键";
+     private VkPlanStore virtualKeyStore;
+     private boolean viewLookOn, viewLookTapClick = true;
+     private int viewLookSensitivity = 50, viewLookButton;
+@@ -83,7 +85,6 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+     @Override public boolean virtualKeys() { return virtualKeysOn; }
+     @Override public void toggleVirtualKeys() {
+         virtualKeysOn = !virtualKeysOn;
+-        virtualKeysStatus = "默认方案 · 15 键 · " + (virtualKeysOn ? "开" : "关");
+     }
+     @Override public boolean virtualKeysEditing() { return virtualKeysEditing; }
+     @Override public void editVirtualKeys() { virtualKeyEditCalls++; virtualKeysEditing = true; }
+@@ -114,7 +115,6 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+     @Override public String trackpadStatus() { return trackpadStatus; }
+     @Override public void centerTrackpad() { virtualCenters++; }
+     @Override public void resetTrackpadPad() { virtualResets++; }
+-    @Override public String nativeTouchStatus() { return nativeTouchStatus; }
+     @Override public void setSessionPrivacy(boolean on) { privacyCalls++; }
+     @Override public boolean inputPassthrough() { return through; }
+     @Override public void toggleInputPassthrough() { through = !through; }
+@@ -127,6 +127,7 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+     @Override public boolean mouseCaptured() { return captured; }
+     @Override public void toggleMouseCapture() { captured = !captured; }
+     private StreamProfile initial = StreamProfile.INITIAL;
++    private String metricsText = "解码画面：1280 × 720";
+     @Override public CaptureDisplays readSessionDisplays() throws java.io.IOException {
+         reads++;
+         if (entered != null) entered.countDown();
+@@ -138,7 +139,7 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+     }
+     @Override public void selectDisplay(int observed, int target) { prior = observed; apply(profile().withOutput(target)); }
+     @Override public StreamProfile profile() { return initial; }
+-    @Override public String metrics() { return "解码画面：1280 × 720"; }
++    @Override public String metrics() { return metricsText; }
+     @Override public boolean muted() { return mute; }
+     @Override public void toggleMute() { mute = !mute; }
+     @Override public boolean perf() { return perf; }
+@@ -247,7 +248,7 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+     }
+     private View openParams() {
+         View card = open();
+-        View entry = find(card, "参数 · 灵敏度与方案");
++        View entry = find(card, "灵敏度与方案");
+         assertNotNull("主菜单缺少参数入口", entry);
+         assertTrue(entry.performClick());
+         shadowOf(Looper.getMainLooper()).idle();
+@@ -403,43 +404,99 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+         }
+     }
+ 
+-    // ---- 状态表达：没有「开/关」文字，状态由结构/颜色/形状表达 ----
++    // ---- 状态表达：没有「·」分隔、没有「开/关」文字；状态由结构/颜色/形状表达 ----
+ 
+-    @Test public void noVisibleTextNarratesToggleState() {
++    @Test public void noVisibleTextHasDotOrToggleState() {
+         View card = open();
+         clickRow(card, "触控板模式");
+         clickRow(card, "虚拟键位");
+         assertVisibleTextHasNoToggleWord(card);
+-        find(card, "参数 · 灵敏度与方案").performClick();
++        assertNoDotsInCopy(card);
++        find(card, "灵敏度与方案").performClick();
+         awaitIdle();
+         assertVisibleTextHasNoToggleWord(card);
++        assertNoDotsInCopy(card);
+         // 覆盖三个容器：Dialog（主菜单 + 参数页两份视图，含隐藏页）、frame（圆钮 + Dock）。
+         assertVisibleTextHasNoToggleWord(frame);
++        assertNoDotsInCopy(frame);
+         showDock();
+         for (TextView v : textViews(frame)) {
+             String text = v.getText() == null ? "" : v.getText().toString();
+             assertFalse("Dock/圆钮可见文字不得含开/关: " + text,
+                     text.contains("开") || text.contains("关"));
++            assertFalse("Dock/圆钮可见文字不得含「·」: " + text, text.contains("·"));
+         }
+     }
+ 
+-    /** 外部状态串（TrackpadMode / VirtualKeysLayer / Game）里的「开/关」在可见文本上必须被 scrub 改写成值短语。 */
+-    @Test public void externalToggleWordsAreScrubbedFromStatusValues() {
+-        inputStatus = "键盘 1 · 鼠标 1 · 直通关闭";
+-        trackpadStatus = "触控板 · 拖动锁定";
+-        virtualKeysStatus = "默认方案 · 15 键 · 开";
+-        viewLookStatus = "视角移动 · 关";
++    /** 外部状态串（TrackpadMode / VirtualKeysLayer / Game / LiveVideoParams）带「·」，进工具箱必须被 scrub 收成「，」。 */
++    @Test public void externalDotSeparatorsAreScrubbedFromStatusValues() {
++        trackpadStatus = "触控板 · 开 · 物理鼠标已让位";
++        inputStatus = "键盘 1 · 鼠标 1 · 等待会话";
++        liveStatus = "目标 20.0 Mbps · 生效中…";
++        metricsText = "连接路径：跨网 P2P 直连 · 解码画面：1280 × 720";
+         View card = open();
+         assertVisibleTextHasNoToggleWord(card);
+-        // 直通关闭 → 去掉开关复述，只留设备值；拖动锁定 → 值短语；方案只留方案名。
+-        assertNotNull(find(card, "键盘 1 · 鼠标 1"));
+-        assertNotNull(find(card, "拖动锁定"));
+-        assertNotNull(find(card, "默认方案 · 15 键"));
+-        assertNull("关态不 narrate", find(card, "视角移动 · 关"));
+-        assertNull("外部「直通关闭」不应直接出现在状态值里", find(card, "键盘 1 · 鼠标 1 · 直通关闭"));
++        assertNoDotsInCopy(card);
++        // 设备数量这类复合行直接隐藏，只保留需要用户知道的单一短值。
++        assertNotNull(find(card, "物理鼠标已让位"));
++        assertNotNull(find(card, "等待会话"));
++        assertNull(find(card, "键盘 1，鼠标 1"));
++        // 必须显示的外部值由 scrub 收成中文逗号，信息不丢、间隔符不出现。
++        assertNotNull(find(card, "目标 20.0 Mbps，生效中…"));
++        assertNotNull(find(card, "连接路径：跨网 P2P 直连，解码画面：1280 × 720"));
++    }
++
++    /** scrub 单点契约：任何残留「·」（含 •/・ 变体）都收成中文逗号，不能漏进可见状态值。 */
++    @Test public void scrubRemovesEveryDotSeparator() {
++        assertEquals("默认触控，原生触摸", SessionToolbar.scrub("默认触控 · 原生触摸"));
++        assertEquals("键盘 1，鼠标 1", SessionToolbar.scrub("键盘 1 · 鼠标 1"));
++        assertEquals("目标 20.0 Mbps，生效中…", SessionToolbar.scrub("目标 20.0 Mbps · 生效中…"));
++        assertEquals("A，B", SessionToolbar.scrub(" A·B "));
++        assertEquals("A，B", SessionToolbar.scrub("A・B"));
++        assertEquals("", SessionToolbar.scrub(null));
++        for (String raw : new String[]{"默认触控 · 原生触摸", "键盘 1 · 鼠标 1 · 直通关闭"}) {
++            assertFalse("scrub 后不得再含「·」: " + raw, SessionToolbar.scrub(raw).contains("·"));
++        }
++    }
++
++    /** 用户审计：开关行左侧不再有 3dp 水色亮条，也没有留下占位间距——行首就是图标底片。 */
++    @Test public void toggleRowsHaveNoLeftEdgeBar() {
++        open();
++        assertFalse(toolbar.toggleRows().isEmpty());
++        for (SessionToolbar.ToggleRow row : toolbar.toggleRows()) {
++            assertEquals(row.name + " 行首应是图标底片（无左侧状态条）", row.tile(),
++                    ((ViewGroup) row.row).getChildAt(0));
++            assertEquals(row.name + " 开关行只保留 底片/名称/短词/开关 四个子视图", 4,
++                    ((ViewGroup) row.row).getChildCount());
++            assertTrue(row.name + " 左侧不应留下状态条占位间距",
++                    row.row.getPaddingLeft() <= dp(8));
++        }
+     }
+ 
+-    /** reduced motion：系统动画缩放 0 时状态直接落终态，不依赖动画帧时钟。 */
++    /** 状态切换不做动效：即使系统动画开启（scale=1），点按后不推进任何动画帧就已处于终态。 */
++    @Test public void toggleStateLandsImmediatelyWithoutAnimationFrames() {
++        Settings.Global.putFloat(owner.get().getContentResolver(),
++                Settings.Global.ANIMATOR_DURATION_SCALE, 1f);
++        View card = open();
++        SessionToolbar.ToggleRow row = toggle("触控板模式");
++        assertNotNull(row);
++        assertEquals("关态图标底片=玻璃磁贴", PocaTokens.GLASS_TILE,
++                ((GradientDrawable) row.tile().getBackground()).getColor().getDefaultColor());
++        assertTrue("关态拇指在左", row.glass().thumb().getTranslationX() < 0f);
++        // 直接点行，不 idleFor：若仍有 180ms 底片/拇指动画，这里的状态不会立刻变化。
++        View rowView = find(card, "触控板模式，已关闭");
++        assertNotNull(rowView);
++        assertTrue(rowView.performClick());
++        assertTrue("开关行立即开", row.isOn());
++        assertTrue("玻璃开关立即选中", row.glass().isChecked());
++        assertEquals("图标底片立即换成 WATER_5", PocaTokens.WATER_5,
++                ((GradientDrawable) row.tile().getBackground()).getColor().getDefaultColor());
++        assertTrue("拇指立即跳到右侧", row.glass().thumb().getTranslationX() > 0f);
++        assertNotNull("读屏描述立即更新", find(card, "触控板模式，已开启"));
++        assertNotNull("状态值立即出现", find(card, "相对指针"));
++    }
++
++    /** reduced motion：系统动画缩放 0 时状态同样直接落终态，不依赖动画帧时钟。 */
+     @Test public void reducedMotionAppliesStateWithoutWaitingForAnimationFrames() {
+         View card = open();
+         View row = find(card, "触控板模式，已关闭");
+@@ -454,7 +511,7 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+         for (TextView v : textViews(root)) {
+             String text = v.getText() == null ? "" : v.getText().toString();
+             if (v.isShown()) {
+-                assertFalse("可见状态文字不得含「开/关」字（改由开关/底片/状态条表达）: " + text,
++                assertFalse("可见状态文字不得含「开/关」字（改由开关/底片表达）: " + text,
+                         text.contains("开") || text.contains("关"));
+             } else {
+                 // 隐藏页/待显示状态也提前校验，避免切页后才暴露旧文案。
+@@ -464,6 +521,31 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+         }
+     }
+ 
++    /** 工具箱内可见文字与读屏 contentDescription 都不能带「·」。 */
++    private void assertNoDotsInCopy(View root) {
++        List<View> all = new ArrayList<>();
++        collectViews(root, all);
++        for (View v : all) {
++            CharSequence cd = v.getContentDescription();
++            if (cd != null) {
++                assertFalse("contentDescription 不得含「·」: " + cd, cd.toString().contains("·"));
++            }
++            if (v instanceof TextView) {
++                CharSequence text = ((TextView) v).getText();
++                if (text != null) {
++                    assertFalse("可见文字不得含「·」: " + text, text.toString().contains("·"));
++                }
++            }
++        }
++    }
++
++    private static void collectViews(View v, List<View> out) {
++        out.add(v);
++        if (v instanceof ViewGroup) for (int i = 0; i < ((ViewGroup) v).getChildCount(); i++) {
++            collectViews(((ViewGroup) v).getChildAt(i), out);
++        }
++    }
++
+     @Test public void switchStateIsEncodedByIconTileSwitchAndStatusValue() {
+         View card = open();
+         View row = find(card, "触控板模式，已关闭");
+@@ -542,7 +624,7 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+         View card = open();
+         clickRow(card, "虚拟键位");
+         assertTrue(virtualKeysOn);
+-        find(card, "参数 · 灵敏度与方案").performClick();
++        find(card, "灵敏度与方案").performClick();
+         awaitIdle();
+         assertTrue(find(card, "指针居中").isShown());
+         find(card, "返回主菜单").performClick();
+@@ -554,7 +636,7 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+ 
+     @Test public void everySettingAndActionRowCarriesASemanticIcon() {
+         View card = open();
+-        String[] actions = {"键盘", "参数 · 灵敏度与方案", "切换屏幕", "收起工具栏"};
++        String[] actions = {"键盘", "灵敏度与方案", "切换屏幕", "收起工具栏"};
+         for (String name : actions) {
+             assertTrue(name + " 缺语义图标", hasIcon(button(card, name)));
+         }
+@@ -562,7 +644,7 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+         for (String name : new String[]{"指针居中", "复位位置", "编辑键位", "方案"}) {
+             assertTrue(name + " 缺语义图标", hasIcon(button(params, name)));
+         }
+-        for (String name : new String[]{"应用画质 · 不重连", "短暂重连应用"}) {
++        for (String name : new String[]{"应用画质", "短暂重连应用"}) {
+             assertTrue(name + " 缺语义图标", hasIcon(button(params, name)));
+         }
+     }
+@@ -575,7 +657,7 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+         Drawable bg = gcard.getBackground();
+         assertTrue("gcard 应为三层底（暗衬 + 白填充 + 描边）", bg instanceof LayerDrawable);
+         assertEquals(3, ((LayerDrawable) bg).getNumberOfLayers());
+-        find(root, "参数 · 灵敏度与方案").performClick();
++        find(root, "灵敏度与方案").performClick();
+         awaitIdle();
+         SeekBar bar = (SeekBar) find(root, "触控板灵敏度 50%");
+         assertNotNull(bar);
+@@ -605,9 +687,9 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+                 "触控板模式", "虚拟键位", "视角移动", "点按左键"}) {
+             assertNotNull(name + " 应有开关行", rowView(card, name));
+         }
+-        assertNotNull(find(card, "参数 · 灵敏度与方案"));
++        assertNotNull(find(card, "灵敏度与方案"));
+         for (String moved : new String[]{"指针居中", "复位位置", "编辑键位", "方案",
+-                "按住鼠标键 · 无", "视角灵敏度同时用于虚拟键位拖动转视角"}) {
++                "按住鼠标键 无", "视角灵敏度同时用于虚拟键位拖动转视角"}) {
+             View view = find(card, moved);
+             assertNotNull(moved + " 应在参数页", view);
+             assertFalse(moved + " 不应在主菜单可见", view.isShown());
+@@ -622,7 +704,7 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+         View card = open();
+         Dialog mainDialog = ShadowDialog.getLatestDialog();
+         assertNotNull(mainDialog);
+-        find(card, "参数 · 灵敏度与方案").performClick();
++        find(card, "灵敏度与方案").performClick();
+         awaitIdle();
+         assertSame("页面切换不新开 Dialog", mainDialog, ShadowDialog.getLatestDialog());
+         assertTrue(mainDialog.isShowing());
+@@ -635,33 +717,36 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+         awaitIdle();
+         assertTrue(find(card, "收起工具栏").isShown());
+         assertFalse(find(card, "指针居中").isShown());
+-        assertNotNull(find(card, "参数 · 灵敏度与方案"));
++        assertNotNull(find(card, "灵敏度与方案"));
+         assertSame("返回不新开 Dialog", mainDialog, ShadowDialog.getLatestDialog());
+     }
+ 
+     @Test public void virtualKeysSectionKeepsTheSwitchInMainAndMovesEditAndPlansToParams() {
+         View card = open();
+         assertNotNull(find(card, "虚拟键位，已关闭"));
+-        assertNotNull("状态行只写方案值", find(card, "默认方案 · 15 键"));
++        // 「默认方案 · 15 键」这类复述方案名/键数的复合状态行已按审计删除。
++        assertNull(find(card, "默认方案 · 15 键"));
++        assertNull(find(card, "默认方案，15 键"));
+         assertFalse("主菜单不显示编辑键位", find(card, "编辑键位").isShown());
+         assertFalse("主菜单不显示方案", find(card, "方案").isShown());
+-        find(card, "参数 · 灵敏度与方案").performClick();
++        find(card, "灵敏度与方案").performClick();
+         awaitIdle();
+         assertTrue(find(card, "编辑键位").isShown());
+         assertTrue(find(card, "方案").isShown());
+-        assertNotNull("参数页显示虚拟键位状态", findShown(card, "默认方案 · 15 键"));
++        assertNull("参数页也不再有方案/键数复述行", findShown(card, "默认方案，15 键"));
+     }
+ 
+-    @Test public void virtualKeysToggleUpdatesSwitchAndStatusValue() {
++    @Test public void virtualKeysToggleUpdatesSwitchImmediately() {
+         View card = open();
+         clickRow(card, "虚拟键位");
+         assertTrue(virtualKeysOn);
++        assertTrue("开关行立即开", toggle("虚拟键位").isOn());
+         assertNotNull(find(card, "虚拟键位，已开启"));
+-        assertNotNull(find(card, "默认方案 · 15 键"));
+         clickRow(card, "虚拟键位");
+         assertFalse(virtualKeysOn);
++        assertFalse("开关行立即关", toggle("虚拟键位").isOn());
+         assertNotNull(find(card, "虚拟键位，已关闭"));
+-        assertNotNull(find(card, "默认方案 · 15 键"));
++        assertNoDotsInCopy(card);
+     }
+ 
+     @Test public void editVirtualKeysClosesThePanelBeforeEnteringEditor() {
+@@ -701,12 +786,12 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+         find(card, "收起工具栏").performClick();
+         awaitIdle();
+ 
+-        java.lang.reflect.Field state = SessionToolbar.class.getDeclaredField("virtualKeysState");
+-        state.setAccessible(true);
+-        assertNull("面板关闭后 virtualKeysState 应置 null", state.get(toolbar));
+         java.lang.reflect.Field toggle = SessionToolbar.class.getDeclaredField("virtualKeysToggle");
+         toggle.setAccessible(true);
+         assertNull("面板关闭后 virtualKeysToggle 应置 null", toggle.get(toolbar));
++        java.lang.reflect.Field edit = SessionToolbar.class.getDeclaredField("virtualKeysEdit");
++        edit.setAccessible(true);
++        assertNull("面板关闭后 virtualKeysEdit 应置 null", edit.get(toolbar));
+ 
+         View reopened = open();
+         assertNotNull(find(reopened, "虚拟键位，已关闭"));
+@@ -715,7 +800,9 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+     @Test public void inputPassthroughTogglesAreExplicitAndNeverReconnect() {
+         View card = open();
+         assertNotNull(find(card, "键鼠直通，已关闭"));
+-        assertNotNull(find(card, "键盘 1 · 鼠标 1"));
++        // 「键盘 1 · 鼠标 1」这类设备数量复合行已删除（开关行已表达状态）。
++        assertNull(find(card, "键盘 1 · 鼠标 1"));
++        assertNull(find(card, "键盘 1，鼠标 1"));
+         clickRow(card, "键鼠直通"); assertTrue(through);
+         assertNotNull(find(card, "键鼠直通，已开启"));
+         find(card, "鼠标，已开启").performClick(); awaitIdle(); assertFalse(captured);
+@@ -723,6 +810,14 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+         clickRow(card, "全键盘"); assertTrue(full);
+         clickRow(card, "按键替代"); assertTrue(subs);
+         assertNotNull(find(card, "按键替代，已开启"));
++        // 需要用户知道的结果仍以单一短值出现（无「·」）。
++        inputStatus = "键盘 1 · 鼠标 1 · 等待会话";
++        clickRow(card, "键鼠直通");
++        assertNotNull(find(card, "等待会话"));
++        inputStatus = "键盘 1 · 鼠标 1 · 鼠标已释放";
++        clickRow(card, "键鼠直通");
++        assertNotNull(find(card, "鼠标已释放"));
++        assertNoDotsInCopy(card);
+         assertNull(applied);
+         assertTrue(ShadowDialog.getLatestDialog().isShowing());
+     }
+@@ -735,9 +830,10 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+         assertTrue(trackpad);
+         assertNotNull(find(card, "触控板模式，已开启"));
+         assertNotNull("开态状态行写生效链路", find(card, "相对指针"));
+-        assertNotNull(find(card, nativeTouchStatus));
++        assertNull("默认触控 · 原生触摸 这类复合状态行已删除", find(card, "默认触控 · 原生触摸"));
++        assertNull(find(card, "默认触控，原生触摸"));
+         assertFalse("主菜单不显示指针居中", find(card, "指针居中").isShown());
+-        find(card, "参数 · 灵敏度与方案").performClick();
++        find(card, "灵敏度与方案").performClick();
+         awaitIdle();
+         SeekBar bar = (SeekBar) find(card, "触控板灵敏度 50%");
+         assertNotNull("参数页缺少触控板灵敏度滑块", bar);
+@@ -756,7 +852,7 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+     @Test public void readyProviderUsesPolicySelectorRatherThanWindowsNumber() throws Exception {
+         screens = CaptureDisplays.parse("1", "1920", "1080", "1", "ready", "0");
+         View card = open(); find(card, "切换屏幕").performClick();
+-        awaitLabel(card, "连接虚拟屏 · 短暂重连").performClick();
++        awaitLabel(card, "连接虚拟屏").performClick();
+         assertEquals(StreamProfile.VIRTUAL, applied.output);
+         assertEquals(0, privacyCalls);
+     }
+@@ -778,16 +874,16 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+         assertTrue(confirm.isShowing()); assertEquals(0, privacyCalls);
+         confirm.getButton(android.app.AlertDialog.BUTTON_NEGATIVE).performClick();
+         assertEquals(0, privacyCalls);
+-        assertNull(find(card, "切到显示器 1 · 短暂重连"));
++        assertNull(find(card, "切到显示器 1"));
+     }
+ 
+     @Test public void unknownOrDeniedStateNeverOffersPrivacyAndRevertNeverUsesAnExpiredNumber() throws Exception {
+         assertFalse(CaptureDisplays.parse("1", "800", "600", "1", "future", "1").privacyAllowed);
+         screens = CaptureDisplays.parse("1", "800", "600", "1", "denied", "1");
+         View card = open(); find(card, "切换屏幕").performClick();
+-        awaitLabel(card, "虚拟屏 · 未授权");
++        awaitLabel(card, "虚拟屏未授权");
+         assertNull(find(card, "启用隐私屏"));
+-        assertNull(find(card, "连接虚拟屏 · 短暂重连"));
++        assertNull(find(card, "连接虚拟屏"));
+         StreamProfile.Trial t = new StreamProfile.Trial();
+         assertTrue(t.change(new StreamProfile(1, 1, StreamProfile.VIRTUAL), 4));
+         assertTrue(t.change(new StreamProfile(1, 1, 0), 7)); assertTrue(t.restore());
+@@ -797,9 +893,9 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+     @Test public void chooseOnlyAnObservedAlternativeAndRetainTheWorkingQuality() throws Exception {
+         initial = new StreamProfile(2, 4); screens = CaptureDisplays.parse("4", "1080", "1920", "4,1");
+         View card = open(); assertEquals(0, reads); find(card, "切换屏幕").performClick();
+-        View change = awaitLabel(card, "切到显示器 1 · 短暂重连");
+-        assertNotNull(find(card, "当前采集：显示器 4 · 1080 × 1920"));
+-        assertNull(find(card, "切到显示器 4 · 短暂重连"));
++        View change = awaitLabel(card, "切到显示器 1");
++        assertNotNull(find(card, "当前采集：显示器 4，1080 × 1920"));
++        assertNull(find(card, "切到显示器 4"));
+         assertNull(applied); change.performClick(); change.performClick();
+         assertEquals(1, applies); assertEquals(4, prior);
+         assertTrue(applied.matches(new StreamProfile(2, 4, 1)));
+@@ -808,8 +904,8 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+     @Test public void oldHostSingleScreenAndPermissionDenialDoNotChangeTheStream() throws Exception {
+         View card = open(); find(card, "切换屏幕").performClick(); awaitLabel(card, "旧版被控端");
+         screens = CaptureDisplays.parse("9", "1366", "768", "9"); find(card, "切换屏幕").performClick();
+-        awaitLabel(card, "当前采集：显示器 9 · 1366 × 768");
+-        assertNull(find(card, "切到显示器 9 · 短暂重连"));
++        awaitLabel(card, "当前采集：显示器 9，1366 × 768");
++        assertNull(find(card, "切到显示器 9"));
+         readError = CaptureDisplays.unavailable(403); find(card, "刷新").performClick();
+         awaitLabel(card, readError.getMessage());
+         assertNull(applied); assertNotNull(find(card, "键盘"));
+@@ -825,8 +921,8 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+         toolbar.visible(false); block.countDown();
+         assertTrue(finished.await(2, java.util.concurrent.TimeUnit.SECONDS));
+         awaitIdle(); toolbar.visible(true); View reopened = open();
+-        assertNull(find(card, "切到显示器 9 · 短暂重连"));
+-        assertNull(find(reopened, "切到显示器 9 · 短暂重连"));
++        assertNull(find(card, "切到显示器 9"));
++        assertNull(find(reopened, "切到显示器 9"));
+         assertNull(applied);
+     }
+ 
+@@ -841,7 +937,7 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+ 
+     @Test public void liveQualityAppliesBitrateAndFramerateWithoutReconnect() {
+         initial = new StreamProfile(0, 0, 4); View card = open();
+-        Button live = (Button) find(card, "应用画质 · 不重连"); assertNotNull(live); assertFalse(live.isEnabled());
++        Button live = (Button) find(card, "应用画质"); assertNotNull(live); assertFalse(live.isEnabled());
+         picker(card, "目标码率（不重连）").setSelection(2);
+         picker(card, "目标帧率（不重连）").setSelection(2);
+         awaitIdle();
+@@ -859,7 +955,7 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+         initial = new StreamProfile(0, 0, 4); View card = open();
+         picker(card, "分辨率（需短暂重连）").setSelection(1);
+         awaitIdle();
+-        assertFalse(((Button) find(card, "应用画质 · 不重连")).isEnabled());
++        assertFalse(((Button) find(card, "应用画质")).isEnabled());
+         assertTrue(((Button) find(card, "短暂重连应用")).isEnabled());
+         ((Button) find(card, "短暂重连应用")).performClick(); awaitIdle();
+         assertNotNull(applied);
+@@ -869,7 +965,7 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+     @Test public void liveApplyIsDisabledAndShowsUnsupportedStateWhenHostLacksCapability() {
+         liveSupported = false;
+         View card = open();
+-        Button live = (Button) find(card, "应用画质 · 不重连");
++        Button live = (Button) find(card, "应用画质");
+         assertNotNull(live);
+         assertFalse(live.isEnabled());
+         assertNotNull(find(card, "短暂重连应用"));
+@@ -951,14 +1047,14 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+         View card = open();
+         assertNotNull(find(card, "视角移动，已关闭"));
+         assertNotNull(find(card, "点按左键，已开启"));
+-        assertNull("主菜单不再有灵敏度 chip", find(card, "视角灵敏度 · 标准"));
+-        find(card, "参数 · 灵敏度与方案").performClick();
++        assertNull("主菜单不再有三档灵敏度 chip", find(card, "视角灵敏度 标准"));
++        find(card, "灵敏度与方案").performClick();
+         awaitIdle();
+         assertNotNull(find(card, "视角灵敏度 50%"));
+-        assertNotNull(find(card, "按住鼠标键 · 无"));
+-        assertNotNull(find(card, "按住鼠标键 · 左"));
+-        assertNotNull(find(card, "按住鼠标键 · 右"));
+-        assertNotNull(find(card, "按住鼠标键 · 中"));
++        assertNotNull(find(card, "按住鼠标键 无"));
++        assertNotNull(find(card, "按住鼠标键 左"));
++        assertNotNull(find(card, "按住鼠标键 右"));
++        assertNotNull(find(card, "按住鼠标键 中"));
+         assertNotNull(find(card, "视角灵敏度同时用于虚拟键位拖动转视角"));
+     }
+ 
+@@ -1001,13 +1097,13 @@ public class SessionToolbarTest implements SessionToolbar.Actions {
+ 
+     @Test public void buttonChipsWriteThrough() {
+         View card = openParams();
+-        find(card, "按住鼠标键 · 左").performClick();
++        find(card, "按住鼠标键 左").performClick();
+         assertEquals(1, viewLookButton);
+-        find(card, "按住鼠标键 · 右").performClick();
++        find(card, "按住鼠标键 右").performClick();
+         assertEquals(2, viewLookButton);
+-        find(card, "按住鼠标键 · 中").performClick();
++        find(card, "按住鼠标键 中").performClick();
+         assertEquals(3, viewLookButton);
+-        find(card, "按住鼠标键 · 无").performClick();
++        find(card, "按住鼠标键 无").performClick();
+         assertEquals(0, viewLookButton);
+     }
+ 
+diff --git a/app/src/test/java/com/limelight/poca/StreamSettingsCatalogTest.java b/app/src/test/java/com/limelight/poca/StreamSettingsCatalogTest.java
+index 85d2857..6d65532 100644
+--- a/app/src/test/java/com/limelight/poca/StreamSettingsCatalogTest.java
++++ b/app/src/test/java/com/limelight/poca/StreamSettingsCatalogTest.java
+@@ -21,10 +21,15 @@ import org.robolectric.RuntimeEnvironment;
+ import org.robolectric.annotation.Config;
+ import org.xmlpull.v1.XmlPullParser;
+ 
++import java.io.File;
++import java.nio.charset.StandardCharsets;
++import java.nio.file.Files;
+ import java.util.ArrayList;
+ import java.util.LinkedHashMap;
+ import java.util.List;
+ import java.util.Map;
++import java.util.regex.Matcher;
++import java.util.regex.Pattern;
+ 
+ import static org.junit.Assert.assertEquals;
+ import static org.junit.Assert.assertFalse;
+@@ -139,6 +144,28 @@ public class StreamSettingsCatalogTest {
+         return count;
+     }
+ 
++    /** 递归收集可见 TextView（含 Button/EditText）文本里出现「·」的字符串。 */
++    private static void collectMiddleDotTexts(View root, List<String> out) {
++        if (root == null || root.getVisibility() != View.VISIBLE) return;
++        if (root instanceof TextView) {
++            CharSequence text = ((TextView) root).getText();
++            if (text != null && text.toString().contains("·")) out.add(text.toString());
++        }
++        if (root instanceof ViewGroup) {
++            ViewGroup group = (ViewGroup) root;
++            for (int i = 0; i < group.getChildCount(); i++) {
++                collectMiddleDotTexts(group.getChildAt(i), out);
++            }
++        }
++    }
++
++    /** 防回归：串流设置的可见文案不得再出现「·」分隔符。 */
++    private static void assertNoMiddleDot(View root) {
++        List<String> hits = new ArrayList<>();
++        collectMiddleDotTexts(root, hits);
++        assertTrue("可见文案不得再出现「·」: " + hits, hits.isEmpty());
++    }
++
+     /** 可注入能力 stub 的 Activity；静态 override 必须在 build 之前设置。 */
+     public static class Fixture extends PocaStreamSettingsActivity {
+         static SettingsCatalog.Capabilities override;
+@@ -634,10 +661,22 @@ public class StreamSettingsCatalogTest {
+         View row = activity.paneContent.getChildAt(0);
+         assertTrue(row instanceof ViewGroup);
+         assertEquals(2, ((ViewGroup) row).getChildCount());
+-        // 顶栏 crumb = 串流设置 · 画面；右侧当前生效值 caption（分辨率 · 帧率 · 码率）。
+-        assertTrue(containsText(activity.getWindow().getDecorView(), "串流设置 · 画面"));
++        // 顶栏 crumb 只写页面名（分类由 subnav 高亮表达）；右侧 caption 用空格分隔的短数值规格。
++        assertTrue(containsText(activity.shell.topbar(), "串流设置"));
++        assertFalse("宽屏 crumb 不再拼接分类",
++                containsText(activity.getWindow().getDecorView(), "串流设置 画面"));
+         assertTrue("顶栏需要当前 profile 摘要",
+-                containsText(activity.shell.topbar(), "720p · 60 fps · 10 Mbps"));
++                containsText(activity.shell.topbar(), "720p 60fps 10Mbps"));
++    }
++
++    @Test
++    @Config(qualifiers = "sw600dp-w1280dp-h800dp")
++    public void 宽屏平板可见文案不含中点分隔符() {
++        Fixture activity = build(true);
++        assertNoMiddleDot(activity.getWindow().getDecorView());
++        // caption 用空格分隔的短数值规格；crumb 只有页面名。
++        assertTrue(containsText(activity.shell.topbar(), "720p 60fps 10Mbps"));
++        assertTrue(containsText(activity.shell.topbar(), "串流设置"));
+     }
+ 
+     @Test
+@@ -649,9 +688,9 @@ public class StreamSettingsCatalogTest {
+         assertNotNull(activity.chipsBox);
+         assertEquals(8, countTaggedPrefix(activity.chipsBox, "chip:"));
+         assertEquals("画面分类单列 = 2 张通栏卡片", 2, activity.paneContent.getChildCount());
+-        // 竖屏平板 crumb 只写「串流设置」，不追加分类。
++        // 竖屏平板 crumb 同样只写「串流设置」，不追加分类。
+         assertTrue(containsText(activity.shell.topbar(), "串流设置"));
+-        assertFalse(containsText(activity.shell.topbar(), "串流设置 · "));
++        assertFalse(containsText(activity.shell.topbar(), "串流设置 画面"));
+     }
+ 
+     @Test
+@@ -791,4 +830,66 @@ public class StreamSettingsCatalogTest {
+         }
+         return null;
+     }
++
++    /**
++     * 回归：v0.1.6 在 Android 14/15 平板上打开串流设置会崩（NoSuchMethodError: setExpandedState）。
++     * AccessibilityNodeInfo#setExpandedState 是 API 36 才加入的方法，源码里必须用 SDK_INT>=36 门槛，
++     * 且不能回到错误的 >=33。本测试直接扫源码，避免只在 API 28 的 Robolectric 里「假绿」。
++     */
++    @Test
++    public void 展开态无障碍增强不得使用错误的API门槛() throws Exception {
++        java.io.File source = new java.io.File("src/main/java/com/limelight/poca/SettingsViews.java");
++        assertTrue("找不到 SettingsViews 源文件: " + source.getAbsolutePath(), source.isFile());
++        String code = new String(java.nio.file.Files.readAllBytes(source.toPath()),
++                java.nio.charset.StandardCharsets.UTF_8);
++        int idx = code.indexOf("info.setExpandedState(");
++        assertTrue("SettingsViews 应保留 API>=36 的 setExpandedState 增强分支", idx >= 0);
++        String around = code.substring(Math.max(0, idx - 800), idx);
++        assertTrue("setExpandedState 只能出现在 SDK_INT >= 36 的分支内（Android 14/15 无此方法）",
++                around.contains("SDK_INT >= 36"));
++        assertFalse("禁止再用 SDK_INT >= 33 的门槛调用 setExpandedState（v0.1.6 崩溃原因）",
++                code.contains("SDK_INT >= 33"));
++    }
++
++    /**
++     * 防回归：0.1.7 起平板端（设备/账号/管理/设置）的可见文案不再用「·」拼接（用户要求删掉带·的标签）。
++     * 设备页/管理列表与对话框没有 Robolectric fixture 可直达，这里补一层源码扫描：
++     * Java 只看字符串字面量、XML 只看 &lt;string&gt; 正文，注释里的说明文字不参与判定。
++     */
++    @Test
++    public void 平板可见文案源码不得再出现中点分隔符() throws Exception {
++        String[] javaSources = {
++                "src/main/java/com/limelight/poca/PadShell.java",
++                "src/main/java/com/limelight/poca/AccountActivity.java",
++                "src/main/java/com/limelight/poca/AdminPanelActivity.java",
++                "src/main/java/com/limelight/poca/PocaStreamSettingsActivity.java",
++        };
++        Pattern literal = Pattern.compile("\"[^\"\\r\\n]*·[^\"\\r\\n]*\"");
++        for (String path : javaSources) {
++            File file = new File(path);
++            assertTrue("找不到源文件: " + file.getAbsolutePath(), file.isFile());
++            String code = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
++            Matcher matcher = literal.matcher(code);
++            List<String> hits = new ArrayList<>();
++            while (matcher.find()) hits.add(matcher.group());
++            assertTrue(path + " 仍有含「·」的字符串字面量: " + hits, hits.isEmpty());
++        }
++
++        String[] stringXmls = {
++                "src/main/res/values/strings_pad_shell.xml",
++                "src/main/res/values/strings_pad_account.xml",
++                "src/main/res/values/strings_pad_admin.xml",
++                "src/main/res/values/strings_stream_settings.xml",
++        };
++        Pattern stringBody = Pattern.compile(">[^<>]*·[^<>]*<");
++        for (String path : stringXmls) {
++            File file = new File(path);
++            assertTrue("找不到文案文件: " + file.getAbsolutePath(), file.isFile());
++            String xml = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
++            Matcher matcher = stringBody.matcher(xml);
++            List<String> hits = new ArrayList<>();
++            while (matcher.find()) hits.add(matcher.group());
++            assertTrue(path + " 的 <string> 正文仍有「·」: " + hits, hits.isEmpty());
++        }
++    }
+ }
+diff --git a/app/src/test/java/com/limelight/poca/TrackpadModeTest.java b/app/src/test/java/com/limelight/poca/TrackpadModeTest.java
+index f0b967f..0795941 100644
+--- a/app/src/test/java/com/limelight/poca/TrackpadModeTest.java
++++ b/app/src/test/java/com/limelight/poca/TrackpadModeTest.java
+@@ -126,7 +126,7 @@ public class TrackpadModeTest {
+         assertEquals(50, mouse.pointerY());
+         assertEquals(1, sink.moves());
+         assertTrue(sink.events.get(0).startsWith("move 100,50 200x100"));
+-        assertEquals("触控板 · 开", mouse.status());
++        assertEquals("触控板，开", mouse.status());
+     }
+ 
+     @Test
+@@ -454,14 +454,14 @@ public class TrackpadModeTest {
+     public void statusMentionsTheDragLock() {
+         enable();
+         mouse.toggleDragLock();
+-        assertTrue(mouse.status().startsWith("触控板 · 拖动锁定"));
++        assertTrue(mouse.status().startsWith("触控板，拖动锁定"));
+         mouse.toggleDragLock();
+-        assertFalse(mouse.status().startsWith("触控板 · 拖动锁定"));
++        assertFalse(mouse.status().startsWith("触控板，拖动锁定"));
+     }
+ 
+     @Test
+     public void disabledStatusStillNamesTheMode() {
+-        assertTrue(mouse.status().startsWith("触控板 · 关"));
++        assertTrue(mouse.status().startsWith("触控板，关"));
+     }
+ 
+     @Test
+diff --git a/app/src/test/java/com/limelight/poca/vk/VkLayerTest.java b/app/src/test/java/com/limelight/poca/vk/VkLayerTest.java
+index c779339..af26ba8 100644
+--- a/app/src/test/java/com/limelight/poca/vk/VkLayerTest.java
++++ b/app/src/test/java/com/limelight/poca/vk/VkLayerTest.java
+@@ -212,7 +212,7 @@ public class VkLayerTest {
+     @Test
+     public void attachCreatesOneButtonViewPerKey() {
+         assertEquals(6, layer.buttonCountForTest());
+-        assertEquals("测试方案 · 6 键", layer.status());
++        assertEquals("测试方案，6 键", layer.status());
+         assertNotNull(layer.editorForTest());
+         assertFalse(layer.editorForTest().showing());
+         assertEquals(View.VISIBLE, button(0).getVisibility());
+@@ -657,11 +657,11 @@ public class VkLayerTest {
+     @Test
+     public void statusTextPlaceholderWhileEditing() {
+         layer.setEditMode(true);
+-        assertEquals("编辑中 · 未选中", layer.status());
++        assertEquals("编辑中，未选中", layer.status());
+         layer.select(2);
+-        assertEquals("编辑中 · 已选 wasd", layer.status());
++        assertEquals("编辑中，已选 wasd", layer.status());
+         layer.select(-1);
+-        assertEquals("编辑中 · 未选中", layer.status());
++        assertEquals("编辑中，未选中", layer.status());
+     }
+ 
+     // ---- v3 全屏视角移动层 ----
+@@ -872,7 +872,7 @@ public class VkLayerTest {
+ 
+     @Test
+     public void lookStatusUsesShortTexts() {
+-        assertEquals("视角移动 · 关", layer.lookStatus());
++        assertEquals("视角移动，关", layer.lookStatus());
+         layer.setLookMode(true);
+         assertEquals("全屏滑动转视角", layer.lookStatus());
+     }
+diff --git a/app/src/test/java/com/limelight/poca/vk/VkVisualPreviewTest.java b/app/src/test/java/com/limelight/poca/vk/VkVisualPreviewTest.java
+index 6548337..1e0119c 100644
+--- a/app/src/test/java/com/limelight/poca/vk/VkVisualPreviewTest.java
++++ b/app/src/test/java/com/limelight/poca/vk/VkVisualPreviewTest.java
+@@ -277,8 +277,8 @@ public class VkVisualPreviewTest {
+                 {"scroll-normal.png", "scroll-pressed.png"},
+                 {"single-normal.png", "single-pressed.png"},
+         };
+-        String[] rowLabels = {"方向盘 · 常态 / 拖动高亮 W+D", "视角盘 · 常态 / 拖动跟手",
+-                "滚轮 · 常态 / 按下", "单键（组合键）· 常态 / 按下"};
++        String[] rowLabels = {"方向盘，常态 / 拖动高亮 W+D", "视角盘，常态 / 拖动跟手",
++                "滚轮，常态 / 按下", "单键（组合键），常态 / 按下"};
+         for (int row = 0; row < names.length; row++) {
+             int top = MARGIN + row * (SIZE + LABEL_H + MARGIN);
+             canvas.drawText(rowLabels[row], MARGIN, top + 18f, label);
