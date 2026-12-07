@@ -374,11 +374,15 @@ async function main() {
     await fsp.rm(stage.stageDir, { recursive: true, force: true });
   });
 
-  await check('daemon scripts 存在且为 ASCII（PowerShell 5.1 无 BOM 兼容）', () => {
+  await check('daemon scripts 存在且为 ASCII（允许 UTF-8 BOM）', () => {
     for (const name of ['driver-install.ps1', 'driver-device.ps1']) {
       const file = path.join(DAEMON_DIR, 'scripts', name);
       const buffer = fs.readFileSync(file);
-      assert.equal(buffer.some((byte) => byte > 0x7f), false, `${name} 含非 ASCII 字符`);
+      // Windows PowerShell 5.1 用 UTF-8 BOM 判断编码：有 BOM 时正文仍应保持纯 ASCII，
+      // 这样在任意 ANSI 代码页下都不会被误读；BOM 本身（EF BB BF）不算正文内容。
+      const hasBom = buffer.length >= 3 && buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf;
+      const body = hasBom ? buffer.subarray(3) : buffer;
+      assert.equal(body.some((byte) => byte > 0x7f), false, `${name} 含非 ASCII 字符`);
       const text = buffer.toString('utf8');
       assert.match(text, /-CheckOnly/);
     }
