@@ -39,6 +39,12 @@ const (
 	MaxEnvValueBytes = 4 << 10
 	// MaxEnvEntries caps the allowlisted environment map.
 	MaxEnvEntries = 32
+	// MaxExecutableBytes caps the protected sunshine.exe. Current Sunshine
+	// builds with the static runtime are ~110 MB after stripping, so the old
+	// 64 MB (MaxConfigFileBytes*16) guard made every real start-sunshine request
+	// fail with sunshine_missing and silently fell back to the medium-integrity
+	// legacy path (which cannot capture/inject the secure desktop).
+	MaxExecutableBytes = 512 << 20
 	// MaxConfigFileBytes caps the sunshine.conf size the service will hand to
 	// Sunshine (a normal config is a few KiB).
 	MaxConfigFileBytes = 4 << 20
@@ -182,7 +188,7 @@ func ValidateStart(req *Request, installRoot string) (Params, *Error) {
 	if perr != nil {
 		return Params{}, perr
 	}
-	if err := validateExistingFile(req.Exe, "sunshine.exe", MaxConfigFileBytes*16); err != nil {
+	if err := validateExistingFile(req.Exe, "sunshine.exe", MaxExecutableBytes); err != nil {
 		return Params{}, &Error{Code: "sunshine_missing", Message: fmt.Sprintf("受保护目录中没有可执行的 sunshine.exe：%v", err)}
 	}
 

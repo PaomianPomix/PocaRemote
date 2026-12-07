@@ -174,6 +174,26 @@ func TestValidateStartPhysicalDropsDisplayTools(t *testing.T) {
 	}
 }
 
+func TestValidateStartAllowsLargeSunshine(t *testing.T) {
+	root, exe, conf := fixture(t)
+	// Real stripped Sunshine builds are ~110 MB; use a sparse file so the test
+	// stays cheap while covering the size guard that previously rejected them.
+	file, err := os.OpenFile(exe, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Truncate(128 << 20); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, perr := ValidateStart(startRequest(t, exe, conf), root); perr != nil {
+		t.Fatalf("128 MB sunshine.exe 被错误拒绝：%+v", perr)
+	}
+}
+
 func TestValidateStartRejections(t *testing.T) {
 	root, exe, conf := fixture(t)
 	otherRoot := t.TempDir()
