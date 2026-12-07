@@ -1,14 +1,12 @@
 module github.com/pocaremote/host/pocahost-agent
 
-go 1.24.0
-
-toolchain go1.24.10
+go 1.25.0
 
 require (
 	github.com/gorilla/websocket v1.5.3
 	github.com/xtaci/kcp-go v5.4.20+incompatible
 	github.com/xtaci/smux v1.5.60
-	golang.org/x/sys v0.41.0
+	golang.org/x/sys v0.45.0
 )
 
 require github.com/quic-go/quic-go v0.59.1 // indirect
@@ -23,8 +21,8 @@ require (
 	github.com/templexxx/xor v0.0.0-20191217153810-f85b25db303b // indirect
 	github.com/tjfoc/gmsm v1.4.1 // indirect
 	github.com/xtaci/lossyconn v1.1.1 // indirect
-	golang.org/x/crypto v0.41.0 // indirect
-	golang.org/x/net v0.43.0 // indirect
+	golang.org/x/crypto v0.51.0 // indirect
+	golang.org/x/net v0.55.0 // indirect
 )
 
 replace github.com/pocaremote/p2p => ../../common/p2p
