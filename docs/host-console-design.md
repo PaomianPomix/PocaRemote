@@ -44,13 +44,13 @@
 | `/network` 网络 | 服务端可达性与延迟、局域网地址与公网、NAT、传输路径拓扑（主控 → 打洞 → 本机）、端口表 | 重新探测 |
 | `/logs` 日志 | 工具条（来源 / 级别 / 折叠重复 / 自动刷新 / 暂停）+ 深色终端面板；工具条直接落在画布、面板铺满剩余高度，作为控制台特例。折叠重复把相邻且完全相同的行合并成一条并标注 ×N，避免一次刷屏把有效日志挤出 tail | 暂停 / 继续 |
 | `/admin` 服务管理 | 未登录时登录卡（服务端地址 / 管理员账号 / 密码 / 记住登录）；已登录后页头（管理员、角色、服务地址、令牌到期、退出登录）与六个页签：用户 / 设备 / 分组 / 能力权限 / 审计 / 活跃会话。设备页带 `待审批` 筛选；能力权限按 Registry category 分组、三态设置并可清除覆盖，表格的 `来源` / `生效` 两列直接给出覆盖结果（优先级规则写在文档，不写在界面）；审计为客户端分页与筛选。侧栏「服务端」分组下的入口 | 登录；审批设备；设置能力覆盖 |
-| `/settings` 设置 | 账号服务：未登记时地址/设备名/账号/密码四格 + 「登记」，已登记后转只读身份（服务、设备名、设备 ID、状态点）；串流端口与「音频接管」开关（关闭后保留本机扬声器，下次串流生效）；控制台端口、二进制目录；虚拟屏驱动下载源（自动/直连/镜像 + 自定义镜像前缀，非法前缀行内提示并禁用保存）；开机自启带「已注册/未注册」标签（注册表实测），同一张卡片里的「启动后自动上线」决定控制台被自启拉起后是否自动上线（下次启动生效）；保存动作在最后一张卡的 footer | 登记设备、保存 |
+| `/settings` 设置 | 账号服务：未登记时地址/设备名/账号/密码四格 + 「登记」，已登记后转只读身份（服务、设备名、设备 ID、状态点）；串流端口与「音频接管」开关（关闭后保留本机扬声器，下次串流生效）；控制台端口、二进制目录；虚拟屏驱动下载源（自动/直连/镜像 + 自定义镜像前缀，非法前缀行内提示并禁用保存）；开机自启带「已注册/未注册」标签（注册表读取），同一张卡片里的「启动后自动上线」决定控制台被自启拉起后是否自动上线（下次启动生效）；保存动作在最后一张卡的 footer | 登记设备、保存 |
 
 排版约定：页面不设内容区大标题（顶栏标题唯一），动作按钮要么在顶栏（上线 / 下线），要么在所属卡片的 head 或 footer。12 列网格每行 span 之和必须为 12。
 
 ## 4. 设计令牌
 
-以 [`host/poca-console/design/tokens.json`](../host/poca-console/design/tokens.json)（Bento 2.0）为唯一来源；参考实现见 [`design/bento/tokens.css`](../design/bento/tokens.css)。Web 端映射为 Tailwind `@theme` / CSS 变量（`web/src/index.css`），Android 端映射为 `PocaTokens` 与 `PocaUi`。
+以 [`host/poca-console/design/tokens.json`](../host/poca-console/design/tokens.json)（Bento 2.0）为唯一来源；Web 端令牌示例见 [`design/bento/tokens.css`](../design/bento/tokens.css)。Web 端映射为 Tailwind `@theme` / CSS 变量（`web/src/index.css`），Android 端映射为 `PocaTokens` 与 `PocaUi`。
 
 | 组 | 令牌 | 值 | 用途 |
 |---|---|---|---|
@@ -139,7 +139,7 @@ Android 主控端与 Web 共用 [`tokens.json`](../host/poca-console/design/toke
 
 | 待启动 · 虚拟 | 在线 · 虚拟 | 在线 · 隐私确认 |
 |---|---|---|
-| ![待启动](images/console/console-display-pending.png) | ![虚拟](images/console/console-display-virtual.png) | ![隐私](images/console/console-display-privacy.png) |
+| ![待启动](images/console/console-display-idle.png) | ![虚拟](images/console/console-display-virtual.png) | ![隐私](images/console/console-display-privacy.png) |
 
 | 网络 | 日志 | 设置 |
 |---|---|---|
@@ -180,4 +180,4 @@ Android 主控端与 Web 共用 [`tokens.json`](../host/poca-console/design/toke
 - **悬停提示**：一行 ≤63 字符，`PocaRemote · <阶段> · 会话 #<id> · <路径> · <延迟>ms`，按可用字段裁剪；它是最快的速览，不承载操作。
 - **退出确认**：只在有后果时出现——会话中写「退出将断开当前会话，并让被控端下线。」；在线无会话写「退出将让被控端下线，并关闭主界面。」；其余写关闭守护、托盘与主界面。默认按钮为「否」。
 - **生命周期**：托盘由 `start-console.ps1` 启动，随守护存活；关闭窗口不退出。守护失联约 8s 后，托盘关闭窗口并退出；「退出程序」请求 `POST /api/console/quit`，由 daemon 优雅下线 Sunshine/账号代理，再关闭窗口。
-- **边界**：菜单外观跟随 Windows/WinForms（不是自绘的品牌皮肤）；高 DPI、多显示器与通知区折叠未单独验收；托盘不是安全边界，只经 `127.0.0.1` 读取状态并触发与网页相同的动作端点。
+- **边界**：菜单外观跟随 Windows/WinForms（不是自绘的品牌皮肤）；高 DPI、多显示器与通知区折叠待确认；托盘不是安全边界，只经 `127.0.0.1` 读取状态并触发与网页相同的动作端点。

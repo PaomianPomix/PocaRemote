@@ -175,7 +175,7 @@
 | `checkedAt` | ISO 时间 \| null | 最近一次有效样本时间 |
 | `error` | number \| null | Win32 错误码（如 `access-denied` 为 5） |
 
-检测只做本机提示，不改变串流采集/输入；Winlogon 画面 GDI 采集与输入桌面同步由 P3/0056 在服务模式下完成（Android 协议不变），HID 增强输入仍 pending。检测探针无提权、无窗口；`access-denied` 是安全桌面的强提示，但不是 100% 证明。
+检测只做本机提示，不改变串流采集/输入；Winlogon 画面采集与输入桌面同步在受保护服务模式下提供（Android 协议不变）；HID 增强输入待后续版本提供。检测探针无提权、无窗口；`access-denied` 是安全桌面的强提示，但不是 100% 证明。
 
 ### `GET /api/driver`
 
@@ -277,7 +277,7 @@ body 为空或 `{}`；强制重新检测驱动包与设备并重读缓存，返�
 
 #### `POST /api/driver/simulate`（仅 `--dry-run`）
 
-body `{"state":"not-installed"|"staged"|"installed-disabled"|"installed-enabled"|"update-available","package":"cached"|"absent"}`；`package` 默认 `not-installed` 为 `absent`、其余为 `cached`。返回 `{"ok":true,"driver":{...}}` 并把状态同步到 `guard` 组件与 `display.guardReady`，供 UI 验收遍历状态。
+body `{"state":"not-installed"|"staged"|"installed-disabled"|"installed-enabled"|"update-available","package":"cached"|"absent"}`；`package` 默认 `not-installed` 为 `absent`、其余为 `cached`。返回 `{"ok":true,"driver":{...}}` 并把状态同步到 `guard` 组件与 `display.guardReady`，供 UI 遍历状态。
 
 - 真实模式返回 `404 not_available`；`state` 非法 → `400 invalid_state`；`package` 非法 → `400 invalid_package`。
 - 该端点只改内存模拟状态，不下载、不安装、不改系统。
@@ -325,7 +325,7 @@ body `{"serviceUrl":"https://…","account":"用户名","password":"…","device
 `PUT` 校验：`serverUrl` 必须 https 且无 userinfo/query；`port` 1030..65514；`binDir` 必须存在 `sunshine.exe`；`audioTakeover` 必须是布尔值。保存到 `%LOCALAPPDATA%\PocaRemote\Console\console.json`（0600 等效 ACL）。`PUT` 为**合并语义**：只校验并更新请求体里出现的字段，未出现的保持原值。
 
 - `autoStart`：PUT 时真实注册/移除 HKCU Run 的 `PocaConsole`（指向 `start-console.ps1`（登录后打开窗口并常驻托盘）），daemon 启动时按设置对齐；失败返回 `500 autostart_failed`。
-- `autoStartActive`：注册表里当前是否真有该值（只读实测；`--dry-run` 恒为 false）。
+- `autoStartActive`：注册表里当前是否真有该值（只读读取；`--dry-run` 恒为 false）。
 - `autoOnline`：daemon 启动后是否自动上线，默认 `false`（非法值 → `400 invalid_auto_online`）。开启时 daemon 就绪 4s 后自动执行一次与 `POST /api/host/start` 相同的上线流程（含有限重试，见下）；真实模式下设备未登记或缺 `sunshine.conf` 时跳过并写一条 `warn` 事件，不会反复报错。只在启动时排期：`PUT` 打开要等下次启动控制台生效；`PUT` 关闭会立即撤销还在等待中的那次尝试。与 `autoStart` 组合即成「开机登录后自动上线」。`--dry-run` 走同一路径（模拟上线），便于联调与自测。
 - 自动上线的事件：`启动后自动上线（第 n/m 次）`、`自动上线完成，等待主控连接`、`启动后自动上线已跳过：…`、`自动上线失败：…`；失败重试 2 次（间隔 20s），用尽后停在 `error` 由用户手动上线。
 - `audioTakeover`：串流时是否把系统默认播放设备切到虚拟声卡，默认 `true`（上游行为）。`false` 时策略文件写 `0`，Sunshine 不再切默认设备，而是从当前默认输出回采，本机扬声器继续发声（采集声道格式需被本机默认设备支持）；值在每次新串流开始时读取，保存后不需要重启 Sunshine，当前会话要重连才生效。非法值 → `400 invalid_audio_takeover`；策略文件写入失败 → `500 audio_policy_failed`（设置不保存，避免界面与串流行为不一致）。
@@ -401,7 +401,7 @@ daemon 把以下端点转发到登录时的账号服务地址（与 `PUT /api/se
 
 约定与边界：
 
-- 设备 `approved=false` 表示「待审批 / 已撤销」（服务端没有独立的 pending 字段）；批准/撤销只改 `approved` 并断开被撤销设备的信令连接（服务端行为）。
+- 设备 `approved=false` 表示「待审批 / 已撤销」（服务端没有独立的待审批字段）；批准/撤销只改 `approved` 并断开被撤销设备的信令连接（服务端行为）。
 - 能力权限三态：`default` = 无覆盖记录（默认放开），`allow`/`deny` = 该层显式覆盖；解析优先级 device > group > user（服务端 `caps.Evaluate`）。`PUT` 的 `allow:null` 清除该层覆盖，回到 `default`。
 - 审计分页：服务端审计 API 只有 `limit`（无 `offset`），控制台前端在已取窗口（≤500 条）内做客户端分页与筛选；需要更早记录时调大 `limit`。
 - 设备创建（服务端 `POST /api/devices` 会返回一次性 `device_token`）**不在控制台承接**：控制台不显示、不落盘设备令牌；新增设备走 Android 端或命令行流程。

@@ -2,7 +2,7 @@
 
 更新：2026-12-01。范围：`host/poca-console/daemon`（下载 / 安装 / 启用 / 禁用）与 `host/poca-console/web`（显示页「虚拟屏驱动」卡、设置页「虚拟屏驱动下载源」卡）。接口字段见 [host-console-api.md](host-console-api.md)，页面结构见 [host-console-design.md](host-console-design.md)。
 
-控制台可以在被控端本机完成 MttVDD 的下载、安装、启用和禁用：驱动包与安装工具固定版本、固定 SHA-256；安装与启用/禁用经 UAC 提权脚本执行；只管理 `Root\MttVDD` 一个设备，不提供卸载、不重启、不改 Secure Boot / 测试签名 / GPO / 显示拓扑。状态检测、真实下载、启用/禁用与非提权安装自检已在 Windows x64 真机上验证；**「在无驱动的干净机器上首次创建新设备」和「证书未受信任时导入 TrustedPublisher」两条分支未验证**，见 §9.1。
+控制台可以在被控端本机完成 MttVDD 的下载、安装、启用和禁用：驱动包与安装工具固定版本、固定 SHA-256；安装与启用/禁用经 UAC 提权脚本执行；只管理 `Root\MttVDD` 一个设备，不提供卸载、不重启、不改 Secure Boot / 测试签名 / GPO / 显示拓扑。**「在无驱动的干净机器上首次创建新设备」和「证书未受信任时导入 TrustedPublisher」两条分支待确认**，见 §9。
 
 > 两个版本号不要混用：`25.7.23` 是 GitHub Release 版本（`state.driver.version` / `package.version`，显示页「可用版本」）；`11.30.4.434` 是 INF 里的驱动版本（`state.driver.installedVersion`，显示页「驱动版本」）。二者不是同一编号体系。
 
@@ -157,28 +157,14 @@ daemon 侧前置校验顺序（任一不满足即同步返回错误，不进入 
 - **不提供**：卸载驱动/设备、驱动库清理、重启、修改 Secure Boot / 测试签名 / GPO / 显示拓扑 / 分辨率。只管理 `ROOT` 枚举的 MttVDD 设备实例；其他虚拟适配器（GameViewer 等）只读展示。
 - 下载只访问清单里的 GitHub Release 与镜像前缀；包内不含可执行安装脚本，控制台只运行固定的 `nefconc install` 命令和仓库内的两个提权脚本。驱动管理不涉及设备令牌、账号密码或会话票据。
 
-## 9. 验证范围
+## 9. 已知限制 / 待测
 
-**工程验证**：daemon 自测（`node scripts/smoke.mjs`、`node scripts/check-driver.mjs`）、驱动安装自检（`node scripts/driver-selftest.mjs`，非提权、不改系统）、web 构建与界面走查（`pnpm build`、`node scripts/audit-all.mjs`、`node scripts/driver-ui.mjs`）。这些都在 dry-run / 临时数据目录下运行，不依赖真实驱动初始化。
-
-**真机验证**：在已安装 MttVDD 的 Windows x64 机器上验证了驱动状态检测、真实网络下载（直连与内置镜像）、缓存与哈希校验、启用/禁用（经 UAC 提权）与只读回读。
-
-```powershell
-cd host\poca-console\daemon
-node scripts/smoke.mjs
-node scripts/check-driver.mjs
-node scripts/driver-selftest.mjs --data-dir "$env:LOCALAPPDATA\PocaRemote\Console"
-```
-
-### 9.1 未覆盖与边界
-
-明确未验证的部分：
-
-- **首次安装创建新设备**：已有 MttVDD 设备时提权脚本会在 `nefcon install` 之前主动拒绝，因此「真正创建新设备 + 安装后设备首次枚举」未验证；需要在无 MttVDD 的干净测试机上做首次安装验收。`-CheckOnly` 已覆盖包哈希、签名与暂存请求，但不覆盖创建设备。
-- **证书未受信时导入 TrustedPublisher**：签名受信时的路径已验证；`driver-install.ps1` 的证书导入分支需要在一台签名证书不受信的机器上验收（导入逻辑见 §4 第 6 步）。
-- **其他硬件组合**：其他驱动/显卡组合、ARM64 设备、Windows 10、非简体中文系统均未验证；清单里的 ARM64 资产只做了固定哈希与自检覆盖，没有 ARM64 真机安装记录。
+- **首次安装创建新设备**：已有 MttVDD 设备时提权脚本会在 `nefcon install` 之前主动拒绝；「真正创建新设备 + 安装后设备首次枚举」待无 MttVDD 的干净测试机确认。
+- **证书未受信时导入 TrustedPublisher**：`driver-install.ps1` 的证书导入分支待一台签名证书不受信的机器确认（导入逻辑见 §4 第 6 步）。
+- **其他硬件组合**：其他驱动/显卡组合、ARM64 设备、Windows 10、非简体中文系统待确认；`-CheckOnly` 只校验包哈希、签名与暂存请求，不包含创建设备。
 - **镜像可用性**：内置镜像随网络与代理变化，单个镜像失败不代表功能缺陷（`auto` / `mirror` 会按 §3.1 继续尝试下一个源）。
 - **不在范围**：卸载、驱动库清理、重启、Secure Boot / 测试签名 / GPO / 显示拓扑修改、多设备并发安装（设计上由 409 `driver_busy` 串行化）。
+
 ## 10. 故障排查
 
 | 现象 | 原因 | 处理 |
@@ -217,7 +203,7 @@ Invoke-RestMethod -Method Post http://127.0.0.1:47800/api/driver/enable  -Conten
 Invoke-RestMethod -Method Post http://127.0.0.1:47800/api/driver/disable -ContentType application/json -Body '{}'
 Invoke-RestMethod -Method Post http://127.0.0.1:47800/api/driver/refresh -ContentType application/json -Body '{}'
 
-# dry-run 专属：切换模拟状态供 UI 验收
+# dry-run 专属：切换模拟状态供 UI 调试
 Invoke-RestMethod -Method Post http://127.0.0.1:47800/api/driver/simulate -ContentType application/json -Body '{"state":"not-installed","package":"absent"}'
 
 # 只读自检与纯逻辑自测

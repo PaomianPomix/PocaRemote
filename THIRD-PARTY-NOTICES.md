@@ -54,7 +54,6 @@
 开发机构建 Sunshine 时曾使用以下第三方工具/产物；它们**不在本仓库的发布范围内**，构建方需自行获取并遵守其许可证：
 
 - **7-Zip 25.01**（`tools/full7z/`、`tools/extra/`、`tools/7z-extra.7z`、`tools/7zip-inst.exe`、`tools/7zr.exe`）：LGPL-2.1-or-later 为主，`7z.dll` 部分代码含 **unRAR license restriction**，另有 BSD 3-clause/2-clause 代码；分发二进制需复现其 License.txt 中的许可信息。本项目不分发 7-Zip，unRAR 限制不适用于本项目。
-- **jadx 1.5.2**（`tools/jadx/`）：Apache-2.0。
 - **预编译 FFmpeg**（`tools/Linux-x86_64-ffmpeg.tar.gz`，构建串 `946fcce`，libavutil 61.1.102）：该预编译包内含 x264/x265 等 GPL 组件，FFmpeg 的许可证取决于构建配置（LGPL 或 GPL），且原包未随附许可证文件；本项目不分发该预编译包，构建方需自行确认许可证。
 - **上游 Sunshine 源码快照**（`tools/sunshine-src-00a2994.tar.gz`）：仅用于构建缓存，属于上游 GPL-3.0-only 源码；本项目不再分发。
 
