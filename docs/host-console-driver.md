@@ -14,7 +14,7 @@
 | 安装工具 | [nefarius/nefcon](https://github.com/nefarius/nefcon) `1.14.0` | MIT | 提权脚本执行 `nefconc.exe install <MttVDD.inf> Root\MttVDD`，与上游社区脚本 `Community Scripts/silent-install.ps1`（提交 `a660c72e`）同一条路径 |
 
 - 驱动类型：IddCx 间接显示驱动；设备硬件 ID `Root\MttVDD`，设备类 `Display`，类 GUID `{4d36e968-e325-11ce-bfc1-08002be10318}`，INF DriverVer `12/24/2024,11.30.4.434`，提供方 `MikeTheTech`，设备描述 `Virtual Display Driver`。
-- 控制台负责的只是工程外壳：固定版本与哈希、直连 + 镜像下载与回退、UAC 提权、证书信任处理、状态回读、状态机与 UI。卸载、重启、驱动调试模式、系统安全策略都不在范围内。
+- 控制台负责的只是工程外壳：固定版本与哈希、直连 + 镜像下载与回退、UAC 提权、证书信任处理、状态回读、状态机与 UI。
 - 固定信息以 `host/poca-console/daemon/driver-manifest.json` 为唯一来源；下面的表与清单同步，改动清单前先改这张表。
 
 ## 2. 固定版本、哈希与签名者
@@ -163,7 +163,7 @@ daemon 侧前置校验顺序（任一不满足即同步返回错误，不进入 
 - **证书未受信时导入 TrustedPublisher**：`driver-install.ps1` 的证书导入分支待一台签名证书不受信的机器确认（导入逻辑见 §4 第 6 步）。
 - **其他硬件组合**：其他驱动/显卡组合、ARM64 设备、Windows 10、非简体中文系统待确认；`-CheckOnly` 只校验包哈希、签名与暂存请求，不包含创建设备。
 - **镜像可用性**：内置镜像随网络与代理变化，单个镜像失败不代表功能缺陷（`auto` / `mirror` 会按 §3.1 继续尝试下一个源）。
-- **不在范围**：卸载、驱动库清理、重启、Secure Boot / 测试签名 / GPO / 显示拓扑修改、多设备并发安装（设计上由 409 `driver_busy` 串行化）。
+- **管理范围**：只处理 MttVDD 的下载、安装、启用 / 禁用；驱动卸载、驱动库清理、重启、Secure Boot / 测试签名 / GPO / 显示拓扑 / 分辨率由系统或其他工具处理。多设备并发安装由 409 `driver_busy` 串行化。
 
 ## 10. 故障排查
 
