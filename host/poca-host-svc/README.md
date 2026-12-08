@@ -125,10 +125,10 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Progr
 专用网络、只放行本产品的 `sunshine.exe` / `pocahost-agent.exe`），卸载时撤销。不想改防火墙
 加 `-NoFirewall`，需要单独补规则时用同一目录的 `tools\host-firewall.ps1 -Install`。
 
-**残留风险（本轮未解决）**：自动提权入口（`poca-launcher.exe` 与安装脚本）位于用户可写的
+**残留风险（当前未解决）**：自动提权入口（`poca-launcher.exe` 与安装脚本）位于用户可写的
 per-user 安装目录，当前没有 Authenticode 签名/机器级安装器证明其未被替换；只有用户勾选
 组件或运行卸载器时才会请求 UAC，但恶意程序若能在提权前替换这些文件，仍可能滥用管理员授权。
-长期方案是签名 + 机器级管理员安装器（后续轮次）。
+当前版本未提供签名 + 机器级管理员安装器；如需更严格的防护，请只在受信机器上使用。
 
 另外，`service.json` 当前对 **Users 只读**（daemon 以普通用户读取 token）；在共享/多用户机器上，
 其他本地用户也能读取 token 并控制服务。服务只接受固定 `%ProgramFiles%` 下的 sunshine.exe 和

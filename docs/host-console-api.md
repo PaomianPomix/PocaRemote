@@ -175,7 +175,7 @@
 | `checkedAt` | ISO 时间 \| null | 最近一次有效样本时间 |
 | `error` | number \| null | Win32 错误码（如 `access-denied` 为 5） |
 
-检测只做本机提示，不改变串流采集/输入；Winlogon 画面采集与输入桌面同步在受保护服务模式下提供（Android 协议不变）；HID 增强输入待后续版本提供。检测探针无提权、无窗口；`access-denied` 是安全桌面的强提示，但不是 100% 证明。
+检测只做本机提示，不改变串流采集/输入；Winlogon 画面采集与输入桌面同步在受保护服务模式下提供（Android 协议不变）；HID 增强输入当前版本不支持。检测探针无提权、无窗口；`access-denied` 是安全桌面的强提示，但不是 100% 证明。
 
 ### `GET /api/driver`
 
