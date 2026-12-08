@@ -197,7 +197,7 @@ smoke 使用临时 `stateDir`/`dataDir` 与随机端口，不启动真实组件�
 
 - `session.metrics` 真实值为 `bitrateKbps`/`fps`（来自 `sunshine.log` 本场编码参数）；`rttMs` 没有本地来源，恒为 `null`。`metricsHistory` 每 2s 采样、最多 120 点、换会话清零。
 - 显示模式三态均可用；虚拟/隐私在线切换需要重启 Sunshine，会短暂断流。
-- 虚拟屏驱动管理只覆盖 MttVDD：不提供卸载、驱动库清理、重装或版本回退；首次安装创建新设备与证书未受信导入 `TrustedPublisher` 两条分支尚未在无驱动测试机真机验收（详见 `docs/host-console-driver.md` §9.1）；其他驱动/显卡组合与 ARM64 未实测。
+- 虚拟屏驱动管理只覆盖 MttVDD 的安装 / 启用 / 禁用；驱动卸载、驱动库清理、重装或版本回退由系统工具处理；首次安装创建新设备与证书未受信导入 `TrustedPublisher` 两条分支尚未在无驱动测试机真机验收（详见 `docs/host-console-driver.md` §9.1）；其他驱动/显卡组合与 ARM64 未实测。
 - `POST /api/session/disconnect` 只能清理本地票据；主动踢掉 Sunshine 会话依赖上游能力。
 - 服务端管理（`/api/admin/*`）只对本地 mock 账号服务验证过，未连接真实线上服务、未使用真实管理员账号；设备创建（一次性 `device_token`）不在控制台承接，审计无服务端分页（前端在 ≤500 条窗口内客户端分页）。
 - daemon 被强制结束后，`--launcher-pid` 会让 agent 自行退出；残留的 `sunshine.exe` 作为外部进程只读展示，不会自动清理。

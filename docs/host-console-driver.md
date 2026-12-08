@@ -2,7 +2,7 @@
 
 更新：2026-12-01。范围：`host/poca-console/daemon`（下载 / 安装 / 启用 / 禁用）与 `host/poca-console/web`（显示页「虚拟屏驱动」卡、设置页「虚拟屏驱动下载源」卡）。接口字段见 [host-console-api.md](host-console-api.md)，页面结构见 [host-console-design.md](host-console-design.md)。
 
-控制台可以在被控端本机完成 MttVDD 的下载、安装、启用和禁用：驱动包与安装工具固定版本、固定 SHA-256；安装与启用/禁用经 UAC 提权脚本执行；只管理 `Root\MttVDD` 一个设备，不提供卸载、不重启、不改 Secure Boot / 测试签名 / GPO / 显示拓扑。**「在无驱动的干净机器上首次创建新设备」和「证书未受信任时导入 TrustedPublisher」两条分支待确认**，见 §9。
+控制台可以在被控端本机完成 MttVDD 的下载、安装、启用和禁用：驱动包与安装工具固定版本、固定 SHA-256；安装与启用/禁用经 UAC 提权脚本执行；只管理 `Root\MttVDD` 一个设备；驱动卸载、系统重启、Secure Boot / 测试签名 / GPO / 显示拓扑由系统处理。**「在无驱动的干净机器上首次创建新设备」和「证书未受信任时导入 TrustedPublisher」两条分支待确认**，见 §9。
 
 > 两个版本号不要混用：`25.7.23` 是 GitHub Release 版本（`state.driver.version` / `package.version`，显示页「可用版本」）；`11.30.4.434` 是 INF 里的驱动版本（`state.driver.installedVersion`，显示页「驱动版本」）。二者不是同一编号体系。
 
@@ -154,7 +154,7 @@ daemon 侧前置校验顺序（任一不满足即同步返回错误，不进入 
 - 检测失败时拒绝安装/启用/禁用（409 `driver_state_unknown`），避免在未知状态上误改设备。
 - 提权只经 UAC：用户取消 → `elevation_cancelled`；超时 → `elevation_timeout`；无法发起提权 → `elevation_unavailable`。取消不产生系统改动。
 - 安装前固定哈希 + Authenticode 双层校验；签名未受信时只从驱动包里的 `.cat` 导入签出该驱动所需的证书（签名者 → `TrustedPublisher`，自签 → `Root`，中间 → `CA`），不改动其它证书与安全策略。
-- **不提供**：卸载驱动/设备、驱动库清理、重启、修改 Secure Boot / 测试签名 / GPO / 显示拓扑 / 分辨率。只管理 `ROOT` 枚举的 MttVDD 设备实例；其他虚拟适配器（GameViewer 等）只读展示。
+- **管理范围**：只管理 MttVDD 的下载、安装、启用 / 禁用；驱动卸载、驱动库清理、重启、Secure Boot / 测试签名 / GPO / 显示拓扑 / 分辨率由系统或其他工具处理。只管理 `ROOT` 枚举的 MttVDD 设备实例；其他虚拟适配器（GameViewer 等）只读展示。
 - 下载只访问清单里的 GitHub Release 与镜像前缀；包内不含可执行安装脚本，控制台只运行固定的 `nefconc install` 命令和仓库内的两个提权脚本。驱动管理不涉及设备令牌、账号密码或会话票据。
 
 ## 9. 已知限制 / 待测
